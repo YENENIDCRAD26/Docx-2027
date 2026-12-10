@@ -1,0 +1,504 @@
+import { WordDocumentState } from '../types';
+import { normalizeHtmlFontFamilies } from './excelCalculations';
+import {
+  resolveWordDocumentMetrics,
+  resolveWordEffectiveHeaderFooter,
+  buildUnifiedWordContentCss,
+  calculateUnifiedDocumentPagesWithMeta,
+  computePageNumberMap,
+  formatPageNumberLabel,
+  ensureDocumentFontsLoaded,
+  extractDocumentFontNames,
+  CSS_PX_PER_CM,
+} from './paperDimensions';
+import { getPageBorderDecoratorHtml } from '../components/WordEditor/PageBorderDecorator';
+import { resolvePageBackground } from './pageBackgroundConfig';
+
+export interface PrintOptions {
+  paperSize?: string;
+  orientation?: 'portrait' | 'landscape';
+  margins?: string;
+  customMargins?: { top: number; bottom: number; left: number; right: number };
+  colorMode?: 'color' | 'grayscale';
+  showHeader?: boolean;
+  showFooter?: boolean;
+  headerText?: string;
+  footerText?: string;
+  watermarkText?: string;
+  pageNumberFormat?: string;
+  currentPage?: number;
+  totalPages?: number;
+  copies?: number;
+  pageRangeMode?: 'all' | 'current' | 'custom';
+  customPageRange?: string;
+  duplexMode?: 'single' | 'duplex';
+}
+
+function escapeHtmlText(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function parsePrintPageRange(rangeStr: string, totalPages: number): number[] {
+  const pagesSet = new Set<number>();
+  const parts = String(rangeStr || '').split(/[,;\s،]+/);
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const rangeMatch = trimmed.match(/^(\d+)\s*(?:-|–|—|\.\.|:)\s*(\d+)$/);
+    if (rangeMatch) {
+      const s = parseInt(rangeMatch[1], 10);
+      const e = parseInt(rangeMatch[2], 10);
+      for (let i = Math.min(s, e); i <= Math.max(s, e); i++) {
+        if (i >= 1 && i <= totalPages) pagesSet.add(i);
+      }
+    } else {
+      const single = parseInt(trimmed, 10);
+      if (!isNaN(single) && single >= 1 && single <= totalPages) pagesSet.add(single);
+    }
+  }
+  const res = Array.from(pagesSet).sort((a, b) => a - b);
+  return res.length > 0 ? res : Array.from({ length: totalPages }, (_, i) => i + 1);
+}
+
+const FALLBACK_GOOGLE_FONTS_LINK = `<link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Aref+Ruqaa:wght@400;700&family=Aref+Ruqaa+Ink:wght@400;700&family=Bad+Script&family=Cairo:wght@300;400;500;600;700;800;900&family=Caveat:wght@400..700&family=Dancing+Script:wght@400..700&family=Gulzar&family=Harmattan:wght@400;500;600;700&family=Homemade+Apple&family=Indie+Flower&family=Kalam:wght@300;400;700&family=Lateef:wght@400;600;700&family=Lemonada:wght@400;600;700&family=Marhey:wght@400;700&family=Noto+Naskh+Arabic:wght@400;600;700&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Patrick+Hand&family=Playpen+Sans+Arabic:wght@100..800&family=Reenie+Beanie&family=Shadows+Into+Light&family=Tajawal:wght@300;400;500;700;800;900&family=Vibes&display=swap" rel="stylesheet">`;
+
+function collectParentFontLinksAndRules(): { linksHtml: string; fontFaceCss: string } {
+  if (typeof document === 'undefined') {
+    return {
+      linksHtml: FALLBACK_GOOGLE_FONTS_LINK,
+      fontFaceCss: '',
+    };
+  }
+
+  const linkTags: string[] = [];
+  const styleFontFaces: string[] = [];
+  try {
+    document.querySelectorAll('link[rel="stylesheet"], link[rel="preconnect"]').forEach((l) => {
+      const href = l.getAttribute('href') || '';
+      if (href.includes('fonts.googleapis.com') || href.includes('fonts.gstatic.com')) {
+        linkTags.push(l.outerHTML);
+      }
+    });
+  } catch {}
+
+  try {
+    for (const sheet of Array.from(document.styleSheets || [])) {
+      let rules: CSSRuleList | undefined;
+      try {
+        rules = sheet.cssRules;
+      } catch {
+        continue;
+      }
+      if (!rules) continue;
+      for (const rule of Array.from(rules)) {
+        if (typeof CSSFontFaceRule !== 'undefined' && rule instanceof CSSFontFaceRule) {
+          styleFontFaces.push(rule.cssText);
+        }
+      }
+    }
+  } catch {}
+
+  if (linkTags.length === 0) {
+    linkTags.push(FALLBACK_GOOGLE_FONTS_LINK);
+  }
+
+  return {
+    linksHtml: linkTags.join('\n  '),
+    fontFaceCss: styleFontFaces.join('\n'),
+  };
+}
+
+/**
+ * Constructs exact paginated sheets matching WordEditor & generateWordPdfBlob 1:1.
+ */
+export function buildUnifiedPrintWorksheetDomTree(
+  wordDoc: WordDocumentState,
+  options?: PrintOptions
+): { container: HTMLElement; fullHtml: string } {
+  const { showHeader, showFooter } = resolveWordEffectiveHeaderFooter(wordDoc, {
+    showHeader: options?.showHeader,
+    showFooter: options?.showFooter,
+  });
+  const unifiedMetrics = resolveWordDocumentMetrics(wordDoc, {
+    paperSize: options?.paperSize,
+    orientation: options?.orientation,
+    margins: options?.margins,
+    customMargins: options?.customMargins,
+    showHeader,
+    showFooter,
+  });
+
+  const isGrayscale = options?.colorMode === 'grayscale';
+  const headerText = options?.headerText !== undefined ? options.headerText : (wordDoc.headerText || '');
+  const footerText = options?.footerText !== undefined ? options.footerText : (wordDoc.footerText || '');
+  const watermarkText = options?.watermarkText ?? wordDoc.watermarkText;
+  const pageBgColor = resolvePageBackground(wordDoc).baseColor;
+  const textColor = isGrayscale ? '#000000' : (wordDoc.textColor || '#000000');
+  const direction = unifiedMetrics.capacity.direction;
+
+  const normalizedHtml = normalizeHtmlFontFamilies(wordDoc.contentHtml || '');
+  const { pages: allPagesHtml } = calculateUnifiedDocumentPagesWithMeta(normalizedHtml, unifiedMetrics);
+  const safePages = allPagesHtml.length > 0 ? allPagesHtml : ['<p><br></p>'];
+  const totalPagesCount = Math.max(1, options?.totalPages || safePages.length);
+  const pageNumberMap = computePageNumberMap(safePages, wordDoc);
+
+  let selectedPageIndices = Array.from({ length: safePages.length }, (_, i) => i + 1);
+  if (options?.pageRangeMode === 'current') {
+    const curr = Math.min(Math.max(1, options.currentPage || wordDoc.currentPage || 1), safePages.length);
+    selectedPageIndices = [curr];
+  } else if (options?.pageRangeMode === 'custom' && options?.customPageRange) {
+    selectedPageIndices = parsePrintPageRange(options.customPageRange, safePages.length);
+  }
+
+  const widthPx = unifiedMetrics.widthPx;
+  const heightPx = unifiedMetrics.heightPx;
+  const headerAreaPx = unifiedMetrics.headerHeightPx;
+  const footerAreaPx = unifiedMetrics.footerHeightPx;
+  const bodyAreaPx = Math.max(100, heightPx - headerAreaPx - footerAreaPx);
+  const marginLeftPx = unifiedMetrics.marginsPx.left;
+  const marginRightPx = unifiedMetrics.marginsPx.right;
+  const headerTopPadPx = unifiedMetrics.showBorders
+    ? Math.round(0.35 * CSS_PX_PER_CM)
+    : Math.round(0.15 * CSS_PX_PER_CM);
+  const numberingPos = wordDoc.pageNumbering?.position || 'bottom-center';
+
+  const worksheet = document.createElement('div');
+  worksheet.className = 'unified-print-worksheet';
+  worksheet.setAttribute('dir', direction);
+
+  const buildPageNumberPillHtml = (label: string, pos: string, isTop: boolean) => {
+    const posStyle = isTop
+      ? (pos === 'top-center'
+          ? 'position: absolute; left: 50%; transform: translateX(-50%);'
+          : pos === 'top-left'
+          ? 'margin-right: auto; margin-left: 4px;'
+          : 'margin-right: 12px;')
+      : (pos === 'bottom-center'
+          ? 'position: absolute; left: 50%; transform: translateX(-50%);'
+          : pos === 'bottom-left'
+          ? 'margin-right: auto; margin-left: 4px;'
+          : 'margin-right: 12px;');
+    return `<div style="${posStyle} display: inline-flex; align-items: center; gap: 4px; font-weight: 700; color: #1d4ed8; font-size: 11px; flex-shrink: 0; background: rgba(241, 245, 249, 0.95); padding: 2px 10px; border-radius: 9999px; border: 1px solid rgba(203, 213, 225, 0.9); z-index: 20; white-space: nowrap; font-family: 'Cairo', sans-serif;">${escapeHtmlText(label)}</div>`;
+  };
+
+  selectedPageIndices.forEach((oneBasedPage, idx) => {
+    const pageIndex = oneBasedPage - 1;
+    const rawPageHtml = safePages[pageIndex] || '';
+    const displayPageNum = pageNumberMap[pageIndex] || oneBasedPage;
+    const borderDecoratorHtml = getPageBorderDecoratorHtml(wordDoc, displayPageNum, unifiedMetrics.widthCm, unifiedMetrics.heightCm);
+    const formattedPageLabel = formatPageNumberLabel(pageIndex, totalPagesCount, wordDoc, pageNumberMap);
+    const isLastSelected = idx === selectedPageIndices.length - 1;
+
+    const sheetEl = document.createElement('section');
+    sheetEl.className = 'print-page-sheet';
+    sheetEl.setAttribute('dir', direction);
+    sheetEl.style.position = 'relative';
+    sheetEl.style.width = `${unifiedMetrics.widthCm}cm`;
+    sheetEl.style.height = `${unifiedMetrics.heightCm}cm`;
+    sheetEl.style.minHeight = `${unifiedMetrics.heightCm}cm`;
+    sheetEl.style.maxHeight = `${unifiedMetrics.heightCm}cm`;
+    sheetEl.style.backgroundColor = pageBgColor;
+    sheetEl.style.color = textColor;
+    sheetEl.style.boxSizing = 'border-box';
+    sheetEl.style.padding = '0';
+    sheetEl.style.margin = '0 auto';
+    sheetEl.style.display = 'flex';
+    sheetEl.style.flexDirection = 'column';
+    sheetEl.style.justifyContent = 'flex-start';
+    sheetEl.style.overflow = 'hidden';
+    sheetEl.style.pageBreakAfter = isLastSelected ? 'auto' : 'always';
+    (sheetEl.style as any).breakAfter = isLastSelected ? 'auto' : 'page';
+    if (isGrayscale) {
+      sheetEl.style.filter = 'grayscale(100%)';
+    }
+
+    const watermarkHtml = watermarkText ? `
+      <div style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; user-select: none; overflow: hidden; z-index: 0;">
+        <span style="transform: rotate(-45deg); font-size: 72px; font-weight: 700; color: rgba(148, 163, 184, 0.35); font-family: serif; text-transform: uppercase; letter-spacing: 0.1em; white-space: nowrap;">
+          ${escapeHtmlText(watermarkText)}
+        </span>
+      </div>
+    ` : '';
+
+    const topPageNumHtml =
+      formattedPageLabel && numberingPos.startsWith('top')
+        ? buildPageNumberPillHtml(formattedPageLabel, numberingPos, true)
+        : '';
+    const bottomPageNumHtml =
+      formattedPageLabel && !numberingPos.startsWith('top')
+        ? buildPageNumberPillHtml(formattedPageLabel, numberingPos, false)
+        : '';
+
+    const headerTopPadCm = unifiedMetrics.showBorders ? 0.35 : 0.15;
+    const headerHtml = showHeader ? `
+      <div style="width: 100%; height: ${unifiedMetrics.headerHeightCm}cm; min-height: ${unifiedMetrics.headerHeightCm}cm; max-height: ${unifiedMetrics.headerHeightCm}cm; padding-left: ${unifiedMetrics.marginsCm.left}cm; padding-right: ${unifiedMetrics.marginsCm.right}cm; padding-top: ${headerTopPadCm}cm; padding-bottom: 0.1cm; border-bottom: 1px solid transparent; box-sizing: border-box; position: relative; z-index: 12; flex-shrink: 0;">
+        <div style="width: 100%; height: 100%; position: relative; display: flex; align-items: center; justify-content: space-between; overflow: hidden; padding: 0 4px;">
+          <div style="flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ${unifiedMetrics.capacity.fontFamily}; color: ${isGrayscale ? '#000000' : (wordDoc.textColor || '#1e293b')}; font-size: ${Math.max(10, unifiedMetrics.capacity.fontSizePt - 2)}pt; text-align: ${unifiedMetrics.capacity.textAlign}; direction: ${direction}; line-height: 1.4;">${escapeHtmlText(headerText || '')}</div>
+          ${topPageNumHtml}
+        </div>
+      </div>
+    ` : '';
+
+    const footerHtml = showFooter ? `
+      <div style="width: 100%; height: ${unifiedMetrics.footerHeightCm}cm; min-height: ${unifiedMetrics.footerHeightCm}cm; max-height: ${unifiedMetrics.footerHeightCm}cm; padding-left: ${unifiedMetrics.marginsCm.left}cm; padding-right: ${unifiedMetrics.marginsCm.right}cm; border-top: 1px solid transparent; box-sizing: border-box; position: relative; z-index: 12; flex-shrink: 0;">
+        <div style="width: 100%; height: 100%; position: relative; display: flex; align-items: center; justify-content: space-between; overflow: hidden; padding: 0 12px;">
+          <div style="flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ${unifiedMetrics.capacity.fontFamily}; color: ${isGrayscale ? '#000000' : (wordDoc.textColor || '#475569')}; font-size: ${Math.max(10, unifiedMetrics.capacity.fontSizePt - 3)}pt; text-align: ${unifiedMetrics.capacity.textAlign}; direction: ${direction}; line-height: 1.4;">${escapeHtmlText(footerText || '')}</div>
+          ${bottomPageNumHtml}
+        </div>
+      </div>
+    ` : '';
+
+    const bodyHeightCalc = `calc(${unifiedMetrics.heightCm}cm - ${unifiedMetrics.headerHeightCm + unifiedMetrics.footerHeightCm}cm)`;
+    sheetEl.innerHTML = `
+      ${borderDecoratorHtml}
+      ${watermarkHtml}
+      ${headerHtml}
+      <div class="print-worksheet-content" style="width: 100%; height: ${bodyHeightCalc}; min-height: ${bodyHeightCalc}; max-height: ${bodyHeightCalc}; padding-top: ${unifiedMetrics.bodyPaddingTopCm}cm; padding-bottom: ${unifiedMetrics.bodyPaddingBottomCm}cm; padding-left: ${unifiedMetrics.marginsCm.left}cm; padding-right: ${unifiedMetrics.marginsCm.right}cm; box-sizing: border-box; overflow: visible; position: relative; z-index: 10; flex-shrink: 0; color: ${textColor}; word-break: normal; overflow-wrap: break-word; white-space: pre-wrap; unicode-bidi: embed;">
+        ${rawPageHtml}
+      </div>
+      ${footerHtml}
+    `;
+
+    // Strip any editable or interactive UI artifacts inside body
+    sheetEl.querySelectorAll('[contenteditable], button, .no-print, .ui-floating-tools').forEach((el) => {
+      if (el.tagName === 'BUTTON' || el.classList.contains('no-print') || el.classList.contains('ui-floating-tools')) {
+        el.remove();
+      } else {
+        el.removeAttribute('contenteditable');
+      }
+    });
+
+    worksheet.appendChild(sheetEl);
+  });
+
+  const { linksHtml, fontFaceCss } = collectParentFontLinksAndRules();
+
+  const fullHtml = `<!DOCTYPE html>
+<html dir="${direction}" lang="ar">
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtmlText(wordDoc.title || 'مستند وورد')}</title>
+  ${linksHtml}
+  <style>
+    @page {
+      size: ${unifiedMetrics.widthMm}mm ${unifiedMetrics.heightMm}mm;
+      margin: 0 !important;
+    }
+
+    ${fontFaceCss}
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background: ${pageBgColor} !important;
+      color: ${textColor};
+      font-family: ${unifiedMetrics.capacity.fontFamily};
+      font-size: ${unifiedMetrics.capacity.fontSizePt}pt;
+      line-height: ${unifiedMetrics.capacity.lineSpacing};
+      direction: ${direction};
+      text-align: ${unifiedMetrics.capacity.textAlign};
+      -webkit-text-size-adjust: 100% !important;
+      text-size-adjust: 100% !important;
+    }
+
+    .unified-print-worksheet {
+      width: 100%;
+      margin: 0;
+      padding: 0;
+    }
+
+    .print-page-sheet {
+      width: ${unifiedMetrics.widthCm}cm;
+      height: ${unifiedMetrics.heightCm}cm;
+      margin: 0 auto;
+      position: relative;
+      overflow: hidden;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    @media print {
+      html, body {
+        width: ${unifiedMetrics.widthMm}mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: transparent !important;
+      }
+      .print-page-sheet {
+        margin: 0 !important;
+        box-shadow: none !important;
+      }
+    }
+
+    ${buildUnifiedWordContentCss('.print-worksheet-content', unifiedMetrics)}
+
+    .print-worksheet-content table:not([style*="border: none"]):not([style*="border:none"]) {
+      border: 1px solid #cbd5e1;
+    }
+    .print-worksheet-content td:not([style*="border"]),
+    .print-worksheet-content th:not([style*="border"]) {
+      border: 1px solid #cbd5e1;
+      padding: 6px;
+    }
+    .print-worksheet-content tr {
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
+    .no-print, button {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  ${worksheet.outerHTML}
+</body>
+</html>`;
+
+  return { container: worksheet, fullHtml };
+}
+
+/**
+ * Dedicated Custom Print Handler (دالة طباعة مخصصة)
+ * Ensures Arabic fonts are fully loaded before paginating & rendering, then waits for iframe font & image readiness before printing.
+ */
+export async function customDocumentPrintHandler(
+  wordDoc: WordDocumentState,
+  options?: PrintOptions
+): Promise<boolean> {
+  try {
+    const docFontNames = extractDocumentFontNames(wordDoc);
+    await ensureDocumentFontsLoaded(docFontNames, 2500);
+
+    const unifiedMetrics = resolveWordDocumentMetrics(wordDoc, {
+      paperSize: options?.paperSize,
+      orientation: options?.orientation,
+      margins: options?.margins,
+      customMargins: options?.customMargins,
+    });
+    const { fullHtml } = buildUnifiedPrintWorksheetDomTree(wordDoc, options);
+
+    return await new Promise<boolean>((resolve) => {
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.left = '-99999px';
+      iframe.style.top = '0';
+      iframe.style.width = `${unifiedMetrics.widthPx}px`;
+      iframe.style.height = `${unifiedMetrics.heightPx}px`;
+      iframe.style.border = '0';
+      iframe.style.visibility = 'hidden';
+      iframe.style.pointerEvents = 'none';
+      iframe.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(iframe);
+
+      const iframeDoc = iframe.contentWindow?.document;
+      if (!iframeDoc) {
+        if (document.body.contains(iframe)) document.body.removeChild(iframe);
+        window.print();
+        resolve(true);
+        return;
+      }
+
+      let triggered = false;
+      const triggerPrint = async () => {
+        if (triggered) return;
+        triggered = true;
+        try {
+          const iWin = iframe.contentWindow;
+          const iDoc = iWin?.document;
+          if (iDoc?.fonts) {
+            const loadPromises: Promise<any>[] = [];
+            if (typeof iDoc.fonts.load === 'function') {
+              const targetFamilies = new Set<string>();
+              docFontNames.forEach((f) => {
+                f.split(',').forEach((part) => {
+                  const clean = part.replace(/['"]/g, '').trim();
+                  if (clean && !/^(sans-serif|serif|monospace|cursive|system-ui|inherit|initial|unset)$/i.test(clean)) {
+                    targetFamilies.add(clean);
+                  }
+                });
+              });
+              targetFamilies.forEach((clean) => {
+                loadPromises.push(iDoc.fonts.load(`400 14pt "${clean}"`).catch(() => {}));
+                loadPromises.push(iDoc.fonts.load(`500 14pt "${clean}"`).catch(() => {}));
+                loadPromises.push(iDoc.fonts.load(`700 14pt "${clean}"`).catch(() => {}));
+              });
+            }
+            if (iDoc.fonts.ready) {
+              loadPromises.push(iDoc.fonts.ready.catch(() => {}));
+            }
+            await Promise.race([
+              Promise.all(loadPromises),
+              new Promise((r) => setTimeout(r, 2000)),
+            ]);
+          }
+          if (iDoc) {
+            const imgs = Array.from(iDoc.querySelectorAll('img')).filter((img) => !img.complete);
+            if (imgs.length > 0) {
+              await Promise.race([
+                Promise.all(
+                  imgs.map(
+                    (img) =>
+                      new Promise<void>((res) => {
+                        img.addEventListener('load', () => res(), { once: true });
+                        img.addEventListener('error', () => res(), { once: true });
+                      })
+                  )
+                ),
+                new Promise((r) => setTimeout(r, 1500)),
+              ]);
+            }
+          }
+          if (iWin && typeof iWin.requestAnimationFrame === 'function') {
+            await new Promise<void>((res) =>
+              iWin.requestAnimationFrame(() => iWin.requestAnimationFrame(() => res()))
+            );
+          }
+          iWin?.focus();
+          iWin?.print();
+        } catch (printErr) {
+          console.warn('Iframe print error, falling back to window.print():', printErr);
+          window.print();
+        }
+
+        setTimeout(() => {
+          if (document.body.contains(iframe)) {
+            document.body.removeChild(iframe);
+          }
+          resolve(true);
+        }, 3000);
+      };
+
+      iframe.onload = () => {
+        void triggerPrint();
+      };
+
+      iframeDoc.open();
+      iframeDoc.write(fullHtml);
+      iframeDoc.close();
+
+      if (iframeDoc.readyState === 'complete') {
+        void triggerPrint();
+      } else {
+        setTimeout(() => {
+          void triggerPrint();
+        }, 1400);
+      }
+    });
+  } catch (err) {
+    console.error('Critical print handler error:', err);
+    window.print();
+    return false;
+  }
+}

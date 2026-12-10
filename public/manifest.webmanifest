@@ -1,0 +1,68 @@
+{
+  "id": "/",
+  "name": "2026 pro.docx $ xlsx & pdf 772492559",
+  "short_name": "2026 pro",
+  "description": "تطبيق محرر مستندات Word وجداول بيانات Excel ومستندات PDF باللغة العربية",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/app-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/app-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "/",
+      "name": "مستندات وورد (Word Documents)",
+      "accept": {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+        "application/msword": [".doc"],
+        "application/rtf": [".rtf"]
+      }
+    },
+    {
+      "action": "/",
+      "name": "جداول بيانات إكسل (Excel Spreadsheets)",
+      "accept": {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+        "application/vnd.ms-excel": [".xls"],
+        "text/csv": [".csv"]
+      }
+    },
+    {
+      "action": "/",
+      "name": "مستندات بي دي إف (PDF Documents)",
+      "accept": {
+        "application/pdf": [".pdf"]
+      }
+    },
+    {
+      "action": "/",
+      "name": "ملفات نصية (Text Files)",
+      "accept": {
+        "text/plain": [".txt"],
+        "text/html": [".html", ".htm"],
+        "text/markdown": [".md"]
+      }
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "2026 pro.docx $ xlsx & pdf 772492559",
+  "description": "تطبيق مكتبي متكامل لمعالجة وتحرير المستندات النصية (Word/DOCX) وجداول البيانات التفاعلية (Excel/XLSX) مع لوحة مفاتيح عربية مخصصة للتشكيل وأدوات التصدير والحسابات.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
