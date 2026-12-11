@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "Document": {
+      "title": "Document Record",
+      "description": "Owner-scoped Word and Excel document records synced to Firestore",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ASCII-safe Firestore document ID matching path docId"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the document owner"
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 320,
+          "description": "Verified email address of the document owner"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Display title of the document"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["word", "excel"],
+          "description": "Editor mode for the document"
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Document file extension format (e.g. docx, xlsx, pdf)"
+        },
+        "contentHtml": {
+          "type": "string",
+          "maxLength": 700000,
+          "description": "Serialized Word HTML content"
+        },
+        "wordState": {
+          "type": "object",
+          "description": "Optional serialized Word page layout, typography, and design properties"
+        },
+        "excelState": {
+          "type": "object",
+          "description": "Optional serialized Excel workbook sheets and cell data"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-validated last modification timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "userEmail",
+        "title",
+        "mode",
+        "format",
+        "contentHtml",
+        "wordState",
+        "excelState",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/documents/{docId}": {
+      "schema": { "$ref": "#/entities/Document" },
+      "description": "Owner-scoped Word and Excel synced documents"
+    }
+  }
+}

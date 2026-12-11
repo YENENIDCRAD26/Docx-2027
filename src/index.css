@@ -1,0 +1,1368 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+html,
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* =========================================================================
+   1. تحديد النصوص والتظليل عبر كافة صفحات المستند (Multi-Page Selection)
+   ========================================================================= */
+.word-page-selected-all,
+[data-word-target="body"][data-all-selected="true"] {
+  background-color: rgba(37, 99, 235, 0.16) !important;
+  box-shadow: inset 0 0 0 2px rgba(37, 99, 235, 0.55) !important;
+  border-radius: 2px;
+  user-select: text;
+}
+
+.word-page-selected-all *,
+[data-word-target="body"][data-all-selected="true"] * {
+  background-color: rgba(37, 99, 235, 0.22) !important;
+  color: #1e3a8a !important;
+}
+
+.dark .word-page-selected-all,
+.dark [data-word-target="body"][data-all-selected="true"] {
+  background-color: rgba(59, 130, 246, 0.25) !important;
+  box-shadow: inset 0 0 0 2px rgba(96, 165, 250, 0.7) !important;
+}
+
+.dark .word-page-selected-all *,
+.dark [data-word-target="body"][data-all-selected="true"] * {
+  background-color: rgba(59, 130, 246, 0.35) !important;
+  color: #f8fafc !important;
+}
+
+/* =========================================================================
+   2. أشرطة التمرير والخطوط والأدوات العامة (Utilities & Custom Scrollbars)
+   ========================================================================= */
+@layer utilities {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #f1f5f9;
+  }
+  .dark ::-webkit-scrollbar-track {
+    background: #1e293b;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 4px;
+  }
+  .dark ::-webkit-scrollbar-thumb {
+    background: #475569;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #94a3b8;
+  }
+  .dark ::-webkit-scrollbar-thumb:hover {
+    background: #64748b;
+  }
+}
+
+.font-amiri {
+  font-family: 'Amiri', serif;
+}
+.font-cairo {
+  font-family: 'Cairo', sans-serif;
+}
+.font-tajawal {
+  font-family: 'Tajawal', sans-serif;
+}
+.font-naskh {
+  font-family: 'Noto Naskh Arabic', serif;
+}
+
+/* التنبيه الإملائي واللغوي */
+.spellcheck-error {
+  text-decoration: underline wavy #ef4444;
+  text-underline-offset: 4px;
+  background-color: rgba(239, 68, 68, 0.1);
+  border-radius: 3px;
+  cursor: pointer;
+  padding: 0 2px;
+  transition: background-color 0.15s ease;
+}
+
+.spellcheck-error:hover {
+  background-color: rgba(239, 68, 68, 0.22);
+}
+
+/* مؤشر الكتابة المخصص */
+@keyframes cursorBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.custom-word-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.2em;
+  background-color: #2563eb;
+  vertical-align: middle;
+  animation: cursorBlink 1s infinite;
+  margin-right: 1px;
+}
+
+/* مؤشر الكتابة الاحترافي في محرر وورد (Professional Word Caret & RTL Alignment) */
+[data-doc-editor="true"],
+.word-page-editor,
+.document-page {
+  caret-color: #2563eb !important;
+}
+
+.dark [data-doc-editor="true"],
+.dark .word-page-editor,
+.dark .document-page {
+  caret-color: #60a5fa !important;
+}
+
+/* السماح بفتح قائمة النظام العائمة (نسخ / لصق / تحديد) عند التحديد في أندرويد و iOS */
+[contenteditable="true"],
+[contenteditable="true"] *:not([contenteditable="false"]),
+.editable-content-stream,
+[data-doc-editor="true"] {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default !important;
+}
+
+/* =========================================================================
+   ميثاق احتواء النصوص ومنع تناثر الفقرات خارج حدود الصفحة (Word Document Boundary Containment)
+   ========================================================================= */
+.page-container,
+.word-page-editor,
+.document-page {
+  box-sizing: border-box !important;
+  -webkit-text-size-adjust: 100% !important;
+  text-size-adjust: 100% !important;
+}
+
+[data-doc-editor="true"] {
+  box-sizing: border-box !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0;
+  -webkit-text-size-adjust: 100% !important;
+  text-size-adjust: 100% !important;
+}
+
+[data-doc-editor="true"],
+.word-page-editor,
+.document-page,
+.preview-word-content,
+.pdf-word-content,
+.print-worksheet-content,
+.print-page-sheet,
+.print-preview-export-sheet {
+  letter-spacing: 0 !important;
+  font-variant-ligatures: normal common-ligatures contextual;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  text-rendering: auto;
+}
+
+/* فواصل الصفحات الصارمة لمنع انشطار الفقرات والجداول عبر كافة الحاويات */
+.preview-word-content p,
+.pdf-word-content p,
+.print-worksheet-content p,
+.print-page-sheet p,
+.print-preview-export-sheet p,
+.document-page p,
+.preview-word-content tr,
+.pdf-word-content tr,
+.print-worksheet-content tr,
+.print-page-sheet tr,
+.print-preview-export-sheet tr,
+.preview-word-content img,
+.pdf-word-content img,
+.print-worksheet-content img,
+.print-page-sheet img,
+.print-preview-export-sheet img {
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+[data-doc-editor="true"] {
+  overflow-wrap: break-word !important;
+  word-wrap: break-word !important;
+  word-break: normal !important;
+  hyphens: none !important;
+  box-sizing: border-box !important;
+}
+
+/* كل العناصر التابعة لمحرر النصوص تلتزم بحدود الصفحة بدقة متناهية لمنع التناثر */
+[data-doc-editor="true"] * {
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+/* ضبط ومحاذاة مؤشر الكتابة داخل أسطر وفقرات محرر المستندات لتفادي القفزات */
+[data-doc-editor="true"] p,
+.word-page-editor p {
+  min-height: 1.3em;
+  margin-top: 0;
+  line-height: inherit;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
+  unicode-bidi: isolate;
+  position: relative;
+  clear: both;
+}
+
+[data-doc-editor="true"] [dir="auto"],
+.preview-word-content [dir="auto"],
+.pdf-preview-word-content [dir="auto"],
+.pdf-word-content [dir="auto"],
+.print-worksheet-content [dir="auto"] {
+  unicode-bidi: isolate;
+}
+
+.preview-word-content p,
+.preview-word-content li,
+.pdf-preview-word-content p,
+.pdf-preview-word-content li,
+.pdf-word-content p,
+.pdf-word-content li,
+.print-worksheet-content p,
+.print-worksheet-content li {
+  unicode-bidi: isolate;
+}
+
+[data-doc-editor="true"] p:empty,
+.word-page-editor p:empty {
+  min-height: 1.3em;
+}
+
+[data-doc-editor="true"] p:empty::before,
+.word-page-editor p:empty::before {
+  content: '\FEFF'; /* Zero-width non-breaking space prevents cursor collapse in empty paragraphs */
+}
+
+/* تخطيط الأعمدة الصحفية المتوافق مع RTL والترقيم واستقرار المؤشر */
+[data-doc-editor="true"] [data-newspaper-columns],
+.preview-word-content [data-newspaper-columns],
+.pdf-preview-word-content [data-newspaper-columns],
+.pdf-word-content [data-newspaper-columns],
+.print-worksheet-content [data-newspaper-columns] {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  direction: rtl !important;
+  text-align: right;
+  unicode-bidi: isolate;
+  column-gap: 24px !important;
+  -webkit-column-gap: 24px !important;
+  column-rule: 1px solid #cbd5e1 !important;
+  -webkit-column-rule: 1px solid #cbd5e1 !important;
+  column-fill: balance;
+  clear: both !important;
+  overflow: visible;
+  overflow-wrap: break-word !important;
+  word-wrap: break-word !important;
+  word-break: normal !important;
+  hyphens: none !important;
+}
+
+[data-doc-editor="true"] [data-newspaper-columns="2"],
+.preview-word-content [data-newspaper-columns="2"],
+.pdf-preview-word-content [data-newspaper-columns="2"],
+.pdf-word-content [data-newspaper-columns="2"],
+.print-worksheet-content [data-newspaper-columns="2"] {
+  -webkit-column-count: 2 !important;
+  column-count: 2 !important;
+}
+
+[data-doc-editor="true"] [data-newspaper-columns="3"],
+.preview-word-content [data-newspaper-columns="3"],
+.pdf-preview-word-content [data-newspaper-columns="3"],
+.pdf-word-content [data-newspaper-columns="3"],
+.print-worksheet-content [data-newspaper-columns="3"] {
+  -webkit-column-count: 3 !important;
+  column-count: 3 !important;
+}
+
+[data-doc-editor="true"] [data-newspaper-columns][dir="ltr"],
+.preview-word-content [data-newspaper-columns][dir="ltr"],
+.pdf-preview-word-content [data-newspaper-columns][dir="ltr"],
+.pdf-word-content [data-newspaper-columns][dir="ltr"],
+.print-worksheet-content [data-newspaper-columns][dir="ltr"] {
+  direction: ltr !important;
+  text-align: left;
+}
+
+[data-doc-editor="true"] [data-newspaper-columns] > p,
+[data-doc-editor="true"] [data-newspaper-columns] h1,
+[data-doc-editor="true"] [data-newspaper-columns] h2,
+[data-doc-editor="true"] [data-newspaper-columns] h3,
+[data-doc-editor="true"] [data-newspaper-columns] h4,
+[data-doc-editor="true"] [data-newspaper-columns] h5,
+[data-doc-editor="true"] [data-newspaper-columns] h6 {
+  clear: none !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
+}
+
+[data-doc-editor="true"] [data-word-caret="1"] {
+  display: inline-block !important;
+  width: 0px !important;
+  height: 0px !important;
+  overflow: hidden !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+
+/* منع تداخل أو تكدس القوائم مع العناوين والفقرات السابقة وتثبيت الترقيم بمحاذاة اليمين */
+[data-doc-editor="true"] ol,
+[data-doc-editor="true"] ul {
+  display: block !important;
+  clear: both !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  margin-top: 4pt !important;
+  margin-bottom: 6pt !important;
+  margin-right: 0 !important;
+  margin-left: 0 !important;
+  padding-right: 24px !important;
+  padding-left: 0 !important;
+  list-style-position: outside !important;
+  direction: rtl !important;
+  text-align: right;
+  unicode-bidi: isolate;
+}
+
+[data-doc-editor="true"][dir="ltr"] ol,
+[data-doc-editor="true"][dir="ltr"] ul,
+[data-doc-editor="true"] ol[data-explicit-dir="ltr"],
+[data-doc-editor="true"] ul[data-explicit-dir="ltr"] {
+  direction: ltr !important;
+  text-align: left;
+  padding-left: 24px !important;
+  padding-right: 0 !important;
+}
+
+[data-doc-editor="true"] ol {
+  list-style-type: decimal;
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="arabic-indic"],
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] {
+  list-style-type: arabic-indic;
+}
+
+[data-doc-editor="true"] ul {
+  list-style-type: disc;
+}
+
+[data-doc-editor="true"] li {
+  display: list-item !important;
+  clear: both !important;
+  margin-top: 2pt !important;
+  margin-bottom: 3pt !important;
+  line-height: inherit !important;
+  overflow-wrap: break-word !important;
+  word-break: normal;
+  direction: inherit !important;
+  text-align: right;
+  list-style-position: outside !important;
+  unicode-bidi: isolate;
+}
+
+[data-doc-editor="true"][dir="ltr"] li,
+[data-doc-editor="true"] ol[data-explicit-dir="ltr"] > li,
+[data-doc-editor="true"] ul[data-explicit-dir="ltr"] > li {
+  text-align: left;
+}
+
+[data-doc-editor="true"] li[data-flow-part="cont"],
+[data-doc-editor="true"] li[data-flow-part="cont"]::marker {
+  list-style-type: none !important;
+  content: none !important;
+}
+
+/* الجداول والأطر لا تتجاوز عرض الصفحة مع احترام الأبعاد المحجّمة والمعدّلة */
+[data-doc-editor="true"] table {
+  max-width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse !important;
+  box-sizing: border-box !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
+}
+
+[data-doc-editor="true"] table:not([style*="width"]) {
+  width: 100%;
+}
+
+[data-doc-editor="true"] table[data-autofit="contents"] {
+  table-layout: auto !important;
+}
+
+[data-doc-editor="true"] td,
+[data-doc-editor="true"] th {
+  box-sizing: border-box !important;
+  overflow-wrap: break-word !important;
+  word-break: break-word !important;
+}
+
+/* حاويات Flex في المستندات لا تتجاوز حدود الصفحة وتمنع التناثر */
+[data-doc-editor="true"] div[style*="display: flex"],
+[data-doc-editor="true"] div[style*="display:flex"] {
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  clear: both !important;
+}
+
+/* =========================================================================
+   تحسين تدفق الأسطر والفقرات داخل الصفحات ومنع تناثرها (Orphan & Widow Control)
+   ========================================================================= */
+.page-container,
+.word-page-editor,
+.document-page,
+[data-doc-editor="true"] {
+  orphans: 3;
+  widows: 3;
+}
+
+[data-doc-editor="true"] tr,
+[data-doc-editor="true"] blockquote {
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+/* منع تشتت الفقرات وتأمين امتلائها التلقائي داخل مساحة الصفحة */
+.page-sheet-wrapper {
+  page-break-after: always;
+  break-after: page;
+  box-sizing: border-box !important;
+}
+
+/* =========================================================================
+   3. مقابض وحزم تحديد خلايا Excel (Excel Selection & Handles - RTL Support)
+   ========================================================================= */
+.excel-cell-selection {
+  position: absolute;
+  border: 2px solid #16a34a;
+  pointer-events: none;
+  box-sizing: border-box;
+  z-index: 10;
+}
+
+.excel-cell-handle {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background-color: #16a34a;
+  border: 1px solid #ffffff;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  z-index: 20;
+  border-radius: 1px;
+}
+
+.excel-fill-handle-bottom-left {
+  bottom: -4px;
+  left: -4px;
+  cursor: crosshair;
+}
+
+.excel-handle-top-right {
+  top: -4px;
+  right: -4px;
+  cursor: pointer;
+}
+
+.excel-handle-top-left {
+  top: -4px;
+  left: -4px;
+  cursor: nwse-resize;
+}
+
+.excel-handle-bottom-right {
+  bottom: -4px;
+  right: -4px;
+  cursor: nesw-resize;
+}
+
+.excel-handle-middle-right {
+  top: calc(50% - 4px);
+  right: -4px;
+  cursor: ew-resize;
+}
+
+.excel-handle-middle-left {
+  top: calc(50% - 4px);
+  left: -4px;
+  cursor: ew-resize;
+}
+
+/* =========================================================================
+   4. حاوية محرر المستندات والصفحات (Document Editor Workspace & A4 Pages)
+   ========================================================================= */
+.document-editor-container {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: calc(100dvh - 1.6cm) !important;
+  background-color: #5d6d7e;
+  overflow-y: auto !important;
+  overflow-x: auto !important;
+  box-sizing: border-box;
+  padding: 16px 14px 36px 14px;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.editor-container[data-view-mode="web"] {
+  padding: 2rem;
+}
+
+.document-editor-container.with-right-ruler {
+  padding-right: 28px !important;
+}
+
+.dark .document-editor-container {
+  background-color: #0f172a;
+}
+
+.pages-wrapper,
+.preview-pages-wrapper {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  width: max-content !important;
+  margin: 0 auto !important;
+  transform-origin: top center !important;
+}
+
+.editable-content-stream:not(.pages-wrapper) {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0;
+  box-sizing: border-box !important;
+}
+
+.page-container,
+.document-page,
+#print-preview-rendered-sheet,
+[data-preview-sheet="true"] {
+  box-sizing: border-box !important;
+  background-color: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.1);
+  margin: 0 auto !important;
+  position: relative !important;
+  direction: rtl !important;
+  text-align: right !important;
+  outline: none;
+  font-family: 'Traditional Arabic', 'Amiri', 'Cairo', serif;
+  font-size: 16px;
+  line-height: 1.6;
+  border-radius: 2px;
+  overflow: visible;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+[data-doc-editor="true"],
+.word-page-editor {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.page-container,
+.word-page-editor {
+  contain: style;
+}
+
+.dark .page-container,
+.dark .document-page {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35) !important;
+}
+
+/* تحسين وضع العرض المستمر وإخفاء فواصل الصفحات (Seamless Continuous View) */
+.no-page-breaks .page-container,
+.no-page-breaks-group .page-container {
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08) !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  border-radius: 0 !important;
+  border-bottom: 1px dashed rgba(203, 213, 225, 0.45) !important;
+}
+
+.editor-page {
+  width: var(--page-width-px, var(--page-width));
+  min-height: var(--page-height-px, var(--page-height));
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  padding-top: var(--page-padding-top-px, 0);
+  padding-bottom: var(--page-padding-bottom-px, 0);
+  box-sizing: border-box;
+  position: relative;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .editor-container:not([data-view-mode="web"]) .editor-page:hover {
+    border-color: rgba(59, 130, 246, 0.55);
+    box-shadow: 0 22px 50px -8px rgba(37, 99, 235, 0.2), 0 0 0 1px rgba(59, 130, 246, 0.35);
+  }
+}
+
+/* في وضع الويب: نحافظ على الهوامش الأفقية نفسها ونجعل التدفق مستمراً بدون قيود ارتفاع */
+.editor-container[data-view-mode="web"] .editor-page {
+  min-height: 100%;
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  padding-top: var(--page-padding-top-px, 0);
+  padding-bottom: var(--page-padding-bottom-px, 0);
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.editor-container[data-view-mode="web"] .editor-page:hover {
+  transform: none;
+}
+
+/* إظهار أو إخفاء فواصل الصفحات بصرياً فقط دون تغيير تدفق النص */
+.editor-container[data-show-page-breaks="false"] .page-break-indicator {
+  display: none;
+}
+
+.no-page-breaks .page-container:first-child,
+.no-page-breaks-group:first-child .page-container {
+  border-top-left-radius: 6px !important;
+  border-top-right-radius: 6px !important;
+}
+
+.no-page-breaks .page-container:last-child,
+.no-page-breaks-group:last-child .page-container {
+  border-bottom-left-radius: 6px !important;
+  border-bottom-right-radius: 6px !important;
+  border-bottom: 1px solid rgba(203, 213, 225, 0.9) !important;
+}
+
+/* فواصل الصفحات الخفيفة والشفافة (0.2cm مرئية خلف النص ولا تعزل الصفحات) */
+.page-break {
+  height: 0.2cm !important;
+  min-height: 0.2cm !important;
+  max-height: 0.2cm !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  background: rgba(148, 163, 184, 0.08) !important;
+  pointer-events: none;
+}
+
+.page-break-divider {
+  border: none;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.35),
+    rgba(148, 163, 184, 0.14),
+    rgba(255, 255, 255, 0.35)
+  );
+  height: 0.2cm !important;
+  min-height: 0.2cm !important;
+  max-height: 0.2cm !important;
+  margin: 0 auto !important;
+  padding: 0 !important;
+  position: relative;
+  z-index: 0 !important;
+  text-align: center;
+  transition: opacity 0.2s ease, background-color 0.2s ease;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  cursor: pointer;
+  overflow: visible;
+}
+
+.page-break-divider::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  border-top: 1px dashed rgba(59, 130, 246, 0.22);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.page-break-divider:hover {
+  background: rgba(59, 130, 246, 0.12);
+}
+
+.page-break-divider:hover::before {
+  border-top-color: rgba(59, 130, 246, 0.5);
+  border-top-style: solid;
+}
+
+.page-break-divider.manual-locked-divider::before {
+  border-top: 1px dashed rgba(37, 99, 235, 0.55);
+}
+
+.page-break-divider.end-page-divider::before {
+  border-top-color: rgba(148, 163, 184, 0.28);
+}
+
+.page-break-divider.hidden,
+.page-break-divider.compact-continuous-divider {
+  visibility: hidden;
+  height: 0 !important;
+  min-height: 0 !important;
+  max-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.dark .page-break-divider {
+  background: linear-gradient(
+    to bottom,
+    rgba(15, 23, 42, 0.15),
+    rgba(96, 165, 250, 0.12),
+    rgba(15, 23, 42, 0.15)
+  );
+}
+
+.dark .page-break-divider::before {
+  border-top-color: rgba(96, 165, 250, 0.25);
+}
+
+.dark .page-break-divider:hover::before {
+  border-top-color: rgba(96, 165, 250, 0.55);
+}
+
+/* =========================================================================
+   5. وضع العرض التدفقي المستمر (Continuous Scroll - No Page Breaks)
+   ========================================================================= */
+.document-editor.no-page-breaks .page-break-container,
+.document-editor.no-page-breaks [data-page-break="true"],
+.document-editor.no-page-breaks .page-break {
+  display: none !important;
+  height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+}
+
+/* في وضع الويب (Continuous Web Mode): حاوية المحتوى height: auto; min-height: 100%; overflow: visible; */
+.document-editor.no-page-breaks .document-page,
+.document-editor.no-page-breaks .page-container,
+.document-editor.no-page-breaks .word-page-editor,
+.editor-container[data-view-mode="web"] .editor-page {
+  width: var(--page-width-px, var(--page-width)) !important;
+  min-width: var(--page-width-px, var(--page-width)) !important;
+  max-width: var(--page-width-px, var(--page-width)) !important;
+  height: auto !important;
+  min-height: 100% !important;
+  max-height: none !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  border-radius: 0 !important;
+  overflow: visible !important;
+  box-sizing: border-box !important;
+  box-shadow: none !important;
+}
+
+.document-editor.no-page-breaks [data-doc-editor="true"],
+.editor-container[data-view-mode="web"] [data-doc-editor="true"] {
+  height: auto !important;
+  min-height: 100% !important;
+  max-height: none !important;
+  overflow: visible !important;
+  box-sizing: border-box !important;
+}
+
+.document-editor.no-page-breaks .page-break-divider,
+.document-editor.no-page-breaks .page-break-indicator,
+.document-editor.no-page-breaks .word-page-break,
+.document-editor.no-page-breaks .compact-continuous-divider,
+.editor-container[data-view-mode="web"] .page-break-divider,
+.editor-container[data-view-mode="web"] .page-break-indicator,
+.editor-container[data-show-page-breaks="false"] .page-break-indicator,
+.editor-container[data-show-page-breaks="false"] .page-break-divider {
+  display: none !important;
+}
+
+.document-editor.no-page-breaks .group\/page,
+.document-editor.no-page-breaks .relative.group\/page,
+.document-editor.no-page-breaks .no-page-breaks-group {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+.document-editor.no-page-breaks p,
+.document-editor.no-page-breaks li,
+.document-editor.no-page-breaks table,
+.document-editor.no-page-breaks div {
+  page-break-inside: auto !important;
+  break-inside: auto !important;
+}
+
+/* =========================================================================
+   6. أشرطة الأدوات والقوائم المنسدلة (Ribbon Toolbars & Dropdowns)
+   ========================================================================= */
+.ribbon-toolbar-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 58%, #dbeafe 100%);
+  border-bottom: 1px solid rgba(125, 211, 252, 0.75);
+  padding: 4px 8px;
+  box-sizing: border-box;
+  overflow: visible;
+  width: 100%;
+  font-size: 11px;
+}
+
+.dark .ribbon-toolbar-row {
+  background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
+  border-bottom-color: #334155;
+}
+
+.ribbon-scroll-row {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  white-space: nowrap !important;
+  scrollbar-width: none !important;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+}
+
+.ribbon-scroll-row::-webkit-scrollbar {
+  display: none !important;
+}
+
+.ribbon-toolbar-row .toolbar-btn,
+.ribbon-toolbar-row .toolbar-dropdown {
+  height: 28px !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+
+.ribbon-toolbar-row .toolbar-btn img,
+.ribbon-toolbar-row .toolbar-btn .icon,
+.ribbon-toolbar-row .toolbar-btn svg,
+.ribbon-toolbar-row .toolbar-dropdown svg {
+  height: 14px !important;
+  width: 14px;
+  object-fit: contain;
+}
+
+/* إخفاء عناصر التصدير والمحاكاة غير المطلوبة في الشريط */
+#exportDocBtn,
+.export-btn,
+button[id*="export"],
+#header-export-dropdown,
+.simulation-btn,
+.simulation-check-btn,
+button[id*="simulation"],
+button[class*="simulation"] {
+  display: none !important;
+}
+
+.top-bar-actions-container {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+}
+
+.ribbon-tab-content-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+}
+
+/* شريط تبويب تخطيط - سطران أفقيان بتدرج سماوي متناسق */
+#tab-layout-content.ribbon-toolbar-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 58%, #dbeafe 100%);
+  padding: 4px 8px;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+#tab-layout-content .toolbar-btn {
+  height: 28px !important;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  background: linear-gradient(180deg, #f1f5f9 0%, #e7eff8 100%);
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  color: #1e293b;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: all 0.15s ease;
+}
+
+#tab-layout-content .toolbar-btn:hover {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #0c4a6e;
+}
+
+#tab-layout-content .toolbar-btn-icon {
+  font-size: 12px;
+}
+
+#tab-layout-content .btn-border-active {
+  background: linear-gradient(180deg, #fef3c7 0%, #fde68a 55%, #fed7aa 100%);
+  border: 1px solid #f59e0b;
+  color: #451a03;
+  font-weight: 700;
+  border-radius: 8px;
+}
+
+/* شريط إدراج - سطران أفقيان */
+.ribbon-tab-content,
+.insert-dropdown-container {
+  position: relative !important;
+  z-index: 100 !important;
+}
+
+.insert-ribbon-container {
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 4px !important;
+  padding: 4px 8px !important;
+  background: linear-gradient(180deg, #f0f9ff 0%, #e0f2fe 58%, #dbeafe 100%) !important;
+  border-bottom: 1px solid rgba(125, 211, 252, 0.75) !important;
+  overflow: visible !important;
+  direction: rtl !important;
+  text-align: right !important;
+  white-space: nowrap !important;
+  position: relative !important;
+  z-index: 100 !important;
+  width: 100%;
+}
+
+.dark .insert-ribbon-container {
+  background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%) !important;
+  border-bottom-color: #334155 !important;
+}
+
+.insert-ribbon-container button,
+.insert-ribbon-container .insert-dropdown-trigger {
+  height: 28px !important;
+  min-height: 28px !important;
+  max-height: 28px !important;
+  padding: 0 9px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  background: linear-gradient(180deg, #f1f5f9 0%, #e6eef7 100%) !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 8px !important;
+  color: #1e293b !important;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  user-select: none;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  flex-shrink: 0;
+}
+
+.insert-ribbon-container button:hover {
+  background: #e0f2fe !important;
+  border-color: #7dd3fc !important;
+  color: #0c4a6e !important;
+}
+
+.insert-dropdown-menu,
+.insert-popup-menu {
+  position: absolute !important;
+  top: 100% !important;
+  right: 0 !important;
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(186, 230, 253, 0.95) !important;
+  box-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(2, 132, 199, 0.12) !important;
+  border-radius: 12px !important;
+  z-index: 1000 !important;
+  min-width: 170px;
+  direction: rtl;
+  text-align: right;
+  padding: 6px;
+}
+
+.dark .insert-dropdown-menu,
+.dark .insert-popup-menu {
+  background: rgba(30, 41, 59, 0.94) !important;
+  border-color: #475569 !important;
+  color: #f8fafc !important;
+}
+
+.insert-dropdown-item,
+.insert-popup-item {
+  padding: 6px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1e293b;
+  border-radius: 8px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dark .insert-dropdown-item,
+.dark .insert-popup-item {
+  color: #cbd5e1;
+}
+
+.insert-dropdown-item:hover,
+.insert-popup-item:hover {
+  background-color: #fef3c7;
+  color: #78350f;
+}
+
+.dark .insert-dropdown-item:hover,
+.dark .insert-popup-item:hover {
+  background-color: #334155;
+  color: #fbbf24;
+}
+
+/* =========================================================================
+   7. شريط أدوات المعايرة والطباعة والزوم (Print Preview & Zoom Controls)
+   ========================================================================= */
+.print-preview-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background-color: #1e3a8a;
+  padding: 6px 8px;
+  gap: 6px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.print-preview-toolbar .toolbar-item-btn,
+.print-preview-toolbar .toolbar-dropdown-select {
+  min-height: 36px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.print-preview-toolbar .btn-green  { background-color: #16a34a; color: white; border: none; }
+.print-preview-toolbar .btn-green:hover  { background-color: #15803d; }
+.print-preview-toolbar .btn-red    { background-color: #dc2626; color: white; border: none; }
+.print-preview-toolbar .btn-red:hover    { background-color: #b91c1c; }
+.print-preview-toolbar .btn-cyan   { background-color: #0d9488; color: white; border: none; }
+.print-preview-toolbar .btn-cyan:hover   { background-color: #0f766e; }
+.print-preview-toolbar .btn-light  { background-color: #334155; color: white; border: 1px solid #475569; }
+.print-preview-toolbar .btn-light:hover  { background-color: #475569; }
+
+.preview-zoom-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background-color: rgba(255, 255, 255, 0.1);
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.preview-zoom-controls .toolbar-item-btn {
+  width: 24px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  font-size: 14px !important;
+  font-weight: bold;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+.zoom-percentage-display {
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 42px;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  font-family: monospace, system-ui;
+}
+
+.zoom-percentage-display:hover {
+  text-decoration: underline;
+}
+
+.margins-dropdown-menu {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(186, 230, 253, 0.95);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px -6px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(2, 132, 199, 0.12);
+  padding: 6px;
+  min-width: 220px;
+  direction: rtl;
+  text-align: right;
+  z-index: 1000;
+}
+
+.margins-dropdown-menu .margin-item {
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1e293b;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+
+.margins-dropdown-menu .margin-item:hover {
+  background-color: #f0f9ff;
+  color: #0369a1;
+}
+
+.margins-dropdown-menu .margin-item.active {
+  background: linear-gradient(180deg, #fef3c7 0%, #fde68a 55%, #fed7aa 100%);
+  color: #451a03;
+  font-weight: 700;
+}
+
+/* =========================================================================
+   8. تحسين استجابة اللمس على الهواتف والأجهزة المحمولة (Mobile Hitboxes)
+   ========================================================================= */
+.mobile-hitbox {
+  position: relative;
+}
+
+.ribbon-tab-content-group,
+.ribbon-scroll-row {
+  contain: style;
+}
+
+.ribbon-touch-optimize button,
+.ribbon-touch-optimize [role="button"],
+.ribbon-scroll-row button,
+.table-floating-toolbar button,
+.image-floating-toolbar button {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .ribbon-touch-optimize button,
+  .ribbon-touch-optimize [role="button"],
+  header button,
+  nav button,
+  .overflow-x-auto button {
+    touch-action: manipulation;
+  }
+}
+
+/* =========================================================================
+   9. إعدادات الطباعة والتصدير والـ PDF (@media print)
+   ========================================================================= */
+@page {
+  size: A4 portrait;
+  margin: 0 !important;
+}
+
+@media print {
+  body {
+    background: white !important;
+    color: black !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print, 
+  header.no-print, 
+  aside.no-print, 
+  nav.no-print, 
+  button:not(.print-allow), 
+  .ui-floating-tools,
+  .resize-handle,
+  .page-boundary-dot,
+  .crop-mark,
+  .print-preview-toolbar,
+  .document-editor-container {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .page-container,
+  .document-page,
+  .print-page-sheet,
+  .preview-a4-page,
+  .print-preview-export-sheet,
+  #print-preview-rendered-sheet,
+  [data-preview-sheet="true"],
+  [data-page-background-layer="true"] {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    border: none !important;
+    max-width: 100% !important;
+    page-break-after: always !important;
+    break-after: page !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  [data-page-background-layer="true"] {
+    page-break-after: auto !important;
+    break-after: auto !important;
+    overflow: hidden !important;
+  }
+
+  /* ميثاق فواصل الصفحات الصارمة: منع انشطار الفقرات والجداول والخلايا والعناوين */
+  .document-page p,
+  .page-container p,
+  .preview-word-content p,
+  .pdf-word-content p,
+  .print-worksheet-content p,
+  .print-page-sheet p,
+  .print-preview-export-sheet p,
+  #print-preview-rendered-sheet p,
+  .document-page tr,
+  .preview-word-content tr,
+  .pdf-word-content tr,
+  .print-worksheet-content tr,
+  .print-page-sheet tr,
+  .print-preview-export-sheet tr,
+  .document-page td,
+  .document-page th,
+  .preview-word-content td,
+  .preview-word-content th,
+  .print-worksheet-content td,
+  .print-worksheet-content th,
+  .print-page-sheet td,
+  .print-page-sheet th,
+  .document-page h1,
+  .document-page h2,
+  .document-page h3,
+  .document-page h4,
+  .document-page h5,
+  .document-page h6,
+  .preview-word-content h1,
+  .preview-word-content h2,
+  .preview-word-content h3,
+  .print-worksheet-content h1,
+  .print-worksheet-content h2,
+  .print-worksheet-content h3,
+  .print-page-sheet h1,
+  .print-page-sheet h2,
+  .print-page-sheet h3,
+  .print-preview-export-sheet h1,
+  .print-preview-export-sheet h2,
+  .print-preview-export-sheet h3,
+  .document-page img,
+  .preview-word-content img,
+  .pdf-word-content img,
+  .print-worksheet-content img,
+  .print-page-sheet img,
+  .print-preview-export-sheet img {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    orphans: 2;
+    widows: 2;
+  }
+}
+
+/* =========================================================================
+   10. الشريط السفلي الموحد بسطر واحد وتمرير أفقي مخفي (1.0cm Bottom Ribbon)
+   ========================================================================= */
+.bottom-ribbon-container {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important; /* منع نزول العناصر للسطر الثاني قطعيّاً */
+  align-items: center !important;
+  overflow-x: auto !important;   /* تفعيل التمرير الأفقي بالسحب */
+  overflow-y: hidden !important;
+  white-space: nowrap !important;
+  height: 1.0cm !important;       /* الارتفاع المطلوب تماماً */
+  scrollbar-width: none !important; /* إخفاء شريط التمرير الافتراضي */
+}
+
+/* إخفاء شريط التمرير لمتصفحات كروم وسافاري */
+.bottom-ribbon-container::-webkit-scrollbar {
+  display: none !important;
+}
+
