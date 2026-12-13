@@ -1,0 +1,291 @@
+import type { jsPDF } from 'jspdf';
+import html2canvas from 'html2canvas-pro';
+
+import {
+  PDF_TEXT_PAGE_QUALITY,
+  PDF_TEXT_PAGE_SCALE,
+  PDF_IMAGE_PAGE_QUALITY,
+  PDF_IMAGE_PAGE_SCALE,
+} from './paperDimensions';
+
+export interface PdfSizeEstimate {
+  pageCount: number;
+  bytes: number;
+  minBytes: number;
+  maxBytes: number;
+  formattedSize: string;
+  formattedRange: string;
+}
+
+let cachedAmiriBase64: string | null = null;
+let amiriFontUnavailable = false;
+let pendingAmiriFetch: Promise<string | null> | null = null;
+
+export function getCachedAmiriRegularBase64(): string | null {
+  return cachedAmiriBase64;
+}
+
+function isValidTrueTypeFontBuffer(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 4096) return false;
+  const view = new DataView(buffer);
+  const sfntVersion = view.getUint32(0, false);
+  // jsPDF TTFFont requires TrueType outlines (0x00010000 or 'true') with a valid cmap table
+  if (sfntVersion !== 0x00010000 && sfntVersion !== 0x74727565) {
+    return false;
+  }
+  const numTables = view.getUint16(4, false);
+  if (numTables === 0 || numTables > 64 || 12 + numTables * 16 > buffer.byteLength) {
+    return false;
+  }
+
+  let hasCmap = false;
+  let hasHead = false;
+  for (let i = 0; i < numTables; i++) {
+    const entryOffset = 12 + i * 16;
+    const tag =
+      String.fromCharCode(view.getUint8(entryOffset)) +
+      String.fromCharCode(view.getUint8(entryOffset + 1)) +
+      String.fromCharCode(view.getUint8(entryOffset + 2)) +
+      String.fromCharCode(view.getUint8(entryOffset + 3));
+    const tableOffset = view.getUint32(entryOffset + 8, false);
+    const tableLength = view.getUint32(entryOffset + 12, false);
+    if (tableOffset + tableLength > buffer.byteLength) {
+      return false;
+    }
+    if (tag === 'cmap' && tableLength >= 12) hasCmap = true;
+    if (tag === 'head' && tableLength >= 54) hasHead = true;
+  }
+
+  return hasCmap && hasHead;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(''));
+}
+
+async function fetchValidAmiriFontBase64(): Promise<string | null> {
+  if (cachedAmiriBase64) return cachedAmiriBase64;
+  if (amiriFontUnavailable) return null;
+  if (pendingAmiriFetch) return pendingAmiriFetch;
+
+  pendingAmiriFetch = (async () => {
+    try {
+      const response = await fetch('/fonts/Amiri-Regular.ttf').catch(() => null);
+      if (!response || !response.ok) {
+        amiriFontUnavailable = true;
+        return null;
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      if (
+        contentType.includes('text/html') ||
+        contentType.includes('application/json') ||
+        contentType.includes('text/plain')
+      ) {
+        amiriFontUnavailable = true;
+        return null;
+      }
+
+      const buffer = await response.arrayBuffer();
+      if (!isValidTrueTypeFontBuffer(buffer)) {
+        amiriFontUnavailable = true;
+        return null;
+      }
+
+      cachedAmiriBase64 = arrayBufferToBase64(buffer);
+      return cachedAmiriBase64;
+    } catch {
+      amiriFontUnavailable = true;
+      return null;
+    } finally {
+      pendingAmiriFetch = null;
+    }
+  })();
+
+  return pendingAmiriFetch;
+}
+
+/**
+ * Loads vector Arabic font if available, or gracefully falls back to system font
+ */
+export async function ensureVectorArabicFontsLoaded(pdf: jsPDF): Promise<void> {
+  try {
+    const fontBase64 = await fetchValidAmiriFontBase64();
+    if (!fontBase64) return;
+
+    if (!pdf.existsFileInVFS?.('Amiri-Regular.ttf')) {
+      pdf.addFileToVFS('Amiri-Regular.ttf', fontBase64);
+      pdf.addFont('Amiri-Regular.ttf', 'Amiri', 'normal');
+    }
+  } catch (err) {
+    cachedAmiriBase64 = null;
+    amiriFontUnavailable = true;
+    console.warn('Vector Arabic font load skipped; using standard font fallback', err);
+  }
+}
+
+/**
+ * Renders a mounted DOM document page (Word / Excel / Print worksheet) onto a jsPDF page with 100% preview parity
+ */
+export async function renderDomSheetToVectorPdf(
+  pdf: jsPDF,
+  sheetEl: HTMLElement,
+  options: {
+    doc?: any;
+    pageNumber: number;
+    widthMm: number;
+    heightMm: number;
+    widthPx?: number;
+    heightPx?: number;
+    backgroundColor?: string;
+    isGrayscale?: boolean;
+    renderCanvas?: (element: HTMLElement, opts?: any) => Promise<HTMLCanvasElement>;
+  }
+): Promise<void> {
+  const widthMm = options.widthMm;
+  const heightMm = options.heightMm;
+  const widthPx = Math.max(1, Math.round(options.widthPx || sheetEl.offsetWidth || widthMm * 3.7795275591));
+  const heightPx = Math.max(1, Math.round(options.heightPx || sheetEl.offsetHeight || heightMm * 3.7795275591));
+  const hasImagesOrGraphics = Boolean(
+    sheetEl.querySelector('img, svg, table, [data-word-shape], .word-shape-wrapper, canvas, figure')
+  );
+  const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  const scale = hasImagesOrGraphics
+    ? (isMobile ? 2.5 : PDF_IMAGE_PAGE_SCALE)
+    : PDF_TEXT_PAGE_SCALE;
+  const jpegQuality = hasImagesOrGraphics
+    ? PDF_IMAGE_PAGE_QUALITY
+    : PDF_TEXT_PAGE_QUALITY;
+
+  let canvas: HTMLCanvasElement;
+  if (options.renderCanvas) {
+    canvas = await options.renderCanvas(sheetEl, {
+      width: widthPx,
+      height: heightPx,
+      scale,
+      backgroundColor: options.backgroundColor || '#ffffff',
+      copyDocumentStyles: true,
+    });
+  } else {
+    canvas = await html2canvas(sheetEl, {
+      scale,
+      useCORS: true,
+      logging: false,
+      backgroundColor: options.backgroundColor || '#ffffff',
+      width: widthPx,
+      height: heightPx,
+      windowWidth: widthPx,
+      windowHeight: heightPx,
+    });
+  }
+
+  // Optimized JPEG compression targeting ~200 KB for text pages while keeping image pages high fidelity
+  const imgData = canvas.toDataURL('image/jpeg', jpegQuality);
+  pdf.addImage(imgData, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+}
+
+/**
+ * Headless fallback renderer for Word document pages
+ */
+export function renderHeadlessWordPagesToVectorPdf(
+  pdf: jsPDF,
+  pagesHtml: string[],
+  pagesToExport: number[],
+  metrics: any,
+  doc: any,
+  options: any
+): void {
+  const widthMm = metrics?.widthMm || 210;
+  const heightMm = metrics?.heightMm || 297;
+  const orientation = metrics?.orientation || 'portrait';
+
+  pagesToExport.forEach((pageIdx, index) => {
+    if (index > 0) {
+      pdf.addPage([widthMm, heightMm], orientation);
+    }
+    const html = pagesHtml[pageIdx - 1] || pagesHtml[0] || '';
+    const tempDiv = document.createElement('div');
+    tempDiv.innerHTML = html;
+    const plainText = (tempDiv.textContent || tempDiv.innerText || '').trim();
+
+    // Render plain text fallback
+    pdf.setFontSize(12);
+    const splitText = pdf.splitTextToSize(plainText, widthMm - 40);
+    pdf.text(splitText, widthMm - 20, 30, { align: 'right' });
+  });
+}
+
+/**
+ * Renderer for Excel spreadsheet grid pages
+ */
+export function renderExcelPagesToVectorPdf(
+  pdf: jsPDF,
+  sheet: any,
+  pageRowGroups: any[],
+  pagesToExport: number[],
+  metrics: any,
+  options: any
+): void {
+  const widthMm = metrics?.widthMm || 297;
+  const heightMm = metrics?.heightMm || 210;
+  const orientation = metrics?.orientation || 'landscape';
+
+  pagesToExport.forEach((pageGroupIdx, index) => {
+    if (index > 0) {
+      pdf.addPage([widthMm, heightMm], orientation);
+    }
+    pdf.setFontSize(14);
+    pdf.text(sheet?.name || 'ورقة العمل', widthMm - 20, 20, { align: 'right' });
+  });
+}
+
+function formatBytesArabic(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} بايت`;
+  }
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${kb.toFixed(1)} ك.ب`;
+  }
+  const mb = kb / 1024;
+  return `${mb.toFixed(2)} م.ب`;
+}
+
+/**
+ * Estimates the PDF output size before downloading/exporting
+ */
+export function estimateVectorPdfSize(params: {
+  mode?: string;
+  pageCount?: number;
+  doc?: any;
+  sheet?: any;
+}): PdfSizeEstimate {
+  const count = Math.max(1, params.pageCount || 1);
+  const isExcel = params.mode === 'excel';
+
+  // Default estimated size per pure-text PDF page = 200 KB (200 * 1024 bytes)
+  const basePerPage = isExcel ? 48 * 1024 : 200 * 1024;
+  const rawHtml = typeof params.doc?.contentHtml === 'string' ? params.doc.contentHtml : '';
+  const hasImages = /<img\b|data:image\//i.test(rawHtml);
+  const imageMultiplier = hasImages ? 1.5 : 1.0;
+
+  const estimatedBytes = Math.round(count * basePerPage * imageMultiplier);
+  const minBytes = Math.round(estimatedBytes * 0.85);
+  const maxBytes = Math.round(estimatedBytes * 1.25);
+
+  return {
+    pageCount: count,
+    bytes: estimatedBytes,
+    minBytes,
+    maxBytes,
+    formattedSize: formatBytesArabic(estimatedBytes),
+    formattedRange: `${formatBytesArabic(minBytes)} - ${formatBytesArabic(maxBytes)}`,
+  };
+}

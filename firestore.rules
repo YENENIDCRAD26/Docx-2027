@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(data) {
+      return isSignedIn() && data.ownerId == request.auth.uid;
+    }
+
+    // 3. Validation Blueprint for Document Records
+    function isValidDocument(data, docId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'userEmail',
+          'title',
+          'mode',
+          'format',
+          'contentHtml',
+          'wordState',
+          'excelState',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'userEmail',
+          'title',
+          'mode',
+          'format',
+          'contentHtml',
+          'wordState',
+          'excelState',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(docId)
+        && data.id is string && data.id == docId
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId == request.auth.uid
+        && data.userEmail is string && data.userEmail.size() <= 320
+        && (!(request.auth.token.email is string) || data.userEmail == request.auth.token.email)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.mode is string && (data.mode == 'word' || data.mode == 'excel')
+        && data.format is string && data.format.size() >= 1 && data.format.size() <= 16
+        && data.contentHtml is string && data.contentHtml.size() <= 700000
+        && (data.wordState == null || (data.wordState is map && data.wordState.size() <= 120))
+        && (data.excelState == null || (
+          data.excelState is map
+          && data.excelState.size() <= 30
+          && (!('sheets' in data.excelState) || (
+            data.excelState.sheets is list
+            && data.excelState.sheets.size() <= 50
+            && (data.excelState.sheets.size() == 0 || data.excelState.sheets[0] is map)
+          ))
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Owner-Scoped Documents Collection
+    match /documents/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && isOwner(existing());
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isEmailVerified()
+        && isValidId(docId)
+        && isValidDocument(incoming(), docId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified()
+        && isValidId(docId)
+        && isOwner(existing())
+        && isValidDocument(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().userEmail == existing().userEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Rename document title
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+          // Action: Sync full document content and editor state
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'mode',
+            'format',
+            'contentHtml',
+            'wordState',
+            'excelState',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified()
+        && isValidId(docId)
+        && isOwner(existing());
+    }
+  }
+}

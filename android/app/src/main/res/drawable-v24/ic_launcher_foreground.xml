@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportHeight="108"
+    android:viewportWidth="108">
+    <!-- Document background card centered in safe zone -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,20 H68 L78,30 V88 H34 Z" />
+    <!-- Document fold corner -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M68,20 L78,30 H68 Z" />
+    <!-- Document title bar / header line -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M42,36 H70 V41 H42 Z" />
+    <!-- Document text line 1 -->
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M42,49 H70 V53 H42 Z" />
+    <!-- Document text line 2 -->
+    <path
+        android:fillColor="#64748B"
+        android:pathData="M42,59 H62 V63 H42 Z" />
+    <!-- Document green check / highlight bar -->
+    <path
+        android:fillColor="#16A34A"
+        android:pathData="M42,71 H56 V75 H42 Z" />
+</vector>
