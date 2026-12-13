@@ -1,0 +1,798 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { WordDocumentState, WordRibbonTab } from '../../types';
+import { clearFormattingInParagraphs } from '../../utils/formattingUtils';
+import { PageBordersModal } from './PageBordersModal';
+import { LayoutRibbonDispatcher as ActiveLayoutRibbon } from './LayoutRibbonDispatcher';
+import { DesignToolbar } from './DesignToolbar';
+import { ReviewToolbar } from './ReviewToolbar';
+import { useSmartSpellChecker } from '../../hooks/useSmartSpellChecker';
+import { 
+  COURT_APPEAL_MEMO_HTML, 
+  SNIPPETS_LEGAL,
+  generateCustomLegalSectionHtml
+} from '../../data/initialData';
+import { 
+  exportWordAsDocx, 
+  exportWordAsDoc, 
+  exportWordAsTxt, 
+  exportWordAsHtml, 
+  exportWordAsRtf,
+  exportWordAsDotx,
+  exportWordAsDot,
+  exportWordAsDocm,
+  exportWordAsPdf
+} from '../../utils/fileHandlers';
+import { 
+  Bold, 
+  Italic, 
+  Underline, 
+  Strikethrough, 
+  Subscript, 
+  Superscript, 
+  AlignRight, 
+  AlignCenter, 
+  AlignLeft, 
+  AlignJustify, 
+  List, 
+  ListOrdered, 
+  Plus, 
+  Minus, 
+  FolderOpen, 
+  Save, 
+  Download, 
+  Printer, 
+  Table as TableIcon, 
+  Image as ImageIcon, 
+  Shapes, 
+  Minus as DividerIcon, 
+  Link2, 
+  Columns, 
+  Palette, 
+  Check, 
+  FilePlus, 
+  BookOpen, 
+  Sliders, 
+  ChevronDown, 
+  ChevronRight,
+  ChevronLeft,
+  Sparkles, 
+  Layout, 
+  Square,
+  Stamp, 
+  Tag, 
+  Undo2,
+  Redo2,
+  Search,
+  Sigma,
+  Indent,
+  Outdent,
+  Type,
+  FileCheck,
+  ChevronUp,
+  SlidersHorizontal,
+  BookmarkPlus,
+  Trash2,
+  Eye,
+  EyeOff,
+  History,
+  PaintBucket,
+  Paintbrush,
+  Scissors,
+  FileText,
+  Layers,
+  Settings2,
+  RotateCw,
+  Hash,
+  Share2,
+  FileDown,
+  FolderArchive,
+  Smartphone,
+  HardDrive,
+  Copy,
+  QrCode,
+  Mail,
+  Info,
+  FileCode,
+  Award,
+  Scale,
+  X,
+  Eraser,
+  Highlighter,
+  ShieldCheck,
+  Clock,
+  ArrowUp,
+  ArrowDown,
+  Rows2,
+  BookmarkCheck,
+  ArrowLeftRight,
+  FileSpreadsheet
+} from 'lucide-react';
+import { TextColorPickerDropdown } from './TextColorPicker';
+import { DocumentMenuModal } from '../DocumentMenuModal';
+import { WordHomeTab } from './WordHomeTab';
+import { TocStylePreset } from '../../utils/tableOfContents';
+import { Office2026InsertRibbon } from './Office2026InsertRibbon';
+
+interface WordRibbonProps {
+  activeTab: WordRibbonTab;
+  onSelectTab: (tab: WordRibbonTab) => void;
+  docState: WordDocumentState;
+  activeHomeMenu?: { id: any; rect: DOMRect } | null;
+  setActiveHomeMenu?: (menu: { id: any; rect: DOMRect } | null) => void;
+  onUpdateDoc: (partial: Partial<WordDocumentState>) => void;
+  onExecCommand: (cmd: string, val?: string) => void;
+  onInsertTable: (rows: number, cols: number) => void;
+  onInsertImage: () => void;
+  onInsertShape: (shape: string) => void;
+  onInsertSymbol?: (symbol: string) => void;
+  onInsertLine: () => void;
+  onInsertLink: () => void;
+  onNewDocument: () => void;
+  onOpenDocument: () => void;
+  onSaveDocument: () => void;
+  onSaveAsDocument?: () => void;
+  onExportDoc: () => void;
+  onExportPdf: () => void;
+  onPrint: () => void;
+  onAddNewPage?: (position?: 'end' | 'cursor') => void;
+  onDeletePage?: () => void;
+  onResetTo5Pages?: () => void;
+  onInsertPageBreak?: () => void;
+  onTableAction?: (action: string, value?: string) => void;
+  onImageAction?: (action: string, value?: string) => void;
+  onOpenProofreader?: () => void;
+  onOpenRevisionHistory?: () => void;
+  onOpenSimulator?: () => void;
+  onTriggerHeaderEdit?: () => void;
+  onTriggerFooterEdit?: () => void;
+  onOpenTemplates?: () => void;
+  onShareDocument?: () => void;
+  onOpenPermissionsModal?: () => void;
+  onInsertToc?: (stylePreset?: TocStylePreset) => void;
+  onUpdateToc?: () => void;
+  onOpenRecentDocsModal?: () => void;
+  onSaveCurrentAsDefault?: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undoCount?: number;
+  redoCount?: number;
+  isTableActive?: boolean;
+  isImageActive?: boolean;
+  onOpenWordExcelSync?: () => void;
+  onQuickInsertSyncSummary?: () => void;
+  onOpenXlsxDocument?: () => void;
+  onOpenPdfDocument?: () => void;
+  onOpenLocalStorage?: () => void;
+}
+
+export interface WordFontFamilyItem {
+  name: string;
+  shortName: string;
+  value: string;
+  primary: string;
+  category: 'خط النسخ' | 'خط الرقعة' | 'الخط الكوفي' | 'خط الثلث' | 'الخط الفارسي' | 'الخط الديواني' | 'الخط المغربي والإجازة' | 'الخطوط العصرية' | 'الخطوط القياسية';
+  scriptType: string;
+  badge: string;
+  preview: string;
+  desc?: string;
+}
+
+export const WORD_FONT_FAMILIES: WordFontFamilyItem[] = [
+  { 
+    name: 'أميري (Amiri - خط النسخ الأصيل)', 
+    shortName: 'خط النسخ (أميري)',
+    value: "'Amiri', serif", 
+    primary: 'Amiri',
+    category: 'خط النسخ',
+    scriptType: 'نسخ',
+    badge: 'أميري أصيل',
+    preview: 'الفوائد النحوية واللغوية الممتعة - خط النسخ الأصيل',
+    desc: 'أشهر الخطوط للكتب والمصاحف والمطبوعات الرسمية ووضوح القراءة'
+  },
+  { 
+    name: 'نوتو نسخ (Noto Naskh - طباعي معتمد)', 
+    shortName: 'خط النسخ (نوتو)',
+    value: "'Noto Naskh Arabic', serif", 
+    primary: 'Noto Naskh Arabic',
+    category: 'خط النسخ',
+    scriptType: 'نسخ',
+    badge: 'طباعي حديث',
+    preview: 'أحمد عبد الوهاب - خط النسخ الطباعي الواضح',
+    desc: 'خط النسخ المعياري للنشر المكتبي والصحفي بدقة عالية'
+  },
+  { 
+    name: 'خط الرقعة (Aref Ruqaa - خط اليد الأصيل)', 
+    shortName: 'خط الرقعة',
+    value: "'Aref Ruqaa', serif", 
+    primary: 'Aref Ruqaa',
+    category: 'خط الرقعة',
+    scriptType: 'رقعة',
+    badge: 'رقعة أصيل',
+    preview: 'الفوائد النحوية واللغوية الممتعة - خط الرقعة الأصيل',
+    desc: 'خط اليد اليومي السريع والموجز، يمتاز بجمال حركة الحروف والتشابك'
+  },
+  { 
+    name: 'رقعة الحبر (Aref Ruqaa Ink - خط القصبة)', 
+    shortName: 'رقعة الحبر',
+    value: "'Aref Ruqaa Ink', 'Aref Ruqaa', serif", 
+    primary: 'Aref Ruqaa Ink',
+    category: 'خط الرقعة',
+    scriptType: 'رقعة',
+    badge: 'قصبة وحبر',
+    preview: 'أحمد عبد الوهاب - خط الرقعة بريشة الخطاط',
+    desc: 'محاكاة دقيقة لكتابة خط الرقعة بقصبة الخط العربي وحبر المخطوطات'
+  },
+  { 
+    name: 'خط الكوفي (Noto Kufi - للعناوين واللافتات)', 
+    shortName: 'خط الكوفي',
+    value: "'Noto Kufi Arabic', sans-serif", 
+    primary: 'Noto Kufi Arabic',
+    category: 'الخط الكوفي',
+    scriptType: 'كوفي',
+    badge: 'كوفي بارز',
+    preview: 'الفوائد النحوية واللغوية الممتعة - الخط الكوفي',
+    desc: 'أقدم الخطوط العربية، ذو طابع هندسي راسخ وفخامة تليق بالعناوين'
+  },
+  { 
+    name: 'الكوفي الفاطمي (Reem Kufi - أصالة وتراث)', 
+    shortName: 'الكوفي الفاطمي',
+    value: "'Reem Kufi', 'Noto Kufi Arabic', sans-serif", 
+    primary: 'Reem Kufi',
+    category: 'الخط الكوفي',
+    scriptType: 'كوفي',
+    badge: 'كوفي فاطمي',
+    preview: 'أحمد عبد الوهاب - الخط الكوفي الفاطمي التراثي',
+    desc: 'طراز كوفي مميز بزخارف الحروف الأنيقة المستوحاة من العصر الفاطمي'
+  },
+  { 
+    name: 'خط الثلث والمصاحف (Amiri Quran - أم الخطوط)', 
+    shortName: 'خط الثلث',
+    value: "'Amiri Quran', 'Amiri', serif", 
+    primary: 'Amiri Quran',
+    category: 'خط الثلث',
+    scriptType: 'ثلث',
+    badge: 'أم الخطوط',
+    preview: 'الفوائد النحوية واللغوية الممتعة - خط الثلث الشريف',
+    desc: 'أصعب الخطوط وأجملها وأعلاها رتبة، يُستخدم في ترويسات المصاحف والمحاريب'
+  },
+  { 
+    name: 'الخط الفارسي النستعليق (Noto Nastaliq Urdu)', 
+    shortName: 'الخط الفارسي',
+    value: "'Noto Nastaliq Urdu', serif", 
+    primary: 'Noto Nastaliq Urdu',
+    category: 'الخط الفارسي',
+    scriptType: 'فارسي',
+    badge: 'نستعليق شاعري',
+    preview: 'الفوائد النحوية واللغوية الممتعة - الخط الفارسي والتعليق',
+    desc: 'خط انسيابي رقيق يجمع بين النسخ والتعليق، مشهور في الدواوين الشعرية'
+  },
+  { 
+    name: 'الخط الديواني (Lateef - للمراسلات الملكية)', 
+    shortName: 'الخط الديواني',
+    value: "'Lateef', cursive", 
+    primary: 'Lateef',
+    category: 'الخط الديواني',
+    scriptType: 'ديواني',
+    badge: 'ديواني رسمي',
+    preview: 'الفوائد النحوية واللغوية الممتعة - الخط الديواني',
+    desc: 'خط المراسلات والأوامر السلطانية والبراءات الملكية بأقواس رشيقة'
+  },
+  { 
+    name: 'القاهرة (Cairo - خط الشاشات الأوضح)', 
+    shortName: 'القاهرة (Cairo)',
+    value: "'Cairo', sans-serif", 
+    primary: 'Cairo',
+    category: 'الخطوط العصرية',
+    scriptType: 'عصري',
+    badge: 'عصري مقروء',
+    preview: 'القاهرة - خط مقروء وواضح للتقارير والشاشات والمستندات',
+    desc: 'الخط المكتبي الحديث الأكثر انتشاراً، متوازن ومريح جداً للقراءة'
+  },
+  { 
+    name: 'Arial (عالمي قياسي)', 
+    shortName: 'Arial',
+    value: 'Arial, sans-serif', 
+    primary: 'Arial',
+    category: 'الخطوط القياسية',
+    scriptType: 'لاتيني قياسي',
+    badge: 'عالمي',
+    preview: 'Arial Standard - ثنائي اللغة عربي وإنجليزي متطابق',
+    desc: 'خط قياسي متوفر على كافة أنظمة التشغيل حول العالم'
+  },
+  { 
+    name: 'Times New Roman (صحفي وقانوني)', 
+    shortName: 'Times New Roman',
+    value: "'Times New Roman', serif", 
+    primary: 'Times New Roman',
+    category: 'الخطوط القياسية',
+    scriptType: 'قانوني وصحفي',
+    badge: 'صحفي وقانوني',
+    preview: 'Times New Roman Legal - مذكرات قضائية ومعاهدات دولية',
+    desc: 'الخط الأشهر عالمياً للمستندات القانونية والمجلات الأكاديمية'
+  },
+];
+
+export const WordRibbon: React.FC<WordRibbonProps> = ({
+  activeTab,
+  onSelectTab,
+  docState,
+  activeHomeMenu: propActiveHomeMenu,
+  setActiveHomeMenu: propSetActiveHomeMenu,
+  onUpdateDoc,
+  onExecCommand,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
+  undoCount = 0,
+  redoCount = 0,
+  onInsertTable,
+  onInsertImage,
+  onInsertShape,
+  onInsertSymbol,
+  onInsertLine,
+  onInsertLink,
+  onNewDocument,
+  onOpenDocument,
+  onSaveDocument,
+  onSaveAsDocument,
+  onExportDoc,
+  onExportPdf,
+  onPrint,
+  onAddNewPage,
+  onInsertPageBreak,
+  onTableAction,
+  onImageAction,
+  onOpenProofreader,
+  onOpenRevisionHistory,
+  onOpenSimulator,
+  onTriggerHeaderEdit,
+  onTriggerFooterEdit,
+  onOpenTemplates,
+  onShareDocument,
+  onOpenPermissionsModal,
+  onInsertToc,
+  onUpdateToc,
+  onOpenRecentDocsModal,
+  onSaveCurrentAsDefault,
+  isTableActive = false,
+  isImageActive = false,
+  onOpenWordExcelSync,
+  onQuickInsertSyncSummary,
+  onOpenXlsxDocument,
+  onOpenPdfDocument,
+  onOpenLocalStorage
+}) => {
+  const [isRibbonCollapsed, setIsRibbonCollapsed] = useState(false);
+  const [showTablePicker, setShowTablePicker] = useState(false);
+  const [tableRows, setTableRows] = useState(3);
+  const [tableCols, setTableCols] = useState(3);
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const [showHighlightPicker, setShowHighlightPicker] = useState(false);
+  const [showParagraphShadingMenu, setShowParagraphShadingMenu] = useState(false);
+  const [showPaperSizeMenu, setShowPaperSizeMenu] = useState(false);
+  const [showCustomMarginsModal, setShowCustomMarginsModal] = useState(false);
+  const [customMargins, setCustomMargins] = useState({
+    top: docState.customMargins?.top ?? 2.54,
+    bottom: docState.customMargins?.bottom ?? 2.54,
+    left: docState.customMargins?.left ?? 2.54,
+    right: docState.customMargins?.right ?? 2.54,
+  });
+  const [highlightMode, setHighlightMode] = useState<'text' | 'paragraph'>('text');
+  const [showThemeMenu, setShowThemeMenu] = useState(false);
+  const [showSpacingMenu, setShowSpacingMenu] = useState(false);
+  const [showParagraphSpacingMenu, setShowParagraphSpacingMenu] = useState(false);
+  const [showTextEffectsMenu, setShowTextEffectsMenu] = useState(false);
+  const [showArabicMarksMenu, setShowArabicMarksMenu] = useState(false);
+  const [showDirectionMenu, setShowDirectionMenu] = useState(false);
+  const [showMarginsMenu, setShowMarginsMenu] = useState(false);
+  const [showOrientationMenu, setShowOrientationMenu] = useState(false);
+  const [showColumnsMenu, setShowColumnsMenu] = useState(false);
+  const [showBreaksMenu, setShowBreaksMenu] = useState(false);
+  const [showHeaderFooterMenu, setShowHeaderFooterMenu] = useState(false);
+  const [showPageNumberMenu, setShowPageNumberMenu] = useState(false);
+  const [showBorderMenu, setShowBorderMenu] = useState(false);
+  const [showWatermarkMenu, setShowWatermarkMenu] = useState(false);
+  const [showStampsMenu, setShowStampsMenu] = useState(false);
+  const [showDocumentListMenu, setShowDocumentListMenu] = useState(false);
+  const [showShapesMenu, setShowShapesMenu] = useState(false);
+  const [showSymbolsMenu, setShowSymbolsMenu] = useState(false);
+  const [showThemesMenu, setShowThemesMenu] = useState(false);
+  const [showFindModal, setShowFindModal] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+
+  // -------------------------------------------------------------
+  // حالة الكشف التلقائي للوحة المفاتيح (Virtual Keyboard State)
+  // لإخفاء الأشرطة والتبويبات تلقائياً عند ظهور لوحة المفاتيح وإظهارها عند إغلاقها
+  // -------------------------------------------------------------
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    const handleResize = () => {
+      if (window.visualViewport) {
+        const heightDiff = window.innerHeight - window.visualViewport.height;
+        // إذا انكمش ارتفاع الشاشة بأكثر من 150 بكسل، فهذا يعني ظهور لوحة المفاتيح الافتراضية
+        setIsKeyboardVisible(heightDiff > 150);
+      }
+    };
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', handleResize);
+      window.visualViewport.addEventListener('scroll', handleResize);
+    } else {
+      const handleFocusIn = (e: FocusEvent) => {
+        if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName) || (e.target as HTMLElement).getAttribute('contenteditable') === 'true') {
+          setIsKeyboardVisible(true);
+        }
+      };
+      const handleFocusOut = () => {
+        setIsKeyboardVisible(false);
+      };
+      window.addEventListener('focusin', handleFocusIn);
+      window.addEventListener('focusout', handleFocusOut);
+      return () => {
+        window.removeEventListener('focusin', handleFocusIn);
+        window.removeEventListener('focusout', handleFocusOut);
+      };
+    }
+
+    return () => {
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', handleResize);
+        window.visualViewport.removeEventListener('scroll', handleResize);
+      }
+    };
+  }, []);
+
+  const {
+    isSpellCheckerActive: isSmartSpellActive,
+    toggleSmartSpellCheck,
+    detectedErrors: smartDetectedErrors,
+    applySmartCorrection,
+    applyAllSmartCorrections,
+  } = useSmartSpellChecker();
+
+  const [formatPainterActive, setFormatPainterActive] = useState(false);
+  const [copiedStyle, setCopiedStyle] = useState<any>(null);
+
+  const savedSelectionRef = useRef<Range | null>(null);
+
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const editor = document.getElementById('word-body-editable');
+        if (editor && editor.contains(sel.anchorNode)) {
+          savedSelectionRef.current = sel.getRangeAt(0).cloneRange();
+        }
+      }
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, []);
+
+  const saveCurrentSelection = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      const editor = document.getElementById('word-body-editable');
+      if (editor && editor.contains(range.commonAncestorContainer)) {
+        savedSelectionRef.current = range.cloneRange();
+      }
+    }
+  };
+
+  const restoreSelection = () => {
+    const editor = document.getElementById('word-body-editable');
+    if (savedSelectionRef.current) {
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(savedSelectionRef.current);
+      }
+    } else if (editor) {
+      editor.focus();
+    }
+  };
+
+  type HomeMenuId = 
+    | 'fontFamily'
+    | 'fontSize'
+    | 'color' 
+    | 'highlight' 
+    | 'shading' 
+    | 'textEffects' 
+    | 'gradient' 
+    | 'arabicMarks' 
+    | 'spacing' 
+    | 'borders' 
+    | 'themes'
+    | 'direction'
+    | 'symbols'
+    | 'legalElements';
+
+  const [internalActiveHomeMenu, setInternalActiveHomeMenu] = useState<{
+    id: HomeMenuId;
+    rect: DOMRect;
+  } | null>(null);
+
+  const activeHomeMenu = propActiveHomeMenu !== undefined ? propActiveHomeMenu : internalActiveHomeMenu;
+  const setActiveHomeMenu = propSetActiveHomeMenu !== undefined ? propSetActiveHomeMenu : setInternalActiveHomeMenu;
+
+  const [activeLayoutMenu, setActiveLayoutMenu] = useState<{
+    id: 'margins' | 'paperSize' | 'columns' | 'spacing' | 'paragraphSpacing' | 'borders';
+    rect: DOMRect;
+  } | null>(null);
+
+  const closeAllDropdowns = () => {
+    setActiveHomeMenu(null);
+    setActiveLayoutMenu(null);
+  };
+
+  const isAnyDropdownOpen = Boolean(
+    activeHomeMenu !== null || activeLayoutMenu !== null
+  );
+
+  const getDocStats = () => {
+    const cleanText = docState.contentHtml.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const words = cleanText ? cleanText.split(/\s+/).length : 0;
+    const charsWithSpaces = cleanText.length;
+    const charsNoSpaces = cleanText.replace(/\s/g, '').length;
+    const paragraphs = (docState.contentHtml.match(/<(p|h[1-6]|li|div)[^>]*>/gi) || []).length || 1;
+    const estimatedPages = Math.max(1, Math.ceil(words / 300));
+    const readingTimeMin = Math.max(1, Math.ceil(words / 200));
+    const approxSizeKb = Math.max(1, Math.round(new Blob([docState.contentHtml]).size / 1024));
+
+    return { words, charsWithSpaces, charsNoSpaces, paragraphs, estimatedPages, readingTimeMin, approxSizeKb };
+  };
+
+  const handlePerformSave = async () => {
+    onSaveDocument();
+    try {
+      const deviceDocs = JSON.parse(localStorage.getItem('office_saved_device_documents') || '[]');
+      const cleanName = docState.title.replace(/\.(docx|doc|html|txt|pdf)$/i, '');
+      const existingIdx = deviceDocs.findIndex((d: any) => d.title === docState.title || d.name === cleanName);
+      const newEntry = {
+        title: docState.title.endsWith('.docx') ? docState.title : `${docState.title}.docx`,
+        name: cleanName,
+        format: 'docx',
+        folder: 'Documents',
+        storage: 'مساحة تخزين الجهاز',
+        date: new Date().toISOString(),
+        mode: 'word',
+      };
+      if (existingIdx >= 0) {
+        deviceDocs[existingIdx] = newEntry;
+      } else {
+        deviceDocs.unshift(newEntry);
+      }
+      localStorage.setItem('office_saved_device_documents', JSON.stringify(deviceDocs.slice(0, 50)));
+      await exportWordAsDocx(docState);
+    } catch (e) {}
+  };
+
+  const [citationStyle, setCitationStyle] = useState<'APA' | 'MLA' | 'Chicago' | 'IEEE'>('APA');
+  const [isTrackChangesEnabled, setIsTrackChangesEnabled] = useState(false);
+  const [isDocumentProtected, setIsDocumentProtected] = useState(false);
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
+  const [autoSaveInterval, setAutoSaveInterval] = useState(30);
+  const [proofLanguage, setProofLanguage] = useState('العربية (اليمن)');
+  const [showTocDropdown, setShowTocDropdown] = useState(false);
+
+  const handleGenerateTableOfContents = () => {
+    restoreSelection();
+    const editor = document.getElementById('word-body-editable');
+    if (!editor) return;
+    const headings = editor.querySelectorAll('h1, h2, h3');
+    let tocItemsHtml = '';
+    headings.forEach((h, idx) => {
+      const text = h.textContent?.trim() || `عنوان ${idx + 1}`;
+      tocItemsHtml += `<div style="display: flex; justify-content: space-between;"><span>${text}</span><span>صفحة ${idx + 1}</span></div>`;
+    });
+    const fullTocHtml = `<div class="word-toc-block my-5 p-4 border-2 border-blue-900 bg-slate-50 rounded-xl" contenteditable="false"><b>جدول المحتويات</b>${tocItemsHtml}</div>`;
+    onExecCommand('insertHTML', fullTocHtml);
+    onUpdateDoc({ contentHtml: editor.innerHTML });
+  };
+
+  const handleInsertFootnote = () => {
+    restoreSelection();
+    const noteText = prompt('أدخل نص الحاشية السفلية:', 'انظر المرجع المعتمد ص 45.');
+    if (!noteText) return;
+    onExecCommand('insertHTML', `<sup class="text-blue-600 font-bold">[1]</sup>`);
+  };
+
+  const handleInsertCitation = (style: string) => {
+    onExecCommand('insertHTML', `<span class="bg-slate-100 text-blue-900 px-1 rounded text-xs font-bold">(عبد الوهاب، 2024)</span>`);
+  };
+
+  const handleInsertBibliography = () => {
+    onExecCommand('insertHTML', `<div class="p-3 bg-slate-50 border-t"><b>المراجع:</b> عبد الوهاب، أحمد (2024). موسوعة أحكام القضاء.</div>`);
+  };
+
+  const handleAddComment = () => {
+    const commentText = prompt('أدخل نص التعليق للمراجع:');
+    if (!commentText) return;
+    onExecCommand('insertHTML', `<mark class="bg-yellow-200" title="${commentText}">${window.getSelection()?.toString() || 'ملاحظة'}</mark>`);
+  };
+
+  const ribbonTabs: Array<{ id: WordRibbonTab; label: string; badge?: string }> = [
+    { id: 'file', label: 'ملف' },
+    { id: 'home', label: 'الرئيسية' },
+    { id: 'insert', label: 'إدراج' },
+    { id: 'layout', label: 'تخطيط' },
+    { id: 'view', label: 'عرض' },
+    { id: 'design', label: 'تصميم' },
+    { id: 'references', label: 'مراجع' },
+    { id: 'review', label: 'مراجعة' },
+    { id: 'options', label: 'تعليمات' }
+  ];
+
+  const toolbarScrollRef = useRef<HTMLDivElement>(null);
+
+  return (
+    <div 
+      className={`fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-slate-300 select-none no-print shadow-2xl overflow-visible ribbon-touch-optimize transition-all duration-300 transform ${
+        isKeyboardVisible ? 'translate-y-full opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'
+      }`}
+      dir="rtl"
+    >
+      {/* شريط التبويبات العلوية (الموجود الآن في الحافة السفلية) */}
+      <div className="flex items-center bg-[#f1f5f9] border-b border-slate-300 px-2 h-[30px] min-h-[30px] overflow-x-auto scrollbar-none gap-1 text-[11px] font-bold">
+        {ribbonTabs.map((t) => {
+          const isActive = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                if (isRibbonCollapsed) setIsRibbonCollapsed(false);
+                onSelectTab(t.id);
+              }}
+              className={`flex items-center gap-1 px-3 h-[25px] rounded-t-md transition cursor-pointer shrink-0 ${
+                isActive
+                  ? 'bg-[#f8fafc] text-blue-700 border-t-2 border-x border-blue-600 border-b-[#f8fafc] font-black shadow-2xs -mb-[1px] z-10'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/80 border border-transparent'
+              }`}
+            >
+              <span>{t.label}</span>
+              {t.badge && (
+                <span className="text-[9px] bg-blue-100 text-blue-800 px-1 py-0.2 rounded font-mono font-bold">
+                  {t.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={() => setIsRibbonCollapsed(!isRibbonCollapsed)}
+          className="mr-auto p-1 text-slate-500 hover:text-slate-800 rounded hover:bg-slate-200 transition cursor-pointer"
+          title={isRibbonCollapsed ? "إظهار شريط الأدوات" : "طَي شريط الأدوات"}
+        >
+          {isRibbonCollapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+
+      {/* شريط الأدوات العلوي بارتفاع دقيق يعادل (2.0cm) */}
+      {!isRibbonCollapsed && (
+        <div 
+          className="relative flex items-center bg-[#f8fafc] border-b border-slate-300/80 px-4"
+          style={{ height: '2.0cm', minHeight: '2.0cm' }}
+        >
+          <div
+            ref={toolbarScrollRef}
+            className="flex items-center gap-1.5 bg-[#f8fafc] text-slate-800 text-xs w-full overflow-x-auto scrollbar-none touch-pan-x"
+            style={{ scrollbarWidth: 'none' }}
+          >
+            {/* ================= FILE TAB (ملف) ================= */}
+            {activeTab === 'file' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onNewDocument}
+                  className="flex items-center gap-1.5 px-3 h-[28px] bg-blue-600 hover:bg-blue-700 text-white rounded font-bold text-[11px] shadow-2xs transition cursor-pointer"
+                >
+                  <FilePlus className="w-3.5 h-3.5" />
+                  <span>جديد خالي من البيانات</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenDocument}
+                  className="flex items-center gap-1 px-2.5 h-[28px] bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 rounded font-bold text-[11px] transition cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-blue-600" />
+                  <span>فتح مستند...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePerformSave}
+                  className="flex items-center gap-1 px-2.5 h-[28px] bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-[11px] transition cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>حفظ (Ctrl+S)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onPrint}
+                  className="flex items-center gap-1 px-2.5 h-[28px] bg-indigo-600 hover:bg-indigo-700 text-white rounded font-bold text-[11px] transition cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>طباعة 🖨️</span>
+                </button>
+              </div>
+            )}
+
+            {/* ================= HOME TAB (الرئيسية) ================= */}
+            {activeTab === 'home' && (
+              <div className="flex items-center gap-1.5 shrink-0 w-full">
+                <WordHomeTab
+                  docState={docState}
+                  onUpdateDoc={onUpdateDoc}
+                  onExecCommand={onExecCommand}
+                  onUndo={onUndo}
+                  onRedo={onRedo}
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  undoCount={undoCount}
+                  redoCount={redoCount}
+                  onOpenFindReplace={() => setShowFindModal(true)}
+                  onAddNewPage={onAddNewPage}
+                  onInsertTable={onInsertTable}
+                  formatPainterActive={formatPainterActive}
+                  onToggleFormatPainter={() => setFormatPainterActive(!formatPainterActive)}
+                />
+              </div>
+            )}
+
+            {/* ================= INSERT TAB (إدراج) ================= */}
+            {activeTab === 'insert' && (
+              <div className="flex items-center gap-2 shrink-0 w-full">
+                <Office2026InsertRibbon 
+                  onOpenTableModal={() => onInsertTable(3, 3)} 
+                  onOpenImagePicker={onInsertImage} 
+                  onInsertNewPage={() => onAddNewPage?.('end')}
+                  onInsertPageBreak={onInsertPageBreak}
+                  onInsertContent={(html) => onExecCommand('insertHTML', html)}
+                  onOpenWordExcelSync={onOpenWordExcelSync}
+                  onQuickInsertSyncSummary={onQuickInsertSyncSummary}
+                  onInsertTOC={() => onInsertToc?.()}
+                />
+              </div>
+            )}
+
+            {/* ================= VIEW TAB (عرض) ================= */}
+            {activeTab === 'view' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  onClick={onPrint}
+                  className="flex items-center gap-1 px-2.5 h-[28px] bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 rounded text-[11px] font-bold"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>معاينة الطباعة A4</span>
+                </button>
+                <button
+                  onClick={() => onUpdateDoc({ showRuler: !docState.showRuler })}
+                  className="flex items-center gap-1 px-2.5 h-[28px] rounded text-[11px] font-semibold border bg-white text-slate-700 border-slate-300"
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>المسطرة</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isAnyDropdownOpen && (
+        <div 
+          className="fixed inset-0 z-[90] bg-transparent cursor-default" 
+          onClick={closeAllDropdowns} 
+        />
+      )}
+    </div>
+  );
+};

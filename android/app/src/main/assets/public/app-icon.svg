@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Background Gradient -->
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+
+    <!-- Word Gradient -->
+    <linearGradient id="wordGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2b579a"/>
+      <stop offset="100%" stop-color="#103f91"/>
+    </linearGradient>
+
+    <!-- Excel Gradient -->
+    <linearGradient id="excelGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#217346"/>
+      <stop offset="100%" stop-color="#0b552c"/>
+    </linearGradient>
+
+    <!-- Silver Banner Gradient -->
+    <linearGradient id="bannerGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="30%" stop-color="#e2e8f0"/>
+      <stop offset="50%" stop-color="#cbd5e1"/>
+      <stop offset="70%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+
+    <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.2"/>
+    </filter>
+  </defs>
+
+  <!-- Clean Light Rounded Background -->
+  <rect width="512" height="512" rx="110" fill="url(#bgGrad)"/>
+
+  <!-- WORD TILE (Left) -->
+  <g filter="url(#shadow)">
+    <rect x="64" y="80" width="180" height="260" rx="32" fill="url(#wordGrad)"/>
+    <!-- Document inner page -->
+    <rect x="84" y="100" width="140" height="220" rx="16" fill="#ffffff"/>
+    <rect x="100" y="125" width="108" height="12" rx="6" fill="#2b579a" opacity="0.3"/>
+    <rect x="100" y="147" width="108" height="12" rx="6" fill="#2b579a" opacity="0.3"/>
+    <rect x="100" y="169" width="80" height="12" rx="6" fill="#2b579a" opacity="0.3"/>
+    <!-- Large W badge -->
+    <rect x="94" y="200" width="120" height="100" rx="16" fill="#2b579a"/>
+    <text x="154" y="270" font-family="'Segoe UI', Arial, sans-serif" font-weight="900" font-size="76" fill="#ffffff" text-anchor="middle">W</text>
+  </g>
+
+  <!-- EXCEL TILE (Right) -->
+  <g filter="url(#shadow)">
+    <rect x="268" y="80" width="180" height="260" rx="32" fill="url(#excelGrad)"/>
+    <!-- Document inner page -->
+    <rect x="288" y="100" width="140" height="220" rx="16" fill="#ffffff"/>
+    <!-- Excel Grid lines -->
+    <rect x="304" y="125" width="50" height="24" rx="4" fill="#217346" opacity="0.25"/>
+    <rect x="360" y="125" width="52" height="24" rx="4" fill="#217346" opacity="0.25"/>
+    <rect x="304" y="155" width="50" height="24" rx="4" fill="#217346" opacity="0.25"/>
+    <rect x="360" y="155" width="52" height="24" rx="4" fill="#217346" opacity="0.25"/>
+    <rect x="304" y="185" width="50" height="24" rx="4" fill="#217346" opacity="0.25"/>
+    <rect x="360" y="185" width="52" height="24" rx="4" fill="#217346" opacity="0.25"/>
+    <!-- Large X badge -->
+    <rect x="298" y="200" width="120" height="100" rx="16" fill="#217346"/>
+    <text x="358" y="270" font-family="'Segoe UI', Arial, sans-serif" font-weight="900" font-size="76" fill="#ffffff" text-anchor="middle">X</text>
+  </g>
+
+  <!-- SILVER RIBBON BANNER WITH NUMBER 772492559 -->
+  <g filter="url(#shadow)">
+    <!-- Ribbon Left & Right Tails -->
+    <path d="M 80 375 L 120 350 L 120 425 L 80 400 Z" fill="#94a3b8"/>
+    <path d="M 432 375 L 392 350 L 392 425 L 432 400 Z" fill="#94a3b8"/>
+    
+    <!-- Main Banner Body -->
+    <rect x="110" y="340" width="292" height="84" rx="12" fill="url(#bannerGrad)" stroke="#64748b" stroke-width="3"/>
+    
+    <!-- Inner emboss border -->
+    <rect x="118" y="348" width="276" height="68" rx="8" fill="none" stroke="#ffffff" stroke-width="2"/>
+
+    <!-- Number text 772492559 -->
+    <text x="256" y="397" font-family="'Segoe UI', Arial, sans-serif" font-weight="900" font-size="44" fill="#0f172a" text-anchor="middle" letter-spacing="2">772492559</text>
+  </g>
+</svg>
