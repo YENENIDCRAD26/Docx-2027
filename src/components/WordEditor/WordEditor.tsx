@@ -2322,9 +2322,22 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [docState.zoom, paperMetrics.bodyPaddingTopCm]);
 
   const cleanedPageCacheRef = useRef<Map<number, { raw: string; cleaned: string }>>(new Map());
+  const unifiedPagesRef = useRef<string[]>(unifiedPages);
+  unifiedPagesRef.current = unifiedPages;
+  const activeFocusedPageIdxRef = useRef<number>(activeFocusedPageIdx);
+  activeFocusedPageIdxRef.current = activeFocusedPageIdx;
+  const hasTempCaretMarkerRef = useRef<boolean>(false);
+  const lastSyncedByTypingRef = useRef<boolean>(false);
+  const updatingStateResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const syncLinkedDocumentFlow = useCallback((activePageIndex?: number, forceRepaginate = false, overrideManualBreakAfter?: boolean[]) => {
     isUpdatingFromState.current = true;
+    if (updatingStateResetTimerRef.current) {
+      clearTimeout(updatingStateResetTimerRef.current);
+      updatingStateResetTimerRef.current = null;
+    }
+    const currentPages = unifiedPagesRef.current;
+    const currentFocusedPageIdx = activeFocusedPageIdxRef.current;
     const effectiveManualBreaks = overrideManualBreakAfter || manualBreakAfter;
 
     const cleanIntraPageDuplicateFlowAttrs = (chunkHtml: string): string => {
@@ -2370,9 +2383,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
     const cleanChunks: string[] = [];
     const pageCache = cleanedPageCacheRef.current;
-    for (let i = 0; i < unifiedPages.length; i++) {
+    for (let i = 0; i < currentPages.length; i++) {
       const el = pageRefs.current[i] || (i === 0 ? editorRef.current : null);
-      const inner = el ? el.innerHTML : (unifiedPages[i] || '');
+      const inner = el ? el.innerHTML : (currentPages[i] || '');
       const cached = pageCache.get(i);
       if (cached && cached.raw === inner) {
         cleanChunks.push(cached.cleaned);
@@ -2384,9 +2397,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       pageCache.set(i, { raw: inner, cleaned: normalized });
       cleanChunks.push(normalized);
     }
-    if (pageCache.size > unifiedPages.length) {
+    if (pageCache.size > currentPages.length) {
       for (const k of pageCache.keys()) {
-        if (k >= unifiedPages.length) pageCache.delete(k);
+        if (k >= currentPages.length) pageCache.delete(k);
       }
     }
 
@@ -2397,8 +2410,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const activeProbeEl =
       activePageIndex !== undefined
         ? (pageRefs.current[activePageIndex] || (activePageIndex === 0 ? editorRef.current : null))
-        : (pageRefs.current[activeFocusedPageIdx] || editorRef.current);
-    const activeProbeIdx = activePageIndex ?? activeFocusedPageIdx;
+        : (pageRefs.current[currentFocusedPageIdx] || editorRef.current);
+    const activeProbeIdx = activePageIndex ?? currentFocusedPageIdx;
     if (
       !isWebMode &&
       activeProbeEl &&
@@ -2418,9 +2431,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     }
 
     const rawCombined = reassembleLinkedDocumentHtml(cleanChunks, workingManualBreaks, MANUAL_PAGE_BREAK_HTML);
-    const cleanCombined = (forceRepaginate || rawCombined.length < 16_000)
-      ? deduplicateConsecutiveHtmlBlocks(rawCombined)
-      : rawCombined;
+    const cleanCombined =
+      forceRepaginate && rawCombined.length < 32_000
+        ? deduplicateConsecutiveHtmlBlocks(rawCombined)
+        : rawCombined;
 
     const resolveActivePageIdx = (): number => {
       if (activePageIndex !== undefined) return activePageIndex;
@@ -2438,7 +2452,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           if (!Number.isNaN(parsed)) return parsed;
         }
       } catch {}
-      return Math.max(0, Math.min(activeFocusedPageIdx, unifiedPages.length - 1));
+      return Math.max(0, Math.min(currentFocusedPageIdx, currentPages.length - 1));
     };
 
     const activeIdx = resolveActivePageIdx();
@@ -2450,10 +2464,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
     if (isWebMode) {
       if (cleanCombined !== lastSyncedHtmlRef.current) {
+        lastSyncedByTypingRef.current = !forceRepaginate;
         lastSyncedHtmlRef.current = cleanCombined;
         onUpdateContent(cleanCombined);
       }
-      setTimeout(() => {
+      updatingStateResetTimerRef.current = setTimeout(() => {
+        updatingStateResetTimerRef.current = null;
         isUpdatingFromState.current = false;
       }, 40);
       return;
@@ -2480,7 +2496,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       // Bidirectional reflow: pull from next page whenever space opens (disabled while editing text inside a shape)
       const canPullFromNext =
         !editingInsideShapeText &&
-        activeIdx < unifiedPages.length - 1 &&
+        activeIdx < currentPages.length - 1 &&
         !workingManualBreaks[activeIdx] &&
         hasSpaceForMore;
 
@@ -2503,7 +2519,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const manualBreaksChanged = workingManualBreaks.some((v, idx) => v !== effectiveManualBreaks[idx]);
     if (shouldCheckReflow) {
       const testMeta = calculateUnifiedDocumentPagesWithMeta(cleanCombined, paperMetrics);
-      const pageCountChanged = testMeta.pages.length !== unifiedPages.length;
+      const pageCountChanged = testMeta.pages.length !== currentPages.length;
       const boundaryShifted =
         pageCountChanged ||
         testMeta.pages.some((p, i) => getPageFlowSignature(p) !== getPageFlowSignature(cleanChunks[i] || ''));
@@ -2564,10 +2580,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         }
 
         if (insertedMarker) {
+          hasTempCaretMarkerRef.current = true;
           const markedChunks: string[] = [];
-          for (let i = 0; i < unifiedPages.length; i++) {
+          for (let i = 0; i < currentPages.length; i++) {
             const el = pageRefs.current[i] || (i === 0 ? editorRef.current : null);
-            const rawChunk = el ? el.innerHTML : (unifiedPages[i] || '');
+            const rawChunk = el ? el.innerHTML : (currentPages[i] || '');
             markedChunks.push(
               cleanIntraPageDuplicateFlowAttrs(
                 rawChunk.replace(/<(p|div)([^>]*)>\s*<\/\1>/gi, '<$1$2><br></$1>')
@@ -2580,6 +2597,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           if (injectedTempBr && injectedTempBr.parentNode) {
             injectedTempBr.parentNode.removeChild(injectedTempBr);
           }
+          hasTempCaretMarkerRef.current = false;
 
           const markedCombined = deduplicateConsecutiveHtmlBlocks(
             reassembleLinkedDocumentHtml(markedChunks, workingManualBreaks, MANUAL_PAGE_BREAK_HTML)
@@ -2593,9 +2611,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
         forceDomReflowSyncRef.current = true;
         cleanedPageCacheRef.current.clear();
+        lastSyncedByTypingRef.current = false;
         lastSyncedHtmlRef.current = cleanCombined;
         onUpdateContent(cleanCombined);
-        setTimeout(() => {
+        updatingStateResetTimerRef.current = setTimeout(() => {
+          updatingStateResetTimerRef.current = null;
           isUpdatingFromState.current = false;
         }, 70);
         return;
@@ -2609,17 +2629,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       return;
     }
 
+    lastSyncedByTypingRef.current = !forceRepaginate;
     lastSyncedHtmlRef.current = cleanCombined;
     onUpdateContent(cleanCombined);
-    setTimeout(() => {
+    updatingStateResetTimerRef.current = setTimeout(() => {
+      updatingStateResetTimerRef.current = null;
       isUpdatingFromState.current = false;
     }, 70);
   }, [
-    unifiedPages,
     manualBreakAfter,
     showPageBreaks,
     paperMetrics,
-    activeFocusedPageIdx,
     measureUnscaledContentHeightPx,
     stripCaretMarkerFromHtml,
     getPageFlowSignature,
@@ -2627,12 +2647,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     onUpdateContent,
     editorRef,
     isWebMode,
-    unifiedLayout,
   ]);
 
   const autoOverflowGuardRef = useRef<{ sig: string; count: number }>({ sig: '', count: 0 });
   useEffect(() => {
     if (isReadMode || isWebMode) return;
+    if (lastSyncedByTypingRef.current) {
+      lastSyncedByTypingRef.current = false;
+      return;
+    }
     const sig = `${paperMetrics.heightCm}|${paperMetrics.printableWidthPx}|${paperMetrics.printableHeightPx}|${paperMetrics.marginsCm.top}|${paperMetrics.marginsCm.bottom}|${paperMetrics.marginsCm.left}|${paperMetrics.marginsCm.right}|${paperMetrics.headerHeightCm}|${paperMetrics.footerHeightCm}|${paperMetrics.capacity.fontSizePt}|${paperMetrics.capacity.lineSpacing}|${fontsVersion}|${unifiedPages.length}`;
     if (autoOverflowGuardRef.current.sig !== sig) {
       autoOverflowGuardRef.current = { sig, count: 0 };
@@ -3274,6 +3297,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   ]);
 
   const typingSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingSyncRafRef = useRef<number | null>(null);
+  const overflowCheckRafRef = useRef<number | null>(null);
+  const lastOverflowCheckAtRef = useRef<number>(0);
   const pendingTypingPageIdxRef = useRef<number | undefined>(undefined);
   const alignCaretRafRef = useRef<number | null>(null);
   const lastPasteGuardRef = useRef<{ signature: string; at: number; handling: boolean }>({
@@ -3285,9 +3311,20 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   const lastHandledActionIdRef = useRef<number>(0);
 
   const flushPendingTypingSync = useCallback((fallbackPageIdx?: number) => {
-    if (typingSyncTimerRef.current) {
-      clearTimeout(typingSyncTimerRef.current);
-      typingSyncTimerRef.current = null;
+    if (overflowCheckRafRef.current !== null) {
+      cancelAnimationFrame(overflowCheckRafRef.current);
+      overflowCheckRafRef.current = null;
+    }
+    const hadPendingRaf = typingSyncRafRef.current !== null;
+    if (typingSyncRafRef.current !== null) {
+      cancelAnimationFrame(typingSyncRafRef.current);
+      typingSyncRafRef.current = null;
+    }
+    if (typingSyncTimerRef.current || hadPendingRaf) {
+      if (typingSyncTimerRef.current) {
+        clearTimeout(typingSyncTimerRef.current);
+        typingSyncTimerRef.current = null;
+      }
       const idx = pendingTypingPageIdxRef.current ?? fallbackPageIdx;
       pendingTypingPageIdxRef.current = undefined;
       syncLinkedDocumentFlow(idx, false);
@@ -3299,8 +3336,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       if (typingSyncTimerRef.current) {
         clearTimeout(typingSyncTimerRef.current);
       }
+      if (typingSyncRafRef.current !== null) {
+        cancelAnimationFrame(typingSyncRafRef.current);
+      }
+      if (overflowCheckRafRef.current !== null) {
+        cancelAnimationFrame(overflowCheckRafRef.current);
+      }
       if (alignCaretRafRef.current !== null) {
         cancelAnimationFrame(alignCaretRafRef.current);
+      }
+      if (updatingStateResetTimerRef.current) {
+        clearTimeout(updatingStateResetTimerRef.current);
       }
     };
   }, []);
@@ -3314,23 +3360,22 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       pendingIsDeleteOpRef.current = true;
     }
 
-    // فحص فوري: تنظيف أي علامات مؤشر مؤقتة داخل الصفحة الحالية وفحص التمدد أو الترحيل
-    const targetIdx = activePageIndex ?? activeFocusedPageIdx;
+    const targetIdx = activePageIndex ?? activeFocusedPageIdxRef.current;
     const activeEl = pageRefs.current[targetIdx] || (targetIdx === 0 ? editorRef.current : null);
-    if (activeEl) {
+    if (activeEl && hasTempCaretMarkerRef.current) {
       activeEl.querySelectorAll('[data-word-caret="1"]').forEach((m) => m.remove());
+      hasTempCaretMarkerRef.current = false;
     }
-    let immediateOverflow = forceRepaginate;
 
-    if (!immediateOverflow && !isWebMode && activeEl && !isComposingRef.current) {
-      const currentH = measureUnscaledContentHeightPx(activeEl);
-      const maxAllowedH = getUsablePageContentHeightPx(paperMetrics);
-      if (currentH > maxAllowedH + 1) {
-        immediateOverflow = true;
+    if (forceRepaginate) {
+      if (overflowCheckRafRef.current !== null) {
+        cancelAnimationFrame(overflowCheckRafRef.current);
+        overflowCheckRafRef.current = null;
       }
-    }
-
-    if (immediateOverflow) {
+      if (typingSyncRafRef.current !== null) {
+        cancelAnimationFrame(typingSyncRafRef.current);
+        typingSyncRafRef.current = null;
+      }
       if (typingSyncTimerRef.current) {
         clearTimeout(typingSyncTimerRef.current);
         typingSyncTimerRef.current = null;
@@ -3338,6 +3383,39 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       pendingTypingPageIdxRef.current = undefined;
       syncLinkedDocumentFlow(activePageIndex, true);
       return;
+    }
+
+    if (typingSyncRafRef.current !== null) {
+      cancelAnimationFrame(typingSyncRafRef.current);
+      typingSyncRafRef.current = null;
+    }
+
+    // Coalesce page overflow measurement into requestAnimationFrame (throttled ~120ms) so fast typing never hits synchronous reflow per keystroke
+    if (!isWebMode && activeEl && !isComposingRef.current && overflowCheckRafRef.current === null) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - lastOverflowCheckAtRef.current >= 120) {
+        overflowCheckRafRef.current = requestAnimationFrame(() => {
+          overflowCheckRafRef.current = null;
+          lastOverflowCheckAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (isComposingRef.current || isUpdatingFromState.current) return;
+          const checkEl = pageRefs.current[targetIdx] || (targetIdx === 0 ? editorRef.current : null);
+          if (!checkEl) return;
+          const currentH = measureUnscaledContentHeightPx(checkEl);
+          const maxAllowedH = getUsablePageContentHeightPx(paperMetrics);
+          if (currentH > maxAllowedH + 1) {
+            if (typingSyncTimerRef.current) {
+              clearTimeout(typingSyncTimerRef.current);
+              typingSyncTimerRef.current = null;
+            }
+            if (typingSyncRafRef.current !== null) {
+              cancelAnimationFrame(typingSyncRafRef.current);
+              typingSyncRafRef.current = null;
+            }
+            pendingTypingPageIdxRef.current = undefined;
+            syncLinkedDocumentFlow(activePageIndex, true);
+          }
+        });
+      }
     }
 
     pendingTypingPageIdxRef.current = activePageIndex;
@@ -3351,13 +3429,19 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           return;
         }
         typingSyncTimerRef.current = null;
-        const idx = pendingTypingPageIdxRef.current;
-        pendingTypingPageIdxRef.current = undefined;
-        syncLinkedDocumentFlow(idx, false);
-      }, 350);
+        if (typingSyncRafRef.current !== null) {
+          cancelAnimationFrame(typingSyncRafRef.current);
+        }
+        typingSyncRafRef.current = requestAnimationFrame(() => {
+          typingSyncRafRef.current = null;
+          const idx = pendingTypingPageIdxRef.current;
+          pendingTypingPageIdxRef.current = undefined;
+          syncLinkedDocumentFlow(idx, false);
+        });
+      }, 280);
     };
     scheduleTypingFlush();
-  }, [activeFocusedPageIdx, editorRef, isWebMode, measureUnscaledContentHeightPx, paperMetrics, syncLinkedDocumentFlow]);
+  }, [editorRef, isWebMode, measureUnscaledContentHeightPx, paperMetrics, syncLinkedDocumentFlow]);
 
   const alignCaretToViewportCenter = useCallback((isImmediate = false) => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -7757,8 +7841,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         nextMap[plat] = fresh;
         if (
           prev.remainingCredits !== fresh.remainingCredits ||
+          prev.totalCredits !== fresh.totalCredits ||
           prev.isPaused !== fresh.isPaused ||
           prev.gmailAccount !== fresh.gmailAccount ||
+          prev.lastRenewalDate !== fresh.lastRenewalDate ||
+          prev.nextRenewalAt !== fresh.nextRenewalAt ||
           (prev.remainingSeconds <= 0) !== (fresh.remainingSeconds <= 0)
         ) {
           structuralChanged = true;
@@ -9005,14 +9092,18 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                         selAfterEl?.closest('[data-editor-shape="true"], [data-word-shape="true"], .word-shape-wrapper')
                       );
                       if (isDiscreteDeleteInput && !isComposingRef.current) {
-                        if (typingSyncTimerRef.current) {
-                          clearTimeout(typingSyncTimerRef.current);
-                          typingSyncTimerRef.current = null;
-                        }
-                        pendingTypingPageIdxRef.current = undefined;
                         pendingIsDeleteOpRef.current = !isInsideShapeInput;
                         const forceUp = !isInsideShapeInput && pageIdx > 0 && isCaretOnFirstVisualLine(bodyEl);
-                        syncLinkedDocumentFlow(pageIdx, forceUp);
+                        if (forceUp) {
+                          if (typingSyncTimerRef.current) {
+                            clearTimeout(typingSyncTimerRef.current);
+                            typingSyncTimerRef.current = null;
+                          }
+                          pendingTypingPageIdxRef.current = undefined;
+                          syncLinkedDocumentFlow(pageIdx, true);
+                        } else {
+                          handleInput(pageIdx, false);
+                        }
                       } else {
                         handleInput(pageIdx, isStructuralInput && !isInsideShapeInput);
                       }

@@ -41,6 +41,7 @@ import {
   consumeStudioCredit,
   deleteStudioFormat,
   formatStudioCountdown,
+  formatTimeUntilNextRenewal,
   getExternalAiPlatformConfig,
   hasSavedStudioTargetScope,
   isPreparedExternalPromptWrapper,
@@ -275,12 +276,35 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
   const isQuotaExhausted = isStudioQuotaExhausted(quotaState);
 
   useEffect(() => {
-    if (!isOpen || isMinimized || isQuotaExhausted) {
+    if (!isOpen || isMinimized) {
       const paused = pauseStudioQuotaTimer(platform, quotaRef.current.remainingSeconds);
       setQuotaState(paused);
       quotaRef.current = paused;
       emitQuotaUpdated();
       return;
+    }
+
+    if (isQuotaExhausted) {
+      const paused = pauseStudioQuotaTimer(platform, quotaRef.current.remainingSeconds);
+      setQuotaState(paused);
+      quotaRef.current = paused;
+      emitQuotaUpdated();
+
+      const renewalCheckId = window.setInterval(() => {
+        const fresh = loadStudioQuotaState(platform);
+        if (!isStudioQuotaExhausted(fresh)) {
+          const activated = activateStudioQuotaTimer(platform);
+          setQuotaState(activated);
+          quotaRef.current = activated;
+          emitQuotaUpdated();
+        } else {
+          setQuotaState({ ...fresh });
+        }
+      }, 5000);
+
+      return () => {
+        window.clearInterval(renewalCheckId);
+      };
     }
 
     const active = activateStudioQuotaTimer(platform);
@@ -750,6 +774,7 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
   if (!isOpen) return null;
 
   const countdown = formatStudioCountdown(quotaState.remainingSeconds);
+  const renewalInfo = formatTimeUntilNextRenewal(quotaState.nextRenewalAt);
 
   const headerGradient =
     platform === 'gemini'
@@ -759,8 +784,19 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
       : 'from-purple-700 via-fuchsia-700 to-purple-800';
 
   const defaultWidthClass = isExpanded
-    ? 'w-[calc(100%-16px)] sm:w-[560px] md:w-[620px]'
-    : 'w-[calc(100%-16px)] sm:w-[440px] md:w-[480px]';
+    ? 'w-[calc(100%-14px)] sm:w-[680px] md:w-[760px]'
+    : 'w-[calc(100%-14px)] sm:w-[540px] md:w-[610px]';
+
+  const quickActions: ReadonlyArray<{ id: MiniActionKind; shortLabel: string; label: string }> = [
+    { id: 'enhance_text', shortLabel: '✨ تحسين', label: '✨ تحسين النص' },
+    { id: 'format_paragraphs', shortLabel: '📑 فقرات', label: '📑 تحسين وتنسيق الفقرات' },
+    { id: 'create_table', shortLabel: '📊 جدول', label: '📊 إنشاء/تنسيق جدول' },
+    { id: 'rewrite_legal', shortLabel: '⚖️ قانونية', label: '⚖️ صياغة قانونية' },
+    { id: 'rewrite_formal', shortLabel: '🏛️ رسمية', label: '🏛️ صياغة رسمية' },
+    { id: 'summarize', shortLabel: '📋 تلخيص', label: '📋 تلخيص' },
+    { id: 'proofread', shortLabel: '🔍 تدقيق', label: '🔍 تدقيق لغوي' },
+    { id: 'restructure', shortLabel: '🗂️ هيكلة', label: '🗂️ هيكلة وعناوين' },
+  ];
 
   const boxStyle: React.CSSProperties = isMinimized
     ? {
@@ -805,17 +841,19 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
             : 'opacity-95'
         } ${
           isMinimized
-            ? 'w-[calc(100%-16px)] sm:w-[390px] h-auto'
+            ? 'w-[calc(100%-16px)] sm:w-[460px] h-auto'
             : customSize
             ? ''
             : `${defaultWidthClass} max-h-[calc(100%-10px)]`
         }`}
       >
-        {/* Header Bar with Drag + Window Controls (تصغير/طي، إعادة ضبط الحجم، إغلاق ×) */}
+        {/* Unified Single-Row Sticky Top Toolbar (sticky top-0) */}
         <div
+          dir="rtl"
+          data-studio-unified-toolbar={platform}
           onPointerDown={(e) => {
             const t = e.target as HTMLElement;
-            if (t.closest('button')) return;
+            if (t.closest('button, input, select, [data-toolbar-scroll="true"]')) return;
             dragStartRef.current = {
               pointerX: e.clientX,
               pointerY: e.clientY,
@@ -823,39 +861,179 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
               origY: dragOffset.y,
             };
           }}
-          className={`flex items-center justify-between gap-1.5 px-2.5 py-2 bg-gradient-to-l ${headerGradient} text-white shrink-0 cursor-move select-none touch-none`}
+          className={`sticky top-0 z-20 flex flex-row flex-nowrap items-center gap-1.5 px-2 py-1.5 bg-gradient-to-l ${headerGradient} text-white shrink-0 select-none border-b border-white/15`}
         >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <Move className="w-3.5 h-3.5 opacity-80 shrink-0" />
+          {/* Drag Handle + Studio Name */}
+          <div
+            onPointerDown={(e) => {
+              dragStartRef.current = {
+                pointerX: e.clientX,
+                pointerY: e.clientY,
+                origX: dragOffset.x,
+                origY: dragOffset.y,
+              };
+            }}
+            title={`اسحب لتحريك نافذة استديو ${config.name}`}
+            className="flex items-center gap-1 shrink-0 cursor-move touch-none pl-1 border-l border-white/20"
+          >
+            <Move className="w-3.5 h-3.5 opacity-85 shrink-0" />
             <span className="text-sm shrink-0">{config.badgeDot}</span>
-            <span className="text-xs font-extrabold truncate">
-              استديو {config.name} المستقل
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-full font-extrabold shrink-0 font-mono ${
-                isQuotaExhausted ? 'bg-rose-600 text-white' : 'bg-white/20 text-white'
-              }`}
-              title={`الطلبات المتبقية: ${quotaState.remainingCredits}/${quotaState.totalCredits} | الوقت المتبقي: ${countdown.formatted}`}
-            >
-              <span>{quotaState.remainingCredits}/{quotaState.totalCredits}</span>
-              <span>•</span>
-              <span dir="ltr">{countdown.formatted}</span>
+            <span className="text-[11.5px] font-extrabold whitespace-nowrap">
+              استديو {config.name}
             </span>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {/* تصغير / طي (يوقف العداد فوراً ويحفظ الثواني المتبقية) */}
+          {/* Single-Row Smoothly Scrollable Controls (Quota/Timer + Daily Renewal + Gmail + Scope + Quick Actions + Link) */}
+          <div
+            data-toolbar-scroll="true"
+            className="flex-1 min-w-0 flex flex-row flex-nowrap items-center gap-1 overflow-x-auto scroll-smooth whitespace-nowrap scrollbar-none touch-pan-x py-0.5"
+          >
+            {/* Credits + Active Session Timer Pill */}
+            <span
+              className={`inline-flex items-center gap-1 h-[25px] px-2 rounded-lg text-[10px] font-extrabold shrink-0 border ${
+                isQuotaExhausted
+                  ? 'bg-rose-600 text-white border-rose-300'
+                  : 'bg-white/15 text-white border-white/25'
+              }`}
+              title={`الرصيد اليومي المتبقي: ${quotaState.remainingCredits}/${quotaState.totalCredits} طلب | الوقت النشط المتبقي: ${countdown.formatted} | التجديد اليومي التلقائي خلال ${renewalInfo.fullLabel}`}
+            >
+              <Coins className="w-3 h-3 text-amber-300 shrink-0" />
+              <span className="font-mono">{quotaState.remainingCredits}/{quotaState.totalCredits}</span>
+              <span className="opacity-60">•</span>
+              {quotaState.isPaused ? (
+                <PauseCircle className="w-3 h-3 text-amber-200 shrink-0" />
+              ) : (
+                <PlayCircle className="w-3 h-3 text-emerald-300 shrink-0" />
+              )}
+              <Clock className="w-3 h-3 shrink-0" />
+              <span dir="ltr" className="font-mono">{countdown.formatted}</span>
+            </span>
+
+            {/* Daily Renewal Remaining Time Badge */}
+            <span
+              className="inline-flex items-center gap-1 h-[25px] px-2 rounded-lg bg-black/20 border border-white/20 text-[9.5px] font-bold text-white/95 shrink-0"
+              title={`رصيد يومي متجدد تلقائياً كل 24 ساعة — آخر تجديد: ${quotaState.lastRenewalDate} | متبقي للتجديد القادم: ${renewalInfo.fullLabel}`}
+            >
+              <RefreshCw className="w-2.5 h-2.5 text-sky-200 shrink-0" />
+              <span>تجديد {renewalInfo.compactLabel}</span>
+            </span>
+
+            {isOfflineMode && (
+              <span className="inline-flex items-center gap-1 h-[25px] px-1.5 rounded-lg bg-amber-400/90 text-amber-950 text-[9.5px] font-extrabold shrink-0">
+                <WifiOff className="w-3 h-3" />
+                <span>محلي</span>
+              </span>
+            )}
+
+            {!isMinimized && (
+              <>
+                {/* Gmail Switcher Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowGmailSwitcher((v) => !v);
+                    setGmailError('');
+                  }}
+                  className={`inline-flex items-center gap-1 h-[25px] px-2 rounded-lg text-[10px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    showGmailSwitcher
+                      ? 'bg-white text-slate-900 border-white shadow-2xs'
+                      : 'bg-white/15 hover:bg-white/25 text-white border-white/25'
+                  }`}
+                  title="ربط أو تبديل حساب Gmail لهذا الاستديو وإعادة ضبط الرصيد والوقت"
+                >
+                  <Mail className="w-3 h-3 shrink-0" />
+                  <span className="max-w-[105px] truncate" dir="ltr">
+                    {quotaState.gmailAccount || 'Gmail'}
+                  </span>
+                </button>
+
+                <span className="w-px h-4 bg-white/25 shrink-0 mx-0.5" />
+
+                {/* Target Scope Selector (Inline in Single-Row Toolbar) */}
+                <div
+                  data-studio-scope-bar={platform}
+                  className="inline-flex flex-row flex-nowrap items-center gap-1 shrink-0"
+                >
+                  {STUDIO_TARGET_SCOPES.map((scopeOpt) => {
+                    const isActiveScope = targetScope === scopeOpt.id;
+                    const compactScopeLabel =
+                      scopeOpt.id === 'selection'
+                        ? 'النص المحدد'
+                        : scopeOpt.id === 'currentPage'
+                        ? `الصفحة (${scopedPageIndexRef.current + 1}/${totalPagesCount})`
+                        : 'كل المستند';
+                    return (
+                      <button
+                        key={scopeOpt.id}
+                        type="button"
+                        onClick={() => handleSelectTargetScope(scopeOpt.id, true)}
+                        title={scopeOpt.description}
+                        className={`h-[25px] px-2 rounded-lg text-[10px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
+                          isActiveScope
+                            ? 'bg-amber-300 text-slate-950 border-amber-200 shadow-2xs'
+                            : 'bg-white/12 hover:bg-white/22 text-white border-white/20'
+                        }`}
+                      >
+                        {compactScopeLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="w-px h-4 bg-white/25 shrink-0 mx-0.5" />
+
+                {/* Quick Formatting Actions (Inline in Single-Row Toolbar) */}
+                <div className="inline-flex flex-row flex-nowrap items-center gap-1 shrink-0">
+                  {quickActions.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={isProcessing || isQuotaExhausted}
+                      onClick={() => void handleRunMiniAi(item.id)}
+                      title={item.label}
+                      className={`h-[25px] px-2 rounded-lg text-[10px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                        activeAction === item.id
+                          ? 'bg-white text-slate-950 border-white shadow-2xs'
+                          : 'bg-white/12 hover:bg-white/22 text-white border-white/20'
+                      }`}
+                    >
+                      {item.shortLabel}
+                    </button>
+                  ))}
+                </div>
+
+                <span className="w-px h-4 bg-white/25 shrink-0 mx-0.5" />
+
+                {/* Compact Platform URL Copy Button */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(config.url).catch(() => {});
+                    setIsErrorStatus(false);
+                    setStatusMessage(`تم نسخ رابط ${config.name}: ${config.url} ✓`);
+                  }}
+                  title={`نسخ رابط ${config.name}: ${config.url}`}
+                  className="inline-flex items-center gap-1 h-[25px] px-2 rounded-lg bg-white/12 hover:bg-white/22 text-white border border-white/20 text-[10px] font-bold cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>رابط</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          {/* Pinned Window Controls (Collapse/Expand, Resize, Reset, Close) */}
+          <div className="flex items-center gap-1 shrink-0 pr-1 border-r border-white/20">
             <button
               type="button"
               onClick={() => setIsMinimized((prev) => !prev)}
-              className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer transition"
+              className="h-[26px] px-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer transition"
               title={isMinimized ? 'توسيع الاستديو واستئناف المؤقت' : 'طي الاستديو وإيقاف المؤقت مؤقتاً'}
             >
               {isMinimized ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
               <span>{isMinimized ? 'توسيع' : 'طي'}</span>
             </button>
 
-            {/* توسيع / تقليص قياسي */}
             {!isMinimized && (
               <button
                 type="button"
@@ -863,241 +1041,115 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
                   setCustomSize(null);
                   setIsExpanded((prev) => !prev);
                 }}
-                className="p-1 rounded-md bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
+                className="h-[26px] w-[26px] flex items-center justify-center rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
                 title={isExpanded ? 'تصغير الحجم' : 'تكبير نافذة الاستديو'}
               >
                 {isExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               </button>
             )}
 
-            {/* إعادة ضبط الحجم */}
             <button
               type="button"
               onClick={handleResetSizeAndPosition}
-              className="px-1.5 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer transition"
+              className="h-[26px] w-[26px] flex items-center justify-center rounded-lg bg-white/15 hover:bg-white/25 text-white cursor-pointer transition"
               title="إعادة ضبط الحجم والموضع الافتراضي"
             >
               <RotateCcw className="w-3 h-3" />
-              <span className="hidden sm:inline">إعادة الضبط</span>
             </button>
 
-            {/* زر إغلاق مستقل يغلق هذه النافذة فقط */}
             <button
               type="button"
               onClick={handleCloseMiniWindow}
-              className="h-[28px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-black text-[11px] flex items-center gap-1 cursor-pointer transition shadow-xs border border-rose-400"
+              className="h-[26px] px-2 rounded-lg bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-black text-[10.5px] flex items-center gap-1 cursor-pointer transition shadow-xs border border-rose-400"
               title={`إغلاق نافذة استديو ${config.name} فقط ❌`}
             >
               <X className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-              <span className="whitespace-nowrap font-extrabold">إغلاق {config.name} ❌</span>
+              <span className="whitespace-nowrap font-extrabold hidden sm:inline">إغلاق</span>
             </button>
           </div>
         </div>
 
-        {/* Body (hidden when minimized) */}
+        {/* Body (hidden when minimized — no redundant stacked cards, maximized text & result area) */}
         {!isMinimized && (
           <div className="flex-1 flex flex-col min-h-0 overflow-y-auto p-2.5 space-y-2">
-            {/* Compact Independent Dual Quota + Countdown + Gmail Bar */}
-            <div
-              dir="rtl"
-              className={`px-2.5 py-1.5 rounded-xl border space-y-1.5 shrink-0 ${
-                isQuotaExhausted
-                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800'
-                  : 'bg-slate-50/95 dark:bg-slate-800/75 border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-extrabold border ${
-                      quotaState.remainingCredits <= 0
-                        ? 'bg-rose-600 text-white border-rose-700'
-                        : quotaState.remainingCredits <= 3
-                        ? 'bg-amber-100 text-amber-900 border-amber-300'
-                        : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700'
-                    }`}
-                    title={`رصيد الطلبات المستقل لاستديو ${config.name}`}
-                  >
-                    <Coins className="w-3 h-3 text-amber-500 shrink-0" />
-                    <span>الطلبات:</span>
-                    <span className="font-mono">{quotaState.remainingCredits}/{quotaState.totalCredits}</span>
-                  </span>
-
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-extrabold border ${
-                      quotaState.remainingSeconds <= 0
-                        ? 'bg-rose-600 text-white border-rose-700'
-                        : quotaState.isPaused
-                        ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 border-slate-300'
-                        : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
-                    }`}
-                    title="المؤقت الزمني المستقل (دقائق:ثواني) — يتوقف تلقائياً عند الخروج ويستأنف عند العودة"
-                  >
-                    {quotaState.isPaused ? (
-                      <PauseCircle className="w-3 h-3 shrink-0 text-slate-500" />
-                    ) : (
-                      <PlayCircle className="w-3 h-3 shrink-0 text-emerald-600" />
-                    )}
-                    <Clock className="w-3 h-3 shrink-0" />
-                    <span dir="ltr" className="font-mono">
-                      {countdown.minutes}:{countdown.seconds}
-                    </span>
-                    <span className="text-[9.5px] font-bold opacity-80">
-                      {quotaState.remainingSeconds <= 0 ? 'انتهى' : quotaState.isPaused ? 'متوقف' : 'نشط'}
-                    </span>
-                  </span>
-
-                  {isOfflineMode && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[9.5px] font-extrabold">
-                      <WifiOff className="w-3 h-3" />
-                      <span>محلي</span>
-                    </span>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowGmailSwitcher((v) => !v);
-                    setGmailError('');
-                  }}
-                  className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold text-[10px] flex items-center gap-1 cursor-pointer transition"
-                  title="ربط أو تبديل حساب Gmail لهذا الاستديو وإعادة ضبط الرصيد والوقت"
-                >
-                  <Mail className="w-3 h-3 text-blue-600 shrink-0" />
-                  <span className="truncate max-w-[130px]" dir="ltr">
-                    {quotaState.gmailAccount || 'تبديل Gmail'}
-                  </span>
-                </button>
-              </div>
-
-              {/* Exhaustion Alert Banner (Isolated strictly to this studio) */}
-              {isQuotaExhausted && (
-                <div className="p-2 rounded-lg bg-rose-600/10 border border-rose-400/70 text-rose-900 dark:text-rose-200 space-y-1.5">
+            {/* Conditional Exhaustion Alert & Gmail Switcher (only shown when toggled or exhausted) */}
+            {(showGmailSwitcher || isQuotaExhausted) && (
+              <div
+                dir="rtl"
+                className={`px-2.5 py-2 rounded-xl border space-y-1.5 shrink-0 ${
+                  isQuotaExhausted
+                    ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                    : 'bg-slate-50/95 dark:bg-slate-800/75 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                {isQuotaExhausted && (
                   <div className="flex items-start gap-1.5 text-[11px] font-extrabold">
                     <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
                     <span>
                       {quotaState.remainingCredits <= 0 && quotaState.remainingSeconds <= 0
-                        ? `نفد رصيد الطلبات وانتهى الوقت المحدد لاستديو ${config.name}.`
+                        ? `نفد رصيد الطلبات اليومي وانتهى وقت الجلسة لاستديو ${config.name}.`
                         : quotaState.remainingCredits <= 0
-                        ? `نفد رصيد الطلبات (${quotaState.totalCredits}/${quotaState.totalCredits}) لاستديو ${config.name} وتوقف التنفيذ التلقائي لهذا الاستديو فقط.`
-                        : `انتهى المؤقّت الزمني لاستديو ${config.name} وتوقف التنفيذ التلقائي لهذا الاستديو فقط.`}
-                      {' '}بدّل حساب Gmail لإعادة الضبط الفوري (بقية الاستديوهات تعمل بشكل طبيعي).
+                        ? `نفد رصيد الطلبات اليومي (${quotaState.totalCredits}/${quotaState.totalCredits}) لاستديو ${config.name}.`
+                        : `انتهى وقت الجلسة النشطة لاستديو ${config.name}.`}
+                      {` يتجدد الرصيد تلقائياً خلال ${renewalInfo.fullLabel}، أو بدّل حساب Gmail لإعادة الضبط الفوري.`}
                     </span>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Per-Studio Gmail Switcher & Quota Reset Form */}
-              {(showGmailSwitcher || isQuotaExhausted) && (
-                <div className="space-y-1.5 pt-1 border-t border-slate-200/80 dark:border-slate-700/80">
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      dir="ltr"
-                      type="email"
-                      value={gmailInput}
-                      onChange={(e) => {
-                        setGmailInput(e.target.value);
-                        if (gmailError) setGmailError('');
-                      }}
-                      placeholder={`أدخل بريد Gmail لاستديو ${config.name} (example@gmail.com)`}
-                      className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-left font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                    />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    dir="ltr"
+                    type="email"
+                    value={gmailInput}
+                    onChange={(e) => {
+                      setGmailInput(e.target.value);
+                      if (gmailError) setGmailError('');
+                    }}
+                    placeholder={`أدخل بريد Gmail لاستديو ${config.name} (example@gmail.com)`}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-left font-mono focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchStudioGmail()}
+                    className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    تبديل وإعادة الضبط
+                  </button>
+                  {!isQuotaExhausted && (
                     <button
                       type="button"
-                      onClick={() => handleSwitchStudioGmail()}
-                      className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-extrabold cursor-pointer shrink-0 whitespace-nowrap"
+                      onClick={() => setShowGmailSwitcher(false)}
+                      className="px-1.5 py-1 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 text-xs font-bold cursor-pointer"
+                      title="إغلاق"
                     >
-                      تبديل وإعادة الضبط
+                      ✕
                     </button>
-                  </div>
-                  {gmailError && (
-                    <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400">{gmailError}</p>
-                  )}
-                  {quotaState.recentGmails.length > 0 && (
-                    <div className="flex items-center gap-1 overflow-x-auto scrollbar-none pb-0.5">
-                      <span className="text-[9.5px] font-bold text-slate-500 shrink-0">حسابات سابقة:</span>
-                      {quotaState.recentGmails.map((email) => (
-                        <button
-                          key={email}
-                          type="button"
-                          onClick={() => handleSwitchStudioGmail(email)}
-                          className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer shrink-0"
-                        >
-                          {email}
-                        </button>
-                      ))}
-                    </div>
                   )}
                 </div>
-              )}
-            </div>
-
-            {/* Platform Linked URL Badge (shows canva.link / platform endpoint inside mini-window) */}
-            <div
-              dir="rtl"
-              className={`flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg border text-[10.5px] shrink-0 ${
-                platform === 'canva'
-                  ? 'bg-purple-50/90 dark:bg-purple-950/35 border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200'
-                  : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span className="font-bold shrink-0">رابط المنصة:</span>
-                <span dir="ltr" className="font-mono text-[10px] truncate select-text opacity-90">
-                  {config.url}
-                </span>
+                {gmailError && (
+                  <p className="text-[10px] font-bold text-rose-600 dark:text-rose-400">{gmailError}</p>
+                )}
+                {quotaState.recentGmails.length > 0 && (
+                  <div className="flex items-center gap-1 overflow-x-auto scrollbar-none pb-0.5">
+                    <span className="text-[9.5px] font-bold text-slate-500 shrink-0">حسابات سابقة:</span>
+                    {quotaState.recentGmails.map((email) => (
+                      <button
+                        key={email}
+                        type="button"
+                        onClick={() => handleSwitchStudioGmail(email)}
+                        className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[10px] font-mono text-slate-700 dark:text-slate-200 hover:border-blue-500 cursor-pointer shrink-0"
+                      >
+                        {email}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(config.url).catch(() => {});
-                  setIsErrorStatus(false);
-                  setStatusMessage(`تم نسخ رابط ${config.name}: ${config.url} ✓`);
-                }}
-                className="px-2 py-0.5 rounded bg-white/90 dark:bg-slate-900 border border-current/20 font-bold text-[10px] hover:opacity-90 cursor-pointer shrink-0 flex items-center gap-1"
-              >
-                <Copy className="w-3 h-3" />
-                <span>نسخ الرابط</span>
-              </button>
-            </div>
-
-            {/* Action Tools Strip inside Mini-Window (Single-row RTL) */}
-            <div
-              dir="rtl"
-              className="flex flex-row flex-nowrap items-center whitespace-nowrap overflow-x-auto gap-1.5 pb-0.5 shrink-0 scrollbar-none"
-            >
-              {(
-                [
-                  { id: 'enhance_text', label: '✨ تحسين النص' },
-                  { id: 'format_paragraphs', label: '📑 تحسين وتنسيق الفقرات' },
-                  { id: 'create_table', label: '📊 إنشاء/تنسيق جدول' },
-                  { id: 'rewrite_legal', label: '⚖️ صياغة قانونية' },
-                  { id: 'rewrite_formal', label: '🏛️ صياغة رسمية' },
-                  { id: 'summarize', label: '📋 تلخيص' },
-                  { id: 'proofread', label: '🔍 تدقيق لغوي' },
-                  { id: 'restructure', label: '🗂️ هيكلة وعناوين' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  disabled={isProcessing || isQuotaExhausted}
-                  onClick={() => void handleRunMiniAi(item.id)}
-                  className={`h-[27px] px-2.5 rounded-lg text-[10.5px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
-                    activeAction === item.id
-                      ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
-                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-blue-50'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            )}
 
             {statusMessage && (
               <div
-                className={`px-2.5 py-1.5 rounded-lg border text-[10.5px] font-bold flex items-center justify-between gap-2 shrink-0 ${
+                className={`px-2.5 py-1 rounded-lg border text-[10.5px] font-bold flex items-center justify-between gap-2 shrink-0 ${
                   isErrorStatus
                     ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
                     : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
@@ -1120,7 +1172,7 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
               </div>
             )}
 
-            {/* Source Text Area */}
+            {/* Expanded Source Text Area */}
             <div className="space-y-1 shrink-0">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
@@ -1147,44 +1199,13 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
                 </div>
               </div>
 
-              {/* Compact Single-Row Target Scope Bar (isolated per studio) */}
-              <div
-                dir="rtl"
-                data-studio-scope-bar={platform}
-                className="flex flex-row flex-nowrap items-center gap-1 overflow-x-auto scrollbar-none py-0.5"
-              >
-                {STUDIO_TARGET_SCOPES.map((scopeOpt) => {
-                  const isActiveScope = targetScope === scopeOpt.id;
-                  return (
-                    <button
-                      key={scopeOpt.id}
-                      type="button"
-                      onClick={() => handleSelectTargetScope(scopeOpt.id, true)}
-                      title={scopeOpt.description}
-                      className={`h-[23px] px-2 rounded-md text-[10px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1 ${
-                        isActiveScope
-                          ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
-                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-blue-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span>{scopeOpt.label}</span>
-                      {scopeOpt.id === 'currentPage' && (
-                        <span className={`text-[9px] font-mono ${isActiveScope ? 'text-blue-100' : 'text-slate-400'}`}>
-                          ({scopedPageIndexRef.current + 1}/{totalPagesCount})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-
               <textarea
                 dir="rtl"
                 value={miniInput}
                 onChange={(e) => setMiniInput(e.target.value)}
-                rows={2}
-                placeholder={`اكتب هنا أو اختر النطاق أعلاه لجلبه من المحرر عبر استديو ${config.name}...`}
-                className="w-full p-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text min-h-[68px] max-h-[140px]"
+                rows={4}
+                placeholder={`اكتب هنا أو اختر النطاق من الشريط العلوي لجلبه من المحرر عبر استديو ${config.name}...`}
+                className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text min-h-[104px] max-h-[210px]"
               />
             </div>
 
@@ -1203,7 +1224,7 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
               ) : isQuotaExhausted ? (
                 <>
                   <AlertTriangle className="w-4 h-4 text-amber-300" />
-                  <span>نفد الرصيد/الوقت — بدّل Gmail للمتابعة</span>
+                  <span>نفد الرصيد/الوقت — يتجدد خلال {renewalInfo.compactLabel} أو بدّل Gmail</span>
                 </>
               ) : (
                 <>
@@ -1213,7 +1234,157 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
               )}
             </button>
 
-            {/* Offline Saved Formats Strip (Per-Studio LocalStorage) */}
+            {/* Expanded Result & Direct Editor Transfer */}
+            <div className="space-y-1.5 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>النتيجة / منطقة النقل المباشر للمحرر:</span>
+                </label>
+                <div className="flex items-center gap-2 shrink-0">
+                  {miniResultHtml && (
+                    <button
+                      type="button"
+                      onClick={() => setResultViewMode((m) => (m === 'preview' ? 'raw' : 'preview'))}
+                      className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[10px] font-bold text-blue-700 dark:text-blue-300 flex items-center gap-0.5 cursor-pointer"
+                    >
+                      {resultViewMode === 'preview' ? (
+                        <>
+                          <Edit3 className="w-3 h-3" />
+                          <span>تعديل</span>
+                        </>
+                      ) : (
+                        <>
+                          <Eye className="w-3 h-3" />
+                          <span>معاينة</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleReadClipboardIntoResult()}
+                    className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <ClipboardPaste className="w-3 h-3" />
+                    <span>لصق من الحافظة</span>
+                  </button>
+                  {resultText.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(resultText).catch(() => {});
+                        setCopiedResult(true);
+                        setTimeout(() => setCopiedResult(false), 1800);
+                      }}
+                      className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-0.5 cursor-pointer"
+                    >
+                      {copiedResult ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedResult ? 'نُسخ ✓' : 'نسخ'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {resultViewMode === 'preview' && miniResultHtml ? (
+                <div
+                  dir="rtl"
+                  className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-sans leading-relaxed min-h-[120px] max-h-[260px] overflow-y-auto select-text [&_h2]:text-sm [&_h2]:font-bold [&_h2]:mb-1.5 [&_h3]:text-xs [&_h3]:font-bold [&_h3]:mb-1 [&_p]:mb-1.5 [&_ol]:list-decimal [&_ol]:pr-5 [&_ol]:mb-1.5 [&_ul]:list-disc [&_ul]:pr-5 [&_ul]:mb-1.5 [&_table]:w-full [&_table]:border-collapse [&_table]:my-1.5 [&_th]:border [&_th]:border-slate-500 [&_th]:bg-slate-100 [&_th]:dark:bg-slate-800 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-slate-400 [&_td]:px-2 [&_td]:py-1"
+                  dangerouslySetInnerHTML={{ __html: sanitizeAiPrintHtml(miniResultHtml) }}
+                />
+              ) : (
+                <textarea
+                  dir="rtl"
+                  value={resultText}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    onResultTextChange(nextVal);
+                    setMiniResultHtml(nextVal.trim() ? plainTextToPrintHtml(nextVal) : '');
+                  }}
+                  onPaste={(e) => {
+                    const clipHtml = e.clipboardData?.getData('text/html')?.trim() || '';
+                    if (clipHtml) {
+                      const normalized = normalizeCanvaImportedHtml(sanitizeAiPrintHtml(clipHtml));
+                      if (normalized) {
+                        setMiniResultHtml(normalized);
+                        setStatusMessage(`تم التقاط تنسيق ${config.name} المتوافق مع RTL والصفحة ✓`);
+                      }
+                    }
+                  }}
+                  rows={4}
+                  placeholder={`ستظهر النتيجة المحسنة عبر استديو ${config.name} هنا — أو الصق أي نص لتطبيقه مباشرة في محرر Word...`}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text min-h-[120px] max-h-[260px]"
+                />
+              )}
+
+              <div
+                dir="rtl"
+                className="flex flex-row flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pt-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleTransferToEditor(resolveApplyModeForScope(targetScope))}
+                  className="h-[30px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap shadow-2xs transition"
+                  title={
+                    targetScope === 'selection'
+                      ? 'تطبيق مباشر على النص المحدد داخل الصفحة'
+                      : targetScope === 'currentPage'
+                      ? 'تطبيق مباشر على الصفحة الحالية فقط'
+                      : 'تطبيق مباشر على كل صفحات المستند مع إعادة التوزيع'
+                  }
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {appliedFlash === resolveApplyModeForScope(targetScope)
+                      ? 'تم التطبيق ✓'
+                      : targetScope === 'selection'
+                      ? 'تطبيق مباشر (التحديد)'
+                      : targetScope === 'currentPage'
+                      ? 'تطبيق مباشر (الصفحة الحالية)'
+                      : 'تطبيق مباشر (كل المستند)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleTransferToEditor('insert')}
+                  className="h-[30px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
+                >
+                  <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>إدراج عند المؤشر</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleTransferToEditor('replace')}
+                  className="h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
+                >
+                  <Replace className="w-3.5 h-3.5 shrink-0" />
+                  <span>{hasActiveSelectionOrParagraph ? 'استبدال التحديد' : 'استبدال الفقرة'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleTransferToEditor('replacePage')}
+                  className="h-[30px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
+                  title="تطبيق النتيجة على الصفحة الحالية فقط دون بقية الصفحات"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>تطبيق على الصفحة</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleTransferToEditor('replaceDocument')}
+                  className="h-[30px] px-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>تطبيق على المستند</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Compact Offline Saved Formats Strip (Per-Studio LocalStorage) */}
             <div
               dir="rtl"
               className="p-2 rounded-xl bg-slate-50/90 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-1.5 shrink-0"
@@ -1285,166 +1456,6 @@ export const PlatformMiniWindow: React.FC<PlatformMiniWindowProps> = React.memo(
                     </button>
                   </div>
                 ))}
-              </div>
-            </div>
-
-            {/* Result & Direct Editor Transfer */}
-            <div className="space-y-1.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 shrink-0">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span>النتيجة / منطقة النقل المباشر للمحرر:</span>
-                </label>
-                <div className="flex items-center gap-2 shrink-0">
-                  {miniResultHtml && (
-                    <button
-                      type="button"
-                      onClick={() => setResultViewMode((m) => (m === 'preview' ? 'raw' : 'preview'))}
-                      className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[10px] font-bold text-blue-700 dark:text-blue-300 flex items-center gap-0.5 cursor-pointer"
-                    >
-                      {resultViewMode === 'preview' ? (
-                        <>
-                          <Edit3 className="w-3 h-3" />
-                          <span>تعديل</span>
-                        </>
-                      ) : (
-                        <>
-                          <Eye className="w-3 h-3" />
-                          <span>معاينة</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void handleReadClipboardIntoResult()}
-                    className="text-[10px] font-bold text-amber-700 dark:text-amber-400 hover:underline flex items-center gap-0.5 cursor-pointer"
-                  >
-                    <ClipboardPaste className="w-3 h-3" />
-                    <span>لصق من الحافظة</span>
-                  </button>
-                  {resultText.trim() && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(resultText).catch(() => {});
-                        setCopiedResult(true);
-                        setTimeout(() => setCopiedResult(false), 1800);
-                      }}
-                      className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-0.5 cursor-pointer"
-                    >
-                      {copiedResult ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedResult ? 'نُسخ ✓' : 'نسخ'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {resultViewMode === 'preview' && miniResultHtml ? (
-                <div
-                  dir="rtl"
-                  className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-sans leading-relaxed max-h-[185px] overflow-y-auto select-text [&_h2]:text-sm [&_h2]:font-bold [&_h2]:mb-1.5 [&_h3]:text-xs [&_h3]:font-bold [&_h3]:mb-1 [&_p]:mb-1.5 [&_ol]:list-decimal [&_ol]:pr-5 [&_ol]:mb-1.5 [&_ul]:list-disc [&_ul]:pr-5 [&_ul]:mb-1.5 [&_table]:w-full [&_table]:border-collapse [&_table]:my-1.5 [&_th]:border [&_th]:border-slate-500 [&_th]:bg-slate-100 [&_th]:dark:bg-slate-800 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-slate-400 [&_td]:px-2 [&_td]:py-1"
-                  dangerouslySetInnerHTML={{ __html: sanitizeAiPrintHtml(miniResultHtml) }}
-                />
-              ) : (
-                <textarea
-                  dir="rtl"
-                  value={resultText}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    onResultTextChange(nextVal);
-                    setMiniResultHtml(nextVal.trim() ? plainTextToPrintHtml(nextVal) : '');
-                  }}
-                  onPaste={(e) => {
-                    const clipHtml = e.clipboardData?.getData('text/html')?.trim() || '';
-                    if (clipHtml) {
-                      const normalized = normalizeCanvaImportedHtml(sanitizeAiPrintHtml(clipHtml));
-                      if (normalized) {
-                        setMiniResultHtml(normalized);
-                        setStatusMessage(`تم التقاط تنسيق ${config.name} المتوافق مع RTL والصفحة ✓`);
-                      }
-                    }
-                  }}
-                  rows={3}
-                  placeholder={`ستظهر النتيجة المحسنة عبر استديو ${config.name} هنا — أو الصق أي نص لتطبيقه مباشرة في محرر Word...`}
-                  className="w-full p-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text min-h-[84px] max-h-[185px]"
-                />
-              )}
-
-              <div
-                dir="rtl"
-                className="flex flex-row flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pt-0.5"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleTransferToEditor(resolveApplyModeForScope(targetScope))}
-                  className="h-[30px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap shadow-2xs transition"
-                  title={
-                    targetScope === 'selection'
-                      ? 'تطبيق مباشر على النص المحدد داخل الصفحة'
-                      : targetScope === 'currentPage'
-                      ? 'تطبيق مباشر على الصفحة الحالية فقط'
-                      : 'تطبيق مباشر على كل صفحات المستند مع إعادة التوزيع'
-                  }
-                >
-                  <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {appliedFlash === resolveApplyModeForScope(targetScope)
-                      ? 'تم التطبيق ✓'
-                      : targetScope === 'selection'
-                      ? 'تطبيق مباشر (التحديد)'
-                      : targetScope === 'currentPage'
-                      ? 'تطبيق مباشر (الصفحة الحالية)'
-                      : 'تطبيق مباشر (كل المستند)'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleTransferToEditor('insert')}
-                  className="h-[30px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
-                >
-                  <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>إدراج عند المؤشر</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleTransferToEditor('replace')}
-                  className="h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
-                >
-                  <Replace className="w-3.5 h-3.5 shrink-0" />
-                  <span>{hasActiveSelectionOrParagraph ? 'استبدال التحديد' : 'استبدال الفقرة'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleTransferToEditor('replacePage')}
-                  className="h-[30px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
-                  title="تطبيق النتيجة على الصفحة الحالية فقط دون بقية الصفحات"
-                >
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>تطبيق على الصفحة</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleTransferToEditor('replaceDocument')}
-                  className="h-[30px] px-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap transition"
-                >
-                  <Check className="w-3.5 h-3.5 shrink-0" />
-                  <span>تطبيق على المستند</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCloseMiniWindow}
-                  className="h-[30px] px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap shadow-xs transition border border-rose-500"
-                  title={`إغلاق نافذة استديو ${config.name} فقط ❌`}
-                >
-                  <X className="w-3.5 h-3.5 shrink-0 stroke-[2.5]" />
-                  <span>إغلاق {config.name} ❌</span>
-                </button>
               </div>
             </div>
           </div>

@@ -562,9 +562,9 @@ export interface StudioQuotaDefaults {
 }
 
 export const STUDIO_QUOTA_DEFAULTS: Record<ExternalAiPlatformId, StudioQuotaDefaults> = {
-  gemini: { totalCredits: 20, durationMinutes: 30, totalSeconds: 30 * 60 },
-  chatgpt: { totalCredits: 15, durationMinutes: 25, totalSeconds: 25 * 60 },
-  canva: { totalCredits: 10, durationMinutes: 20, totalSeconds: 20 * 60 },
+  gemini: { totalCredits: 60, durationMinutes: 90, totalSeconds: 90 * 60 },
+  chatgpt: { totalCredits: 50, durationMinutes: 75, totalSeconds: 75 * 60 },
+  canva: { totalCredits: 40, durationMinutes: 60, totalSeconds: 60 * 60 },
 };
 
 export interface StudioQuotaState {
@@ -578,13 +578,37 @@ export interface StudioQuotaState {
   isPaused: boolean;
   started: boolean;
   resetAt: number | null;
+  lastRenewalDate: string;
+  lastRenewedAt: number;
+  nextRenewalAt: number;
   updatedAt: number;
 }
 
 const STUDIO_QUOTA_STORAGE_PREFIX = 'office_studio_quota_v1_';
+const DAY_DURATION_MS = 24 * 60 * 60 * 1000;
 
 export function getStudioQuotaStorageKey(platform: ExternalAiPlatformId): string {
   return `${STUDIO_QUOTA_STORAGE_PREFIX}${platform}`;
+}
+
+export function getLocalDayKey(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getNextDailyRenewalTimestamp(now: Date = new Date()): number {
+  const nextMidnight = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    0,
+    0,
+    0,
+    0
+  ).getTime();
+  return Math.min(nextMidnight, now.getTime() + DAY_DURATION_MS);
 }
 
 export function createDefaultStudioQuotaState(
@@ -593,6 +617,8 @@ export function createDefaultStudioQuotaState(
   recentGmails: string[] = []
 ): StudioQuotaState {
   const defaults = STUDIO_QUOTA_DEFAULTS[platform];
+  const now = new Date();
+  const nowMs = now.getTime();
   return {
     platform,
     gmailAccount,
@@ -604,7 +630,10 @@ export function createDefaultStudioQuotaState(
     isPaused: true,
     started: false,
     resetAt: null,
-    updatedAt: Date.now(),
+    lastRenewalDate: getLocalDayKey(now),
+    lastRenewedAt: nowMs,
+    nextRenewalAt: getNextDailyRenewalTimestamp(now),
+    updatedAt: nowMs,
   };
 }
 
@@ -627,6 +656,55 @@ export function saveStudioQuotaState(
   return next;
 }
 
+export function needsDailyQuotaRenewal(
+  state: Pick<StudioQuotaState, 'lastRenewalDate' | 'lastRenewedAt' | 'nextRenewalAt'>,
+  now: Date = new Date()
+): boolean {
+  const todayKey = getLocalDayKey(now);
+  const nowMs = now.getTime();
+  if (!state.lastRenewalDate || state.lastRenewalDate !== todayKey) {
+    return true;
+  }
+  if (typeof state.nextRenewalAt === 'number' && Number.isFinite(state.nextRenewalAt) && nowMs >= state.nextRenewalAt) {
+    return true;
+  }
+  if (
+    typeof state.lastRenewedAt === 'number' &&
+    Number.isFinite(state.lastRenewedAt) &&
+    nowMs - state.lastRenewedAt >= DAY_DURATION_MS
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function renewStudioDailyQuota(
+  platform: ExternalAiPlatformId,
+  baseState?: Partial<StudioQuotaState>,
+  preserveRunningState: boolean = false
+): StudioQuotaState {
+  const defaults = STUDIO_QUOTA_DEFAULTS[platform];
+  const now = new Date();
+  const nowMs = now.getTime();
+  const isPaused = preserveRunningState && baseState?.isPaused === false ? false : true;
+  return saveStudioQuotaState(platform, {
+    platform,
+    gmailAccount: typeof baseState?.gmailAccount === 'string' ? baseState.gmailAccount : '',
+    recentGmails: Array.isArray(baseState?.recentGmails) ? baseState.recentGmails : [],
+    totalCredits: defaults.totalCredits,
+    remainingCredits: defaults.totalCredits,
+    totalSeconds: defaults.totalSeconds,
+    remainingSeconds: defaults.totalSeconds,
+    isPaused,
+    started: preserveRunningState ? Boolean(baseState?.started) : false,
+    resetAt: isPaused ? null : nowMs + defaults.totalSeconds * 1000,
+    lastRenewalDate: getLocalDayKey(now),
+    lastRenewedAt: nowMs,
+    nextRenewalAt: getNextDailyRenewalTimestamp(now),
+    updatedAt: nowMs,
+  });
+}
+
 export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuotaState {
   const defaults = STUDIO_QUOTA_DEFAULTS[platform];
   const fallback = createDefaultStudioQuotaState(platform);
@@ -642,6 +720,48 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
     if (!parsed || typeof parsed !== 'object') {
       return saveStudioQuotaState(platform, fallback);
     }
+
+    const gmailAccount = typeof parsed.gmailAccount === 'string' ? parsed.gmailAccount.trim() : '';
+    const recentGmails = Array.isArray(parsed.recentGmails)
+      ? parsed.recentGmails.filter((x: unknown): x is string => typeof x === 'string' && x.includes('@')).slice(0, 5)
+      : [];
+
+    const now = new Date();
+    const todayKey = getLocalDayKey(now);
+    const parsedLastRenewalDate =
+      typeof parsed.lastRenewalDate === 'string' ? parsed.lastRenewalDate : '';
+    const parsedLastRenewedAt =
+      typeof parsed.lastRenewedAt === 'number' && Number.isFinite(parsed.lastRenewedAt)
+        ? parsed.lastRenewedAt
+        : 0;
+    const parsedNextRenewalAt =
+      typeof parsed.nextRenewalAt === 'number' && Number.isFinite(parsed.nextRenewalAt)
+        ? parsed.nextRenewalAt
+        : 0;
+
+    // Auto-renew on new calendar day, after 24h window, or when upgrading from old smaller quota defaults
+    const upgradedFromLegacyLimits =
+      parsed.totalCredits !== defaults.totalCredits || parsed.totalSeconds !== defaults.totalSeconds;
+    if (
+      upgradedFromLegacyLimits ||
+      needsDailyQuotaRenewal({
+        lastRenewalDate: parsedLastRenewalDate,
+        lastRenewedAt: parsedLastRenewedAt,
+        nextRenewalAt: parsedNextRenewalAt,
+      }, now)
+    ) {
+      return renewStudioDailyQuota(
+        platform,
+        {
+          gmailAccount,
+          recentGmails,
+          isPaused: typeof parsed.isPaused === 'boolean' ? parsed.isPaused : true,
+          started: Boolean(parsed.started),
+        },
+        true
+      );
+    }
+
     const remainingCredits =
       typeof parsed.remainingCredits === 'number' && Number.isFinite(parsed.remainingCredits)
         ? Math.max(0, Math.min(defaults.totalCredits, Math.floor(parsed.remainingCredits)))
@@ -650,10 +770,6 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
       typeof parsed.remainingSeconds === 'number' && Number.isFinite(parsed.remainingSeconds)
         ? Math.max(0, Math.min(defaults.totalSeconds, Math.floor(parsed.remainingSeconds)))
         : defaults.totalSeconds;
-    const gmailAccount = typeof parsed.gmailAccount === 'string' ? parsed.gmailAccount.trim() : '';
-    const recentGmails = Array.isArray(parsed.recentGmails)
-      ? parsed.recentGmails.filter((x: unknown): x is string => typeof x === 'string' && x.includes('@')).slice(0, 5)
-      : [];
 
     return {
       platform,
@@ -666,7 +782,10 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
       isPaused: typeof parsed.isPaused === 'boolean' ? parsed.isPaused : true,
       started: Boolean(parsed.started),
       resetAt: typeof parsed.resetAt === 'number' ? parsed.resetAt : null,
-      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+      lastRenewalDate: parsedLastRenewalDate || todayKey,
+      lastRenewedAt: parsedLastRenewedAt || now.getTime(),
+      nextRenewalAt: parsedNextRenewalAt || getNextDailyRenewalTimestamp(now),
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : now.getTime(),
     };
   } catch {
     return saveStudioQuotaState(platform, fallback);
@@ -769,6 +888,8 @@ export function switchStudioGmailAndResetQuota(
     cleanGmail,
     ...current.recentGmails.filter((g) => g.toLowerCase() !== cleanGmail),
   ].slice(0, 5);
+  const now = new Date();
+  const nowMs = now.getTime();
 
   const resetState = saveStudioQuotaState(platform, {
     platform,
@@ -780,8 +901,11 @@ export function switchStudioGmailAndResetQuota(
     remainingSeconds: defaults.totalSeconds,
     isPaused: false,
     started: true,
-    resetAt: Date.now() + defaults.totalSeconds * 1000,
-    updatedAt: Date.now(),
+    resetAt: nowMs + defaults.totalSeconds * 1000,
+    lastRenewalDate: getLocalDayKey(now),
+    lastRenewedAt: nowMs,
+    nextRenewalAt: getNextDailyRenewalTimestamp(now),
+    updatedAt: nowMs,
   });
 
   return { ok: true, state: resetState };
@@ -801,6 +925,32 @@ export function formatStudioCountdown(totalSec: number): {
     minutes,
     seconds,
     formatted: `${minutes}:${seconds}`,
+  };
+}
+
+export function formatTimeUntilNextRenewal(
+  nextRenewalAt: number,
+  nowMs: number = Date.now()
+): {
+  hours: string;
+  minutes: string;
+  seconds: string;
+  compactLabel: string;
+  fullLabel: string;
+} {
+  const diffSeconds = Math.max(0, Math.floor((nextRenewalAt - nowMs) / 1000));
+  const hrs = Math.floor(diffSeconds / 3600);
+  const mins = Math.floor((diffSeconds % 3600) / 60);
+  const secs = diffSeconds % 60;
+  const hours = String(hrs).padStart(2, '0');
+  const minutes = String(mins).padStart(2, '0');
+  const seconds = String(secs).padStart(2, '0');
+  return {
+    hours,
+    minutes,
+    seconds,
+    compactLabel: hrs > 0 ? `${hrs}س ${mins}د` : `${mins}د ${secs}ث`,
+    fullLabel: `${hours}:${minutes}:${seconds}`,
   };
 }
 
