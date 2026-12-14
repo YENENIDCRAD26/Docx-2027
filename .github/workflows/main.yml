@@ -68,20 +68,66 @@ jobs:
             chmod +x gradlew
           fi
 
-      - name: Build Android APK (assembleDebug)
+      - name: Configure Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p android/keystore
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS_SECRET" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/keystore/release.jks
+            cat > android/keystore.properties <<EOF
+          storeFile=keystore/release.jks
+          storePassword=${KEYSTORE_PASS}
+          keyAlias=${KEY_ALIAS_SECRET}
+          keyPassword=${KEY_PASS:-$KEYSTORE_PASS}
+          EOF
+            echo "Loaded external release keystore from repository secrets."
+          else
+            chmod +x android/generate-release-keystore.sh
+            ./android/generate-release-keystore.sh
+          fi
+
+      - name: Build Android Release APK (assembleRelease)
         env:
           JAVA_OPTS: "-Djava.awt.headless=true -Xmx2048m"
           GRADLE_OPTS: "-Djava.awt.headless=true -Dorg.gradle.daemon=false"
         run: |
           cd android
-          ./gradlew clean assembleDebug --stacktrace -Dorg.gradle.daemon=false
+          ./gradlew clean assembleRelease --stacktrace -Dorg.gradle.daemon=false
+
+      - name: Verify Signed Release APK (apksigner verify)
+        run: |
+          RELEASE_DIR="android/app/build/outputs/apk/release"
+          ls -la "$RELEASE_DIR"
+          if find "$RELEASE_DIR" -name "*-unsigned.apk" | grep -q .; then
+            echo "ERROR: Unsigned APK detected in $RELEASE_DIR"
+            exit 1
+          fi
+          APK_PATH="$RELEASE_DIR/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: Signed app-release.apk not found at $APK_PATH"
+            exit 1
+          fi
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in build-tools"
+            exit 1
+          fi
+          echo "Using apksigner: $APKSIGNER"
+          VERIFY_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1)
+          echo "$VERIFY_OUTPUT"
+          echo "$VERIFY_OUTPUT" | grep -q "Verified using v1 scheme (JAR signing): true"
+          echo "$VERIFY_OUTPUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
 
       - name: Prepare APK Outputs
         run: |
           mkdir -p build-artifacts
-          if [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk build-artifacts/Word-Excel-Suite.apk
-          fi
+          cp android/app/build/outputs/apk/release/app-release.apk build-artifacts/Word-Excel-Suite.apk
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose build-artifacts/Word-Excel-Suite.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -106,14 +152,13 @@ jobs:
         with:
           tag_name: latest
           name: "Word & Excel Editor APK - Latest Build"
-          body: "Official Android APK release for Word & Excel Suite. Download and install on Android devices."
+          body: "Official signed Android Release APK (v1 + v2 verified) for Word & Excel Suite."
           files: build-artifacts/Word-Excel-Suite.apk
 
       - name: Build Success Notification
         run: |
           echo "=========================================================="
-          echo "✅ Build completed successfully!"
+          echo "✅ Release build & apksigner verification completed successfully!"
           echo "📱 Android APK file: build-artifacts/Word-Excel-Suite.apk"
           echo "🌐 Web assets built into dist/"
-          echo "Download the APK directly from the Artifacts section in this run!"
           echo "=========================================================="

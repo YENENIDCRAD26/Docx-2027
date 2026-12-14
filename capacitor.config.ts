@@ -6,7 +6,7 @@ interface CapacitorConfig {
 }
 
 const config: CapacitorConfig = {
-  appId: 'com.aistudio.documenteditor.abxzw3',
+  appId: 'com.aistudio.documenteditor.abxzw2',
   appName: 'Word & Excel Editor',
   webDir: 'dist'
 };

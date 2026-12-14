@@ -63,14 +63,20 @@
    ```
    أو قم بفتح مجلد `android` مباشرة داخل برنامج **Android Studio**.
 
-5. **توليد وتصدير ملف التثبيت (APK):**
-   - من داخل Android Studio، اذهب إلى القائمة:
-     `Build > Build Bundle(s) / APK(s) > Build APK(s)`
-   - سيتم生成 ملف التثبيت بصيغة `.apk` في المسار:
-     `android/app/build/outputs/apk/debug/app-debug.apk`
+5. **إعداد التوقيع وتوليد ملف التثبيت الرسمي (Release APK):**
+   - لإنشاء مفتاح التوقيع الخارجي (`release.jks`) وملف الإعدادات (`keystore.properties`):
+     ```bash
+     cd android && ./generate-release-keystore.sh
+     ```
+   - ثم نفّذ بناء الإصدار الموقع (v1 + v2):
+     ```bash
+     ./gradlew assembleRelease
+     ```
+   - سيتم توليد ملف التثبيت الموقع بصيغة `.apk` في المسار:
+     `android/app/build/outputs/apk/release/app-release.apk`
 
 6. **التثبيت على الهاتف:**
-   - انقُل ملف `app-debug.apk` إلى هاتفك الذكي وقُم بتثبيته (مع تفعيل خيار التثبيت من مصادر غير معروفة إذا لزم الأمر).
+   - انقُل ملف `app-release.apk` إلى هاتفك الذكي وقُم بتثبيته (مع تفعيل خيار التثبيت من مصادر غير معروفة إذا لزم الأمر).
 
 ---
 

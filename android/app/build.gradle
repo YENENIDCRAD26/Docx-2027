@@ -10,6 +10,9 @@ android {
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            abiFilters "arm64-v8a", "armeabi-v7a"
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
@@ -20,10 +23,71 @@ android {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
+    signingConfigs {
+        release {
+            def keystorePropsFile = rootProject.file("keystore.properties")
+            def keystoreProps = new Properties()
+            if (keystorePropsFile.exists()) {
+                keystorePropsFile.withInputStream { stream ->
+                    keystoreProps.load(stream)
+                }
+            }
+
+            def ksPath = System.getenv("ANDROID_KEYSTORE_FILE")
+                ?: (project.hasProperty("androidKeystoreFile") ? project.property("androidKeystoreFile") : null)
+                ?: keystoreProps.getProperty("storeFile")
+            def ksPassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                ?: (project.hasProperty("androidKeystorePassword") ? project.property("androidKeystorePassword") : null)
+                ?: keystoreProps.getProperty("storePassword")
+            def ksAlias = System.getenv("ANDROID_KEY_ALIAS")
+                ?: (project.hasProperty("androidKeyAlias") ? project.property("androidKeyAlias") : null)
+                ?: keystoreProps.getProperty("keyAlias")
+            def ksKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                ?: (project.hasProperty("androidKeyPassword") ? project.property("androidKeyPassword") : null)
+                ?: keystoreProps.getProperty("keyPassword")
+
+            if (ksPath) {
+                def ksCandidate = new File(ksPath.toString())
+                if (ksCandidate.isAbsolute()) {
+                    storeFile ksCandidate
+                } else {
+                    def fromRoot = rootProject.file(ksPath.toString())
+                    storeFile fromRoot.exists() ? fromRoot : file(ksPath.toString())
+                }
+            }
+            storePassword ksPassword ? ksPassword.toString() : null
+            keyAlias ksAlias ? ksAlias.toString() : null
+            keyPassword ksKeyPassword ? ksKeyPassword.toString() : null
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
     buildTypes {
         release {
+            signingConfig signingConfigs.release
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+    def buildingRelease = taskGraph.allTasks.any {
+        it.project == project && (it.name == "assembleRelease" || it.name == "packageRelease" || it.name == "bundleRelease")
+    }
+    if (buildingRelease) {
+        def relSigning = android.signingConfigs.release
+        if (relSigning.storeFile == null || !relSigning.storeFile.exists()) {
+            throw new GradleException(
+                "External release keystore not found (${relSigning.storeFile}). " +
+                "Configure android/keystore.properties or ANDROID_KEYSTORE_FILE/PASSWORD/ALIAS env vars so an unsigned APK is never produced."
+            )
+        }
+        if (!relSigning.storePassword || !relSigning.keyAlias || !relSigning.keyPassword) {
+            throw new GradleException(
+                "Incomplete release signing configuration. storePassword, keyAlias, and keyPassword are all required."
+            )
         }
     }
 }
