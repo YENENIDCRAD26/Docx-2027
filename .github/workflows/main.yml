@@ -117,10 +117,16 @@ jobs:
             exit 1
           fi
           echo "Using apksigner: $APKSIGNER"
-          VERIFY_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1)
-          echo "$VERIFY_OUTPUT"
-          echo "$VERIFY_OUTPUT" | grep -q "Verified using v1 scheme (JAR signing): true"
-          echo "$VERIFY_OUTPUT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+          unzip -l "$APK_PATH" | grep -E "META-INF/.*\.(MF|SF|RSA|DSA|EC)" || true
+          VERIFY_DEFAULT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1)
+          echo "=== Default apksigner verify ==="
+          echo "$VERIFY_DEFAULT"
+          echo "$VERIFY_DEFAULT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+          VERIFY_V1_V2=$("$APKSIGNER" verify --verbose --min-sdk-version 21 --print-certs "$APK_PATH" 2>&1)
+          echo "=== v1+v2 apksigner verify (--min-sdk-version 21) ==="
+          echo "$VERIFY_V1_V2"
+          echo "$VERIFY_V1_V2" | grep -q "Verified using v1 scheme (JAR signing): true"
+          echo "$VERIFY_V1_V2" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
 
       - name: Prepare APK Outputs
         run: |
