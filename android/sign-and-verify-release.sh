@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RELEASE_DIR="${1:-$SCRIPT_DIR/app/build/outputs/apk/release}"
+FINAL_APK="$RELEASE_DIR/app-release.apk"
+ALIGNED_APK="$RELEASE_DIR/app-release-aligned.apk"
+PROPS_FILE="$SCRIPT_DIR/keystore.properties"
+
+if find "$RELEASE_DIR" -maxdepth 1 -name "*-unsigned.apk" | grep -q .; then
+  echo "ERROR: Unsigned APK detected in $RELEASE_DIR. Aborting."
+  exit 1
+fi
+
+if [ ! -f "$FINAL_APK" ]; then
+  echo "ERROR: Expected APK not found at $FINAL_APK"
+  exit 1
+fi
+
+SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+if [ -z "$SDK_ROOT" ]; then
+  echo "ERROR: ANDROID_SDK_ROOT or ANDROID_HOME is not set."
+  exit 1
+fi
+
+ZIPALIGN="$(find "$SDK_ROOT/build-tools" -name zipalign -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+APKSIGNER="$(find "$SDK_ROOT/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+
+if [ -z "$ZIPALIGN" ] || [ -z "$APKSIGNER" ]; then
+  echo "ERROR: zipalign or apksigner not found under $SDK_ROOT/build-tools"
+  exit 1
+fi
+
+read_prop() {
+  local key="$1"
+  if [ -f "$PROPS_FILE" ]; then
+    grep -E "^${key}=" "$PROPS_FILE" | head -n 1 | cut -d'=' -f2- | tr -d '\r'
+  fi
+}
+
+STORE_FILE="${ANDROID_KEYSTORE_FILE:-$(read_prop storeFile)}"
+STORE_PASS="${ANDROID_KEYSTORE_PASSWORD:-$(read_prop storePassword)}"
+KEY_ALIAS="${ANDROID_KEY_ALIAS:-$(read_prop keyAlias)}"
+KEY_PASS="${ANDROID_KEY_PASSWORD:-$(read_prop keyPassword)}"
+
+if [ -n "$STORE_FILE" ] && [[ "$STORE_FILE" != /* ]]; then
+  STORE_FILE="$SCRIPT_DIR/$STORE_FILE"
+fi
+
+if [ -z "$STORE_FILE" ] || [ ! -f "$STORE_FILE" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+  echo "ERROR: Valid external release keystore configuration not found."
+  exit 1
+fi
+
+echo "Using zipalign:  $ZIPALIGN"
+echo "Using apksigner: $APKSIGNER"
+
+# 1. Verify resources.arsc is stored uncompressed (Android 11+ requirement)
+if command -v unzip >/dev/null 2>&1; then
+  ARSC_LINE="$(unzip -v "$FINAL_APK" | grep -E "[[:space:]]resources\.arsc$" || true)"
+  echo "resources.arsc entry: $ARSC_LINE"
+  if [ -n "$ARSC_LINE" ] && ! echo "$ARSC_LINE" | grep -q "Stored"; then
+    echo "ERROR: resources.arsc MUST be uncompressed (Stored) for Android 11+."
+    exit 1
+  fi
+fi
+
+# 2. Align uncompressed entries on 4-byte / page boundaries BEFORE signing
+rm -f "$ALIGNED_APK" "${FINAL_APK}.idsig"
+"$ZIPALIGN" -v -p -f 4 "$FINAL_APK" "$ALIGNED_APK"
+
+# 3. Sign aligned APK with official apksigner (v1 + v2 + v3) into app-release.apk
+"$APKSIGNER" sign \
+  --ks "$STORE_FILE" \
+  --ks-key-alias "$KEY_ALIAS" \
+  --ks-pass "pass:$STORE_PASS" \
+  --key-pass "pass:$KEY_PASS" \
+  --v1-signing-enabled true \
+  --v2-signing-enabled true \
+  --v3-signing-enabled true \
+  --v4-signing-enabled false \
+  --out "$FINAL_APK" \
+  "$ALIGNED_APK"
+
+rm -f "$ALIGNED_APK" "${FINAL_APK}.idsig"
+
+# 4. Verify alignment and v1+v2+v3 signatures WITHOUT modifying the APK afterward
+"$ZIPALIGN" -c -p 4 "$FINAL_APK"
+
+VERIFY_DEFAULT="$("$APKSIGNER" verify --verbose --print-certs "$FINAL_APK" 2>&1)"
+echo "=== apksigner verify (default) ==="
+echo "$VERIFY_DEFAULT"
+echo "$VERIFY_DEFAULT" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+echo "$VERIFY_DEFAULT" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
+
+VERIFY_ALL="$("$APKSIGNER" verify --verbose --min-sdk-version 21 --print-certs "$FINAL_APK" 2>&1)"
+echo "=== apksigner verify (--min-sdk-version 21 for v1+v2+v3) ==="
+echo "$VERIFY_ALL"
+echo "$VERIFY_ALL" | grep -q "Verified using v1 scheme (JAR signing): true"
+echo "$VERIFY_ALL" | grep -q "Verified using v2 scheme (APK Signature Scheme v2): true"
+echo "$VERIFY_ALL" | grep -q "Verified using v3 scheme (APK Signature Scheme v3): true"
+
+echo "✅ Verified aligned and signed APK: $FINAL_APK"

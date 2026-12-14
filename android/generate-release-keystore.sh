@@ -19,7 +19,7 @@ KEY_ALIAS="${ANDROID_KEY_ALIAS:-word_excel_release}"
 
 keytool -genkeypair -v \
   -keystore "$KEYSTORE_FILE" \
-  -storetype JKS \
+  -storetype PKCS12 \
   -keyalg RSA \
   -keysize 2048 \
   -validity 10000 \
@@ -35,4 +35,4 @@ keyAlias=$KEY_ALIAS
 keyPassword=$KEY_PASS
 EOF
 
-echo "Generated external release keystore at $KEYSTORE_FILE and config at $PROPS_FILE"
+echo "Generated external RSA-2048 release keystore at $KEYSTORE_FILE and config at $PROPS_FILE"
