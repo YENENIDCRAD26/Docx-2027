@@ -2,6 +2,21 @@ export type ExternalAiPlatformId = 'gemini' | 'chatgpt' | 'canva';
 
 export type ExternalAiStyleId = 'legal' | 'formal' | 'eloquent' | 'simplified' | 'concise';
 
+import {
+  preserveArabicNumberDirection,
+  sanitizeAndNumberParagraphs,
+  sanitizeAiPrintHtmlPreservingFont,
+} from './arabicNumberDirectionUtils';
+import {
+  applySmartCanvaKashidaToHtml,
+  CanvaKashidaLevel,
+  correctArabicNumbersAndAmounts,
+  formatHtmlWithPaperLayout,
+  stripRandomKashidaAndNormalizeArabic,
+  SupportedPaperKey,
+  UNIFIED_STUDIO_TYPOGRAPHY_PRESET,
+} from './paperDimensions';
+
 export interface ExternalAiPlatformConfig {
   id: ExternalAiPlatformId;
   name: string;
@@ -200,6 +215,8 @@ export interface SavedStudioFormat {
 const STUDIO_FORMATS_STORAGE_PREFIX = 'office_studio_saved_formats_v1_';
 
 function getDefaultStudioFormats(platform: ExternalAiPlatformId): SavedStudioFormat[] {
+  const hFont = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.headingFontFamily;
+  const bFont = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily;
   if (platform === 'gemini') {
     return [
       {
@@ -208,19 +225,15 @@ function getDefaultStudioFormats(platform: ExternalAiPlatformId): SavedStudioFor
         title: 'تنسيق فقرات وبنود مرقّمة (RTL)',
         action: 'format_paragraphs',
         html:
-          '<h2 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 14pt; margin: 8pt 0 6pt;">الموضوع: مذكرة منظمة ومعتمدة</h2>' +
-          '<p dir="rtl" style="direction: rtl; text-align: justify; line-height: 1.6; margin-bottom: 6pt;">مقدمة تمهيدية توضح السياق العام والهدف الرئيسي للموضوع بصياغة واضحة ومترابطة.</p>' +
-          '<ol dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 0.9em; margin: 6pt 0; line-height: 1.6;">' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">البند الأول: عرض الوقائع والبيانات الأساسية بوضوح وإيجاز.</li>' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">البند الثاني: التحليل النظامي والإجرائي وفق الضوابط المعتمدة.</li>' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">البند الثالث: التوصية النهائية والإجراءات المطلوب اعتمادها.</li>' +
-          '</ol>',
+          `<h2 dir="rtl" style="direction: rtl; text-align: right; font-family: ${hFont}; font-weight: 700; font-size: 14pt; color: #1e3a8a; border-bottom: 1pt solid #dbeafe; padding-bottom: 3pt; margin: 10pt 0 5pt;">الموضوع: مذكرة منظمة ومعتمدة</h2>` +
+          `<p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; font-family: ${bFont}; color: #0f172a; line-height: 1.6; margin-bottom: 6pt; unicode-bidi: isolate;">مقدمة تمهيدية توضح السياق العام والهدف الرئيسي للموضوع بصياغة واضحة ومترابطة.</p>` +
+          `<p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; font-family: ${bFont}; color: #0f172a; line-height: 1.6; margin-bottom: 6pt; unicode-bidi: isolate;"><strong style="color: #1e3a8a; font-weight: 700;">أولاً:</strong> عرض الوقائع والبيانات الأساسية بوضوح وإيجاز.</p>` +
+          `<p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; font-family: ${bFont}; color: #0f172a; line-height: 1.6; margin-bottom: 6pt; unicode-bidi: isolate;"><strong style="color: #1e3a8a; font-weight: 700;">\u20661\u2069 -</strong> التحليل النظامي والإجرائي وفق الضوابط المعتمدة.</p>`,
         text:
-          'الموضوع: مذكرة منظمة ومعتمدة\n' +
-          'مقدمة تمهيدية توضح السياق العام والهدف الرئيسي للموضوع بصياغة واضحة ومترابطة.\n' +
-          '1. البند الأول: عرض الوقائع والبيانات الأساسية بوضوح وإيجاز.\n' +
-          '2. البند الثاني: التحليل النظامي والإجرائي وفق الضوابط المعتمدة.\n' +
-          '3. البند الثالث: التوصية النهائية والإجراءات المطلوب اعتمادها.',
+          'الموضوع: مذكرة منظمة ومعتمدة\n\n' +
+          'مقدمة تمهيدية توضح السياق العام والهدف الرئيسي للموضوع بصياغة واضحة ومترابطة.\n\n' +
+          'أولاً: عرض الوقائع والبيانات الأساسية بوضوح وإيجاز.\n\n' +
+          '1 - التحليل النظامي والإجرائي وفق الضوابط المعتمدة.',
         createdAt: 1700000000001,
         isDefault: true,
       },
@@ -230,11 +243,11 @@ function getDefaultStudioFormats(platform: ExternalAiPlatformId): SavedStudioFor
         title: 'نقاط ملخص تنفيذي يمين السطر',
         action: 'summarize',
         html:
-          '<h3 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 12.5pt; margin: 8pt 0 4pt;">الخلاصة التنفيذية</h3>' +
-          '<ul dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 0.9em; margin: 6pt 0; line-height: 1.6;">' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">المحور الأول: النتيجة الرئيسية والقرار المقترح.</li>' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">المحور الثاني: الجدول الزمني والتزامات التنفيذ.</li>' +
-          '</ul>',
+          `<h3 dir="rtl" style="direction: rtl; text-align: right; font-family: ${hFont}; font-weight: 700; font-size: 12.5pt; color: #1e293b; margin: 8pt 0 4pt;">الخلاصة التنفيذية</h3>` +
+          `<ul dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 0.9em; margin: 6pt 0; line-height: 1.6;">` +
+          `<li dir="rtl" style="direction: rtl; text-align: right; font-family: ${bFont}; color: #0f172a;">المحور الأول: النتيجة الرئيسية والقرار المقترح.</li>` +
+          `<li dir="rtl" style="direction: rtl; text-align: right; font-family: ${bFont}; color: #0f172a;">المحور الثاني: الجدول الزمني والتزامات التنفيذ.</li>` +
+          `</ul>`,
         text:
           'الخلاصة التنفيذية\n' +
           '• المحور الأول: النتيجة الرئيسية والقرار المقترح.\n' +
@@ -253,19 +266,17 @@ function getDefaultStudioFormats(platform: ExternalAiPlatformId): SavedStudioFor
         title: 'خطاب رسمي منسق مع عناوين',
         action: 'rewrite_formal',
         html:
-          '<h2 dir="rtl" style="direction: rtl; text-align: center; font-weight: bold; font-size: 14pt; margin: 8pt 0 6pt;">بسم الله الرحمن الرحيم</h2>' +
-          '<h3 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 12.5pt; margin: 6pt 0 4pt;">الموضوع: خطاب رسمي</h3>' +
-          '<p dir="rtl" style="direction: rtl; text-align: justify; line-height: 1.6; margin-bottom: 6pt;">تحية طيبة وبعد، نفيدكم بموافقتنا المبدئية على المقترح المقدم وفق الضوابط والبنود التالية:</p>' +
-          '<ol dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 0.9em; margin: 6pt 0; line-height: 1.6;">' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">الالتزام الكامل بالمعايير التنظيمية وجودة المخرجات.</li>' +
-          '<li dir="rtl" style="direction: rtl; text-align: right;">رفع التقارير الدورية لمتابعة نسب الإنجاز.</li>' +
-          '</ol>',
+          `<h2 dir="rtl" style="direction: rtl; text-align: center; font-family: ${hFont}; font-weight: 700; font-size: 14pt; color: #1e3a8a; margin: 10pt 0 5pt;">بسم الله الرحمن الرحيم</h2>` +
+          `<h3 dir="rtl" style="direction: rtl; text-align: right; font-family: ${hFont}; font-weight: 700; font-size: 12.5pt; color: #1e293b; margin: 8pt 0 4pt;">الموضوع: خطاب رسمي</h3>` +
+          `<p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; font-family: ${bFont}; color: #0f172a; line-height: 1.6; margin-bottom: 6pt; unicode-bidi: isolate;">تحية طيبة وبعد، نفيدكم بموافقتنا المبدئية على المقترح المقدم وفق الضوابط والبنود التالية:</p>` +
+          `<p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; font-family: ${bFont}; color: #0f172a; line-height: 1.6; margin-bottom: 6pt; unicode-bidi: isolate;"><strong style="color: #1e3a8a; font-weight: 700;">\u20661\u2069 -</strong> الالتزام الكامل بالمعايير التنظيمية وجودة المخرجات.</p>` +
+          `<p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; font-family: ${bFont}; color: #0f172a; line-height: 1.6; margin-bottom: 6pt; unicode-bidi: isolate;"><strong style="color: #1e3a8a; font-weight: 700;">\u20662\u2069 -</strong> رفع التقارير الدورية لمتابعة نسب الإنجاز.</p>`,
         text:
-          'بسم الله الرحمن الرحيم\n' +
-          'الموضوع: خطاب رسمي\n' +
-          'تحية طيبة وبعد، نفيدكم بموافقتنا المبدئية على المقترح المقدم وفق الضوابط والبنود التالية:\n' +
-          '1. الالتزام الكامل بالمعايير التنظيمية وجودة المخرجات.\n' +
-          '2. رفع التقارير الدورية لمتابعة نسب الإنجاز.',
+          'بسم الله الرحمن الرحيم\n\n' +
+          'الموضوع: خطاب رسمي\n\n' +
+          'تحية طيبة وبعد، نفيدكم بموافقتنا المبدئية على المقترح المقدم وفق الضوابط والبنود التالية:\n\n' +
+          '1 - الالتزام الكامل بالمعايير التنظيمية وجودة المخرجات.\n\n' +
+          '2 - رفع التقارير الدورية لمتابعة نسب الإنجاز.',
         createdAt: 1700000000003,
         isDefault: true,
       },
@@ -368,6 +379,8 @@ export function saveStudioFormat(
     ...item,
     id: `${platform}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     platform,
+    html: sanitizeAiPrintHtmlPreservingFont(item.html),
+    text: preserveArabicNumberDirection(item.text || item.html.replace(/<[^>]+>/g, ' ').trim()),
     createdAt: Date.now(),
     isDefault: false,
   };
@@ -396,30 +409,147 @@ export function deleteStudioFormat(platform: ExternalAiPlatformId, id: string): 
 }
 
 /**
- * محرك تنسيق محلي يعمل في وضع عدم الاتصال (Offline Fallback) لكل استديو
- * مع الحفاظ على اتجاه RTL، ترقيم البنود من اليمين، إبراز العناوين، وتوافق أبعاد الصفحة.
+ * تطبيق ميزة Canva الذكية: «كشيدة لملء السطر» بثلاث درجات (منخفض / متوسط / ممتلئ)
+ * مع عزل كل فقرة مستقلّةً وتطبيق الحزمة الموحدة والاستثناءات التلقائية.
+ */
+export function applyCanvaSmartKashidaFormatting(
+  rawInput: string,
+  level: CanvaKashidaLevel = 'medium',
+  paperSize?: SupportedPaperKey,
+  lineSpacing: number = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing,
+  extraOptions?: {
+    orientation?: 'portrait' | 'landscape';
+    margins?: string;
+    customMargins?: { top?: number; bottom?: number; left?: number; right?: number };
+    fontSize?: number;
+    fontFamily?: string;
+    adaptiveConfig?: import('./paperDimensions').AdaptiveKashidaConfig;
+  }
+): {
+  resultText: string;
+  resultHtml: string;
+  note: string;
+  stretchedParagraphs: number;
+  reducedCount: number;
+  boostedCount: number;
+} {
+  const kashidaRes = applySmartCanvaKashidaToHtml(rawInput, {
+    level,
+    paperSize,
+    lineSpacing,
+    orientation: extraOptions?.orientation,
+    margins: extraOptions?.margins,
+    customMargins: extraOptions?.customMargins,
+    fontSize: extraOptions?.fontSize,
+    fontFamily: extraOptions?.fontFamily,
+    adaptiveConfig: extraOptions?.adaptiveConfig,
+  });
+  const levelLabel = level === 'low' ? 'منخفض' : level === 'high' ? 'ممتلئ' : 'متوسط';
+  const largePct = Math.round(kashidaRes.configUsed.largeGapThreshold * 100);
+  const medPct = Math.round(kashidaRes.configUsed.mediumGapThreshold * 100);
+  const invLabel = kashidaRes.configUsed.invertThresholds ? ' — وضع العتبات المعكوسة' : '';
+  return {
+    resultText: kashidaRes.text,
+    resultHtml: kashidaRes.html,
+    stretchedParagraphs: kashidaRes.stretchedParagraphs,
+    reducedCount: kashidaRes.reducedCount,
+    boostedCount: kashidaRes.boostedCount,
+    note: `تم تطبيق «كشيدة لملء السطر (${levelLabel})» على ${kashidaRes.stretchedParagraphs} فقرة معزولة (تقليص ≥${largePct}%: ${kashidaRes.reducedCount} | موازنة ≥${medPct}%: ${kashidaRes.boostedCount}${invLabel}) عبر Canva ✓`,
+  };
+}
+
+/**
+ * Enhanced Offline AI Studio Processing with Arabic Number Directionality,
+ * Hierarchical Numbering Protection, Unified Typography Preset, and Canva Smart Kashida.
  */
 export function applyOfflineStudioFormatting(
   platform: ExternalAiPlatformId,
   rawText: string,
-  action: string
+  action: string,
+  options?: {
+    kashidaLevel?: CanvaKashidaLevel;
+    paperSize?: SupportedPaperKey;
+    lineSpacing?: number;
+    orientation?: 'portrait' | 'landscape';
+    margins?: string;
+    customMargins?: { top?: number; bottom?: number; left?: number; right?: number };
+    fontSize?: number;
+    fontFamily?: string;
+    adaptiveConfig?: import('./paperDimensions').AdaptiveKashidaConfig;
+  }
 ): { resultText: string; resultHtml: string; note: string } {
   const config = getExternalAiPlatformConfig(platform);
-  const normalizedLines = (rawText || '')
+
+  // Canva Smart Line-Fill Kashida (منخفض / متوسط / ممتلئ)
+  if (action === 'kashida_fill' || action === 'kashida_low' || action === 'kashida_medium' || action === 'kashida_high') {
+    const level: CanvaKashidaLevel =
+      action === 'kashida_low'
+        ? 'low'
+        : action === 'kashida_high'
+        ? 'high'
+        : options?.kashidaLevel || 'medium';
+    const res = applyCanvaSmartKashidaFormatting(
+      rawText,
+      level,
+      options?.paperSize,
+      options?.lineSpacing || UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing,
+      {
+        orientation: options?.orientation,
+        margins: options?.margins,
+        customMargins: options?.customMargins,
+        fontSize: options?.fontSize,
+        fontFamily: options?.fontFamily,
+        adaptiveConfig: options?.adaptiveConfig,
+      }
+    );
+    return {
+      resultText: res.resultText,
+      resultHtml: res.resultHtml,
+      note: res.note,
+    };
+  }
+
+  const kashidaCleaned = stripRandomKashidaAndNormalizeArabic(rawText || '');
+  const normalizedLines = kashidaCleaned
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.replace(/[ \t]{2,}/g, ' ').trim())
     .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''));
 
   const escapeHtml = (s: string) =>
-    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  const accentColor =
-    platform === 'gemini' ? '#1d4ed8' : platform === 'chatgpt' ? '#047857' : '#6d28d9';
+    preserveArabicNumberDirection(
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    );
 
   const nonEmptyLines = normalizedLines.filter(Boolean);
   if (nonEmptyLines.length === 0) {
     return { resultText: '', resultHtml: '', note: '' };
+  }
+
+  // Number & Amount Correction mode
+  if (action === 'correct_numbers') {
+    const corr = correctArabicNumbersAndAmounts(kashidaCleaned);
+    return {
+      resultText: corr.text,
+      resultHtml: corr.html,
+      note: `تم تصحيح وتنسيق الأرقام والمبالغ المالية والترقيم (${corr.correctionsCount} تعديل) محلياً عبر استديو ${config.name} ✓`,
+    };
+  }
+
+  // Multi-column layout mode
+  if (action === 'columns') {
+    const colFormatted = formatHtmlWithPaperLayout(kashidaCleaned, {
+      alignment: 'justify',
+      columnCount: 2,
+      lineSpacing: options?.lineSpacing || 1.6,
+      paperSize: options?.paperSize,
+      applyUnifiedPreset: true,
+    });
+    return {
+      resultText: preserveArabicNumberDirection(colFormatted.text),
+      resultHtml: colFormatted.html,
+      note: `تم تنسيق النص بنظام الأعمدة المتوازنة وفق الحزمة الموحدة عبر استديو ${config.name} ✓`,
+    };
   }
 
   // Table conversion mode when requested offline
@@ -439,7 +569,7 @@ export function applyOfflineStudioFormatting(
     const thead = `<tr>${headRow
       .map(
         (c) =>
-          `<th style="border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: bold;">${escapeHtml(c)}</th>`
+          `<th style="border: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.headingFontFamily}; font-weight: 700; color: #0f172a;">${escapeHtml(c)}</th>`
       )
       .join('')}</tr>`;
     const tbody = bodyRows
@@ -449,109 +579,41 @@ export function applyOfflineStudioFormatting(
         return `<tr>${cells
           .map(
             (c) =>
-              `<td style="border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: right;">${escapeHtml(c)}</td>`
+              `<td style="border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: right; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: #0f172a;">${escapeHtml(c)}</td>`
           )
           .join('')}</tr>`;
       })
       .join('');
 
-    const html = `<table dir="rtl" style="width: 100%; max-width: 100%; border-collapse: collapse; direction: rtl; margin: 8pt 0; font-size: 11pt;"><thead>${thead}</thead><tbody>${tbody}</tbody></table>`;
-    const text = nonEmptyLines.join('\n');
+    const html = `<table dir="rtl" style="width: 100%; max-width: 100%; border-collapse: collapse; direction: rtl; unicode-bidi: isolate; margin: 8pt 0; font-size: 11pt;"><thead>${thead}</thead><tbody>${tbody}</tbody></table>`;
+    const text = preserveArabicNumberDirection(nonEmptyLines.join('\n\n'));
     return {
       resultText: text,
       resultHtml: html,
-      note: `تم تنسيق الجدول محلياً عبر استديو ${config.name} (وضع عدم الاتصال) ✓`,
+      note: `تم تنسيق الجدول بالحزمة الموحدة عبر استديو ${config.name} (اتجاه الأرقام العربية والتنظيم الرسمي) ✓`,
     };
   }
 
-  const htmlParts: string[] = [];
-  const textParts: string[] = [];
-  let pendingListType: 'ol' | 'ul' | null = null;
-  let pendingItems: string[] = [];
+  // تطبيق الحزمة الافتراضية الموحدة مع عزل الفقرات وحماية الترقيم الهرمي
+  if (action === 'format_paragraphs' || action === 'enhance_text' || action === 'proofread' || action === 'suggest_layout') {
+    const unified = formatHtmlWithPaperLayout(kashidaCleaned, {
+      alignment: 'justify',
+      lineSpacing: options?.lineSpacing || UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing,
+      paperSize: options?.paperSize,
+      applyUnifiedPreset: true,
+    });
+    return {
+      resultText: stripRandomKashidaAndNormalizeArabic(preserveArabicNumberDirection(unified.text)),
+      resultHtml: unified.html,
+      note: `تم تطبيق الحزمة الافتراضية الموحدة وعزل الفقرات وحماية الترقيم الهرمي عبر استديو ${config.name} ✓`,
+    };
+  }
 
-  const flushList = () => {
-    if (!pendingListType || pendingItems.length === 0) return;
-    const tag = pendingListType;
-    const itemsHtml = pendingItems
-      .map(
-        (item) =>
-          `<li dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside;">${escapeHtml(item)}</li>`
-      )
-      .join('');
-    htmlParts.push(
-      `<${tag} dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 0.9em; padding-left: 0; margin: 6pt 0; line-height: 1.65; width: 100%; max-width: 100%; box-sizing: border-box;">${itemsHtml}</${tag}>`
-    );
-    pendingListType = null;
-    pendingItems = [];
-  };
-
-  nonEmptyLines.forEach((line, idx) => {
-    const numberedMatch = line.match(/^(\d+[.)]|[-–•*])\s*(.+)$/);
-    const isShortHeading =
-      !numberedMatch &&
-      line.length <= 75 &&
-      (idx === 0 ||
-        line.endsWith(':') ||
-        /^(?:بسم الله الرحمن الرحيم|الموضوع|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|الخلاصة|النتائج|التوصيات|#+\s*)/.test(
-          line
-        ));
-
-    if (numberedMatch) {
-      const marker = numberedMatch[1];
-      const body = numberedMatch[2].trim();
-      const targetType: 'ol' | 'ul' = /^\d/.test(marker) ? 'ol' : 'ul';
-      if (pendingListType && pendingListType !== targetType) {
-        flushList();
-      }
-      pendingListType = targetType;
-      pendingItems.push(body);
-      textParts.push(targetType === 'ol' ? `${pendingItems.length}. ${body}` : `• ${body}`);
-      return;
-    }
-
-    flushList();
-
-    if (isShortHeading) {
-      const cleanHeading = line.replace(/^#+\s*/, '');
-      const isMainTitle = idx === 0;
-      const tag = isMainTitle ? 'h2' : 'h3';
-      const borderRule =
-        platform === 'canva' && isMainTitle ? ` border-bottom: 1.5px solid ${accentColor}; padding-bottom: 3pt;` : '';
-      htmlParts.push(
-        `<${tag} dir="rtl" style="direction: rtl; text-align: ${
-          /^بسم الله/.test(cleanHeading) ? 'center' : 'right'
-        }; font-weight: bold; color: ${accentColor}; margin: ${isMainTitle ? '8pt 0 6pt' : '7pt 0 4pt'}; max-width: 100%; box-sizing: border-box;${borderRule}">${escapeHtml(
-          cleanHeading
-        )}</${tag}>`
-      );
-      textParts.push(cleanHeading);
-      return;
-    }
-
-    if (action === 'restructure' || action === 'format_paragraphs') {
-      // Auto-number long standalone lines after main heading when restructuring
-      if (nonEmptyLines.length >= 3 && idx > 0 && line.length < 180) {
-        pendingListType = 'ol';
-        pendingItems.push(line);
-        textParts.push(`${pendingItems.length}. ${line}`);
-        return;
-      }
-    }
-
-    htmlParts.push(
-      `<p dir="rtl" style="direction: rtl; text-align: justify; line-height: 1.65; margin-bottom: 6pt; max-width: 100%; box-sizing: border-box;">${escapeHtml(
-        line
-      )}</p>`
-    );
-    textParts.push(line);
-  });
-
-  flushList();
-
+  const structured = sanitizeAndNumberParagraphs(nonEmptyLines);
   return {
-    resultText: textParts.join('\n'),
-    resultHtml: htmlParts.join(''),
-    note: `تم تنسيق المحتوى محلياً عبر استديو ${config.name} (توافق RTL وأبعاد الصفحة — وضع عدم الاتصال) ✓`,
+    resultText: stripRandomKashidaAndNormalizeArabic(preserveArabicNumberDirection(structured.text)),
+    resultHtml: stripRandomKashidaAndNormalizeArabic(structured.html),
+    note: `تم تنسيق المحتوى بالحزمة الموحدة وعزل الفقرات بدقة عبر استديو ${config.name} ✓`,
   };
 }
 
@@ -573,6 +635,8 @@ export interface StudioQuotaState {
   recentGmails: string[];
   totalCredits: number;
   remainingCredits: number;
+  completedTasks?: number;
+  producedWords?: number;
   totalSeconds: number;
   remainingSeconds: number;
   isPaused: boolean;
@@ -625,6 +689,8 @@ export function createDefaultStudioQuotaState(
     recentGmails,
     totalCredits: defaults.totalCredits,
     remainingCredits: defaults.totalCredits,
+    completedTasks: 0,
+    producedWords: 0,
     totalSeconds: defaults.totalSeconds,
     remainingSeconds: defaults.totalSeconds,
     isPaused: true,
@@ -693,11 +759,13 @@ export function renewStudioDailyQuota(
     recentGmails: Array.isArray(baseState?.recentGmails) ? baseState.recentGmails : [],
     totalCredits: defaults.totalCredits,
     remainingCredits: defaults.totalCredits,
+    completedTasks: 0,
+    producedWords: 0,
     totalSeconds: defaults.totalSeconds,
     remainingSeconds: defaults.totalSeconds,
     isPaused,
     started: preserveRunningState ? Boolean(baseState?.started) : false,
-    resetAt: isPaused ? null : nowMs + defaults.totalSeconds * 1000,
+    resetAt: null,
     lastRenewalDate: getLocalDayKey(now),
     lastRenewedAt: nowMs,
     nextRenewalAt: getNextDailyRenewalTimestamp(now),
@@ -739,7 +807,6 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
         ? parsed.nextRenewalAt
         : 0;
 
-    // Auto-renew on new calendar day, after 24h window, or when upgrading from old smaller quota defaults
     const upgradedFromLegacyLimits =
       parsed.totalCredits !== defaults.totalCredits || parsed.totalSeconds !== defaults.totalSeconds;
     if (
@@ -766,10 +833,14 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
       typeof parsed.remainingCredits === 'number' && Number.isFinite(parsed.remainingCredits)
         ? Math.max(0, Math.min(defaults.totalCredits, Math.floor(parsed.remainingCredits)))
         : defaults.totalCredits;
-    const remainingSeconds =
-      typeof parsed.remainingSeconds === 'number' && Number.isFinite(parsed.remainingSeconds)
-        ? Math.max(0, Math.min(defaults.totalSeconds, Math.floor(parsed.remainingSeconds)))
-        : defaults.totalSeconds;
+    const completedTasks =
+      typeof parsed.completedTasks === 'number' && Number.isFinite(parsed.completedTasks)
+        ? Math.max(0, Math.floor(parsed.completedTasks))
+        : Math.max(0, defaults.totalCredits - remainingCredits);
+    const producedWords =
+      typeof parsed.producedWords === 'number' && Number.isFinite(parsed.producedWords)
+        ? Math.max(0, Math.floor(parsed.producedWords))
+        : 0;
 
     return {
       platform,
@@ -777,11 +848,13 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
       recentGmails,
       totalCredits: defaults.totalCredits,
       remainingCredits,
+      completedTasks,
+      producedWords,
       totalSeconds: defaults.totalSeconds,
-      remainingSeconds,
-      isPaused: typeof parsed.isPaused === 'boolean' ? parsed.isPaused : true,
+      remainingSeconds: defaults.totalSeconds,
+      isPaused: typeof parsed.isPaused === 'boolean' ? parsed.isPaused : false,
       started: Boolean(parsed.started),
-      resetAt: typeof parsed.resetAt === 'number' ? parsed.resetAt : null,
+      resetAt: null,
       lastRenewalDate: parsedLastRenewalDate || todayKey,
       lastRenewedAt: parsedLastRenewedAt || now.getTime(),
       nextRenewalAt: parsedNextRenewalAt || getNextDailyRenewalTimestamp(now),
@@ -793,59 +866,41 @@ export function loadStudioQuotaState(platform: ExternalAiPlatformId): StudioQuot
 }
 
 export function isStudioQuotaExhausted(state: StudioQuotaState): boolean {
-  return state.remainingCredits <= 0 || state.remainingSeconds <= 0;
+  // رصيد الإنتاج الفعلي المنجز فقط (لا يُحتسب بالوقت)
+  return state.remainingCredits <= 0;
 }
 
 export function activateStudioQuotaTimer(platform: ExternalAiPlatformId): StudioQuotaState {
   const current = loadStudioQuotaState(platform);
-  if (isStudioQuotaExhausted(current)) {
-    return saveStudioQuotaState(platform, {
-      ...current,
-      isPaused: true,
-      resetAt: null,
-    });
-  }
   return saveStudioQuotaState(platform, {
     ...current,
     started: true,
-    isPaused: false,
-    resetAt: Date.now() + current.remainingSeconds * 1000,
+    isPaused: isStudioQuotaExhausted(current),
+    resetAt: null,
   });
 }
 
 export function pauseStudioQuotaTimer(
   platform: ExternalAiPlatformId,
-  overrideRemainingSeconds?: number
+  _overrideRemainingSeconds?: number
 ): StudioQuotaState {
   const current = loadStudioQuotaState(platform);
-  const nextSec =
-    typeof overrideRemainingSeconds === 'number' && Number.isFinite(overrideRemainingSeconds)
-      ? Math.max(0, Math.min(current.totalSeconds, Math.floor(overrideRemainingSeconds)))
-      : current.remainingSeconds;
   return saveStudioQuotaState(platform, {
     ...current,
-    remainingSeconds: nextSec,
     isPaused: true,
     resetAt: null,
   });
 }
 
 export function tickStudioQuotaTimer(platform: ExternalAiPlatformId): StudioQuotaState {
-  const current = loadStudioQuotaState(platform);
-  if (current.isPaused || isStudioQuotaExhausted(current)) {
-    return current;
-  }
-  const nextSeconds = Math.max(0, current.remainingSeconds - 1);
-  const exhaustedNow = nextSeconds <= 0 || current.remainingCredits <= 0;
-  return saveStudioQuotaState(platform, {
-    ...current,
-    remainingSeconds: nextSeconds,
-    isPaused: exhaustedNow ? true : false,
-    resetAt: exhaustedNow ? null : Date.now() + nextSeconds * 1000,
-  });
+  // احتساب الرصيد يعتمد على الإنتاج الفعلي المنجز لا على الوقت المنقضي
+  return loadStudioQuotaState(platform);
 }
 
-export function consumeStudioCredit(platform: ExternalAiPlatformId): {
+export function consumeStudioCredit(
+  platform: ExternalAiPlatformId,
+  producedWordsCount: number = 0
+): {
   allowed: boolean;
   state: StudioQuotaState;
 } {
@@ -859,13 +914,15 @@ export function consumeStudioCredit(platform: ExternalAiPlatformId): {
     return { allowed: false, state: paused };
   }
   const nextCredits = Math.max(0, current.remainingCredits - 1);
-  const exhaustedNow = nextCredits <= 0 || current.remainingSeconds <= 0;
+  const exhaustedNow = nextCredits <= 0;
   const next = saveStudioQuotaState(platform, {
     ...current,
     started: true,
     remainingCredits: nextCredits,
-    isPaused: exhaustedNow ? true : false,
-    resetAt: exhaustedNow ? null : Date.now() + current.remainingSeconds * 1000,
+    completedTasks: (current.completedTasks || 0) + 1,
+    producedWords: (current.producedWords || 0) + Math.max(0, Math.floor(producedWordsCount || 0)),
+    isPaused: exhaustedNow,
+    resetAt: null,
   });
   return { allowed: true, state: next };
 }
@@ -897,11 +954,13 @@ export function switchStudioGmailAndResetQuota(
     recentGmails,
     totalCredits: defaults.totalCredits,
     remainingCredits: defaults.totalCredits,
+    completedTasks: 0,
+    producedWords: 0,
     totalSeconds: defaults.totalSeconds,
     remainingSeconds: defaults.totalSeconds,
     isPaused: false,
     started: true,
-    resetAt: nowMs + defaults.totalSeconds * 1000,
+    resetAt: null,
     lastRenewalDate: getLocalDayKey(now),
     lastRenewedAt: nowMs,
     nextRenewalAt: getNextDailyRenewalTimestamp(now),
@@ -954,7 +1013,7 @@ export function formatTimeUntilNextRenewal(
   };
 }
 
-export type StudioTargetScope = 'selection' | 'currentPage' | 'allPages';
+export type StudioTargetScope = 'paragraph' | 'selection' | 'currentPage' | 'allPages';
 
 export const STUDIO_TARGET_SCOPES: ReadonlyArray<{
   id: StudioTargetScope;
@@ -962,8 +1021,13 @@ export const STUDIO_TARGET_SCOPES: ReadonlyArray<{
   description: string;
 }> = [
   {
+    id: 'paragraph',
+    label: 'الفقرة المحددة',
+    description: 'جلب الفقرة النشطة التي يقف فيها المؤشر وتطبيق التنسيق عليها مباشرة دون المساس ببقية الصفحة',
+  },
+  {
     id: 'selection',
-    label: 'النص المحدد داخل صفحة المحرر',
+    label: 'النص المحدد',
     description: 'جلب النص المظلل فقط داخل الصفحة وتطبيق التنسيق عليه بدقة دون تغيير بقية الصفحة',
   },
   {
@@ -973,7 +1037,7 @@ export const STUDIO_TARGET_SCOPES: ReadonlyArray<{
   },
   {
     id: 'allPages',
-    label: 'كل صفحات المستند',
+    label: 'كل المستند',
     description: 'جلب محتوى جميع صفحات المستند بالترتيب وتطبيق النتيجة على كامل المستند مع إعادة التوزيع',
   },
 ];
@@ -988,7 +1052,7 @@ export function hasSavedStudioTargetScope(platform: ExternalAiPlatformId): boole
   if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
     const raw = window.localStorage.getItem(getStudioScopeStorageKey(platform));
-    return raw === 'selection' || raw === 'currentPage' || raw === 'allPages';
+    return raw === 'paragraph' || raw === 'selection' || raw === 'currentPage' || raw === 'allPages';
   } catch {
     return false;
   }
@@ -996,12 +1060,12 @@ export function hasSavedStudioTargetScope(platform: ExternalAiPlatformId): boole
 
 export function loadStudioTargetScope(
   platform: ExternalAiPlatformId,
-  fallback: StudioTargetScope = 'selection'
+  fallback: StudioTargetScope = 'paragraph'
 ): StudioTargetScope {
   if (typeof window === 'undefined' || !window.localStorage) return fallback;
   try {
     const raw = window.localStorage.getItem(getStudioScopeStorageKey(platform));
-    if (raw === 'selection' || raw === 'currentPage' || raw === 'allPages') {
+    if (raw === 'paragraph' || raw === 'selection' || raw === 'currentPage' || raw === 'allPages') {
       return raw;
     }
   } catch {
@@ -1023,5 +1087,3 @@ export function saveStudioTargetScope(
   }
   return scope;
 }
-
-

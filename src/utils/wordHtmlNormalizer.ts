@@ -43,6 +43,7 @@ export function isProtectedBlockContainer(el: HTMLElement): boolean {
     el.hasAttribute('data-manual') ||
     el.hasAttribute('data-page-break') ||
     el.hasAttribute('data-newspaper-columns') ||
+    el.hasAttribute('data-studio-callout') ||
     el.hasAttribute('data-word-image-wrapper') ||
     el.hasAttribute('data-editor-shape') ||
     el.hasAttribute('data-word-shape') ||
@@ -437,12 +438,15 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
             el.style.marginTop = '';
             el.style.marginBottom = '';
           }
-          el.style.paddingTop = '';
-          el.style.paddingBottom = '';
-          el.style.paddingLeft = '';
-          el.style.paddingRight = '';
-          (el.style as any).paddingInlineStart = '';
-          (el.style as any).paddingInlineEnd = '';
+          const isStudioBlock = el.hasAttribute('data-studio-callout') || el.hasAttribute('data-studio-id');
+          if (!isStudioBlock) {
+            el.style.paddingTop = '';
+            el.style.paddingBottom = '';
+            el.style.paddingLeft = '';
+            el.style.paddingRight = '';
+            (el.style as any).paddingInlineStart = '';
+            (el.style as any).paddingInlineEnd = '';
+          }
           const blkDir = inferExplicitDir(el.textContent, el.getAttribute('dir'));
           if (tag === 'li' || tag === 'ol' || tag === 'ul' || tag === 'div' || /^h[1-6]$/.test(tag)) {
             el.style.marginLeft = '';
@@ -557,6 +561,14 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
       );
       if (blk.style?.fontFamily) p.style.fontFamily = blk.style.fontFamily;
       if (blk.style?.fontSize) p.style.fontSize = blk.style.fontSize;
+      if (blk.style?.fontWeight) p.style.fontWeight = blk.style.fontWeight;
+      if (blk.style?.fontVariationSettings) p.style.fontVariationSettings = blk.style.fontVariationSettings;
+      if (blk.style?.webkitTextStroke) p.style.webkitTextStroke = blk.style.webkitTextStroke;
+      if (blk.style?.paintOrder) p.style.paintOrder = blk.style.paintOrder;
+      const fwAttr = blk.getAttribute('data-font-weight');
+      if (fwAttr) p.setAttribute('data-font-weight', fwAttr);
+      const strokePtAttr = blk.getAttribute('data-stroke-pt');
+      if (strokePtAttr) p.setAttribute('data-stroke-pt', strokePtAttr);
       if (blk.style?.color) p.style.color = blk.style.color;
       while (blk.firstChild) p.appendChild(blk.firstChild);
       if (!p.textContent?.trim() && !p.querySelector('img, table, br')) {
@@ -636,6 +648,14 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
         );
         if (pEl.style.fontFamily) np.style.fontFamily = pEl.style.fontFamily;
         if (pEl.style.fontSize) np.style.fontSize = pEl.style.fontSize;
+        if (pEl.style.fontWeight) np.style.fontWeight = pEl.style.fontWeight;
+        if (pEl.style.fontVariationSettings) np.style.fontVariationSettings = pEl.style.fontVariationSettings;
+        if (pEl.style.webkitTextStroke) np.style.webkitTextStroke = pEl.style.webkitTextStroke;
+        if (pEl.style.paintOrder) np.style.paintOrder = pEl.style.paintOrder;
+        const pFwAttr = pEl.getAttribute('data-font-weight');
+        if (pFwAttr) np.setAttribute('data-font-weight', pFwAttr);
+        const pStrokePtAttr = pEl.getAttribute('data-stroke-pt');
+        if (pStrokePtAttr) np.setAttribute('data-stroke-pt', pStrokePtAttr);
         if (pEl.style.color) np.style.color = pEl.style.color;
         if (pEl.style.marginRight) np.style.marginRight = pEl.style.marginRight;
         if (pEl.style.marginLeft) np.style.marginLeft = pEl.style.marginLeft;
@@ -742,3 +762,56 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
     return cleanInvisibleTextChars(sanitizedRaw);
   }
 }
+
+/**
+ * Unwraps spellcheck markup spans (.spellcheck-error, [data-spellcheck-error]) inside a container element,
+ * restoring clean text content without losing caret position or text nodes.
+ */
+export function unwrapSpellcheckSpansInContainer(container: HTMLElement | null | undefined): void {
+  if (!container) return;
+  try {
+    const errorSpans = container.querySelectorAll('.spellcheck-error, [data-spellcheck-error]');
+    errorSpans.forEach((span) => {
+      const parent = span.parentNode;
+      if (!parent) return;
+      while (span.firstChild) {
+        parent.insertBefore(span.firstChild, span);
+      }
+      parent.removeChild(span);
+    });
+  } catch {}
+}
+
+/**
+ * Strips spellcheck markup (.spellcheck-error, [data-spellcheck-error]) from an HTML string,
+ * returning clean HTML safe for export, preview, or saving.
+ */
+export function stripSpellcheckMarkupFromHtml(html: string): string {
+  if (!html) return '';
+  if (!html.includes('spellcheck-error') && !html.includes('data-spellcheck')) {
+    return html;
+  }
+  if (typeof document !== 'undefined') {
+    try {
+      const template = document.createElement('template');
+      template.innerHTML = html;
+      const spans = template.content.querySelectorAll('.spellcheck-error, [data-spellcheck-error]');
+      if (spans.length > 0) {
+        spans.forEach((span) => {
+          const parent = span.parentNode;
+          if (parent) {
+            while (span.firstChild) {
+              parent.insertBefore(span.firstChild, span);
+            }
+            parent.removeChild(span);
+          }
+        });
+        return template.innerHTML;
+      }
+    } catch {}
+  }
+  return html
+    .replace(/<span\b[^>]*class=["'][^"']*spellcheck-error[^"']*["'][^>]*>(.*?)<\/span>/gis, '$1')
+    .replace(/<span\b[^>]*data-spellcheck-error[^>]*>(.*?)<\/span>/gis, '$1');
+}
+

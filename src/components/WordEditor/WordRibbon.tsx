@@ -7008,7 +7008,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
                           {[0, 1, 2, 3, 4, 6].map((pt) => (
                             <button
                               key={pt}
-                              onClick={() => onUpdateDoc({ wordSpacing: pt })}
+                              onClick={() => onUpdateDoc({ wordSpacing: pt, wordSpacingUnit: 'pt' })}
                               className={`flex-1 py-1 px-1 rounded-md font-bold text-[10px] border transition cursor-pointer ${
                                 (docState.wordSpacing ?? 0) === pt
                                   ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'

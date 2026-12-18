@@ -17,7 +17,7 @@ import {
   normalizeHtmlFontFamilies,
   resolveFontStack,
 } from './excelCalculations';
-import { isFlowWrapperClass, isProtectedBlockContainer, unwrapPageFlowContainer } from './wordHtmlNormalizer';
+import { isFlowWrapperClass, isProtectedBlockContainer, unwrapPageFlowContainer, stripSpellcheckMarkupFromHtml } from './wordHtmlNormalizer';
 
 export type SupportedPaperKey = 'A4' | 'Letter' | 'A5' | 'A3' | 'Legal' | 'Executive' | 'B4' | 'B5' | 'A6' | 'A2' | 'A1';
 
@@ -155,6 +155,10 @@ export interface UnifiedMargins {
  */
 export const CSS_PX_PER_MM = 96 / 25.4; // ~3.779527559 px/mm
 export const CSS_PX_PER_CM = 96 / 2.54; // ~37.79527559 px/cm
+export const ONE_CM_PX = CSS_PX_PER_CM; // Exact 1cm in CSS pixels (96 DPI)
+export const STUDIO_SINGLE_ROW_HEIGHT_CM = 1;
+export const STUDIO_SINGLE_ROW_HEIGHT_PX = ONE_CM_PX;
+export const STUDIO_SINGLE_ROW_HEIGHT_CSS = '1cm';
 export const PT_PER_MM = 72 / 25.4;     // ~2.834645669 pt/mm
 export const PT_TO_PX = 96 / 72;        // ~1.333333333 px/pt
 
@@ -233,7 +237,11 @@ export interface UnifiedDimensionParams {
   lineSpacing?: number; // Multiplier
   linesPerPage?: number; // Target lines per page (default: 44 lines, adjustable)
   fontFamily?: string;
+  fontWeight?: string;
   wordSpacing?: number;
+  wordSpacingUnit?: 'px' | 'em' | 'pt';
+  letterSpacing?: number;
+  letterSpacingUnit?: 'px' | 'em';
   paragraphSpacingBefore?: number;
   paragraphSpacingAfter?: number;
   firstLineIndent?: number;
@@ -303,7 +311,13 @@ export interface UnifiedPaperMetrics {
     fontSizePx: number;
     lineSpacing: number;
     fontFamily: string;
+    fontWeight: string;
     wordSpacingPt: number;
+    wordSpacingUnit: 'px' | 'em' | 'pt';
+    wordSpacingCss: string;
+    letterSpacing: number;
+    letterSpacingUnit: 'px' | 'em';
+    letterSpacingCss: string;
     paragraphSpacingBeforePt: number;
     paragraphSpacingAfterPt: number;
     firstLineIndentCss: string;
@@ -433,10 +447,34 @@ export function calculateUnifiedPaperDimensionsAndScale(
 
   const linesPerPage = Math.max(6, Math.floor(printableHeightPx / lineHeightPx));
   const fontFamily = resolveFontStack(params.fontFamily, 'word');
-  const rawWordSpacing = params.wordSpacing ?? 0;
+  const fontWeight = params.fontWeight ? String(params.fontWeight) : '400';
+  const rawWordSpacing = Number.isFinite(Number(params.wordSpacing)) ? Number(params.wordSpacing) : 0;
+  const wordSpacingUnit: 'px' | 'em' | 'pt' =
+    params.wordSpacingUnit === 'em' || params.wordSpacingUnit === 'pt' || params.wordSpacingUnit === 'px'
+      ? params.wordSpacingUnit
+      : rawWordSpacing !== 0
+      ? 'pt'
+      : 'px';
+  const rawWordSpacingPt =
+    wordSpacingUnit === 'pt'
+      ? rawWordSpacing
+      : wordSpacingUnit === 'em'
+      ? Math.round(rawWordSpacing * ptSize * 100) / 100
+      : Math.round(((rawWordSpacing * 72) / 96) * 100) / 100;
   const wordSpacingPt = hwProfile.isHandwriting
-    ? Math.max(rawWordSpacing, hwProfile.minWordSpacingPt)
-    : rawWordSpacing;
+    ? Math.max(rawWordSpacingPt, hwProfile.minWordSpacingPt)
+    : rawWordSpacingPt;
+  const wordSpacingCss =
+    hwProfile.isHandwriting && rawWordSpacingPt < hwProfile.minWordSpacingPt
+      ? `${hwProfile.minWordSpacingPt}pt`
+      : rawWordSpacing === 0
+      ? '0px'
+      : `${rawWordSpacing}${wordSpacingUnit}`;
+
+  const letterSpacing = Number.isFinite(Number(params.letterSpacing)) ? Number(params.letterSpacing) : 0;
+  const letterSpacingUnit: 'px' | 'em' = params.letterSpacingUnit === 'em' ? 'em' : 'px';
+  const letterSpacingCss = letterSpacing === 0 ? '0px' : `${letterSpacing}${letterSpacingUnit}`;
+
   const paragraphSpacingBeforePt = params.paragraphSpacingBefore ?? 0;
   const paragraphSpacingAfterPt = params.paragraphSpacingAfter ?? 2;
   const rawIndent = params.firstLineIndent ?? 0;
@@ -491,7 +529,13 @@ export function calculateUnifiedPaperDimensionsAndScale(
       fontSizePx,
       lineSpacing: lSpacing,
       fontFamily,
+      fontWeight,
       wordSpacingPt,
+      wordSpacingUnit,
+      wordSpacingCss,
+      letterSpacing,
+      letterSpacingUnit,
+      letterSpacingCss,
       paragraphSpacingBeforePt,
       paragraphSpacingAfterPt,
       firstLineIndentCss,
@@ -592,7 +636,14 @@ export function resolveWordDocumentLayoutParams(
     lineSpacing: overrides?.lineSpacing ?? doc?.lineSpacing ?? 1.15,
     linesPerPage: overrides?.linesPerPage ?? doc?.linesPerPage ?? 44,
     fontFamily: overrides?.fontFamily ?? doc?.fontFamily ?? "'Amiri', serif",
+    fontWeight: overrides?.fontWeight ?? doc?.fontWeight ?? (doc?.isBold ? '700' : '400'),
     wordSpacing: overrides?.wordSpacing ?? doc?.wordSpacing ?? 0,
+    wordSpacingUnit:
+      overrides?.wordSpacingUnit ??
+      doc?.wordSpacingUnit ??
+      ((overrides?.wordSpacing ?? doc?.wordSpacing ?? 0) !== 0 ? 'pt' : 'px'),
+    letterSpacing: overrides?.letterSpacing ?? doc?.letterSpacing ?? 0,
+    letterSpacingUnit: overrides?.letterSpacingUnit ?? doc?.letterSpacingUnit ?? 'px',
     paragraphSpacingBefore: overrides?.paragraphSpacingBefore ?? doc?.paragraphSpacingBefore ?? 0,
     paragraphSpacingAfter: overrides?.paragraphSpacingAfter ?? doc?.paragraphSpacingAfter ?? 2,
     firstLineIndent: overrides?.firstLineIndent ?? doc?.firstLineIndent ?? 0,
@@ -780,15 +831,16 @@ const CORE_ARABIC_FONTS = [
   'Indie Flower',
 ];
 
+const loadedFontFamiliesCache = new Set<string>();
+
 export async function ensureDocumentFontsLoaded(
   fontNames: string[] = [],
-  timeoutMs: number = 2200
+  timeoutMs: number = 350
 ): Promise<void> {
   if (typeof document === 'undefined') return;
   try {
     const fontSet = (document as any).fonts as FontFaceSet | undefined;
     if (fontSet) {
-      const prevStatus = `${fontSet.status}:${fontSet.size}`;
       const targets = new Set<string>(CORE_ARABIC_FONTS);
       for (const entry of fontNames) {
         if (!entry) continue;
@@ -799,36 +851,26 @@ export async function ensureDocumentFontsLoaded(
           }
         });
       }
+
+      const missingTargets = Array.from(targets).filter((name) => !loadedFontFamiliesCache.has(name.toLowerCase()));
+      if (missingTargets.length === 0 || fontSet.status === 'loaded') {
+        return;
+      }
+
       const loadPromises: Promise<any>[] = [];
       if (typeof fontSet.load === 'function') {
-        const weights = ['400', '700', '500', '600', '300', '800', '900'];
-        targets.forEach((fontName) => {
-          // Always prioritize regular + bold, plus additional weights
-          weights.forEach((w) => {
-            loadPromises.push(fontSet.load(`${w} 14pt "${fontName}"`).catch(() => {}));
-          });
+        missingTargets.slice(0, 4).forEach((fontName) => {
+          loadPromises.push(fontSet.load(`400 14pt "${fontName}"`).catch(() => {}));
+          loadPromises.push(fontSet.load(`700 14pt "${fontName}"`).catch(() => {}));
         });
-      }
-      if (fontSet.ready) {
-        loadPromises.push(fontSet.ready.catch(() => {}));
       }
       await Promise.race([
         Promise.all(loadPromises),
-        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+        new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 400))),
       ]);
-      const nextStatus = `${fontSet.status}:${fontSet.size}`;
-      if (prevStatus !== nextStatus || fontSet.status === 'loaded') {
-        clearUnifiedPaginationCache();
-      }
+      missingTargets.forEach((fontName) => loadedFontFamiliesCache.add(fontName.toLowerCase()));
     }
   } catch {}
-
-  // Let Blink/WebKit settle Arabic font shaping & glyph bounding boxes before measurement or capture
-  if (typeof requestAnimationFrame === 'function') {
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    );
-  }
 }
 
 const PDF_RTL_ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
@@ -923,10 +965,19 @@ export function enforcePdfExportRtlAndAlignment(
 
     if (rawTag === 'ul' || rawTag === 'ol') {
       el.style.listStylePosition = 'outside';
-      el.style.paddingRight = effectiveDir === 'rtl' ? '24px' : '0';
-      el.style.paddingLeft = effectiveDir === 'rtl' ? '0' : '24px';
-      el.style.marginRight = '0';
-      el.style.marginLeft = '0';
+      if (effectiveDir === 'rtl') {
+        const curPadR = parseFloat(el.style.paddingRight || '0') || 0;
+        el.style.paddingRight = `${Math.min(72, Math.max(24, curPadR))}px`;
+        el.style.paddingLeft = '0';
+        el.style.marginLeft = '0';
+        if (!el.style.marginRight) el.style.marginRight = '0';
+      } else {
+        const curPadL = parseFloat(el.style.paddingLeft || '0') || 0;
+        el.style.paddingLeft = `${Math.min(72, Math.max(24, curPadL))}px`;
+        el.style.paddingRight = '0';
+        el.style.marginRight = '0';
+        if (!el.style.marginLeft) el.style.marginLeft = '0';
+      }
       if (explicitAlign && !(effectiveDir === 'rtl' && explicitAlign === 'left' && el.getAttribute('data-align-mode') !== 'left')) {
         el.style.textAlign = explicitAlign;
       } else {
@@ -1088,9 +1139,8 @@ export const PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS = `
   .pdf-word-content ol:not([data-explicit-dir="ltr"]) {
     direction: rtl !important;
     text-align: right !important;
-    padding-right: 16px !important;
+    padding-right: 16px;
     padding-left: 0 !important;
-    margin-right: 0 !important;
     margin-left: 0 !important;
     unicode-bidi: isolate !important;
   }
@@ -1103,7 +1153,6 @@ export const PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS = `
     text-align: right !important;
     padding-right: 0 !important;
     padding-left: 0 !important;
-    margin-right: 0 !important;
     margin-left: 0 !important;
     text-indent: 0 !important;
     unicode-bidi: isolate !important;
@@ -1241,9 +1290,12 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
       listEl.style.setProperty('direction', 'rtl', 'important');
       listEl.style.setProperty('text-align', 'right', 'important');
       listEl.style.setProperty('unicode-bidi', 'isolate', 'important');
-      listEl.style.setProperty('padding-right', '16px', 'important');
+      const existingPadR = parseFloat(listEl.style.paddingRight || '0') || 0;
+      listEl.style.setProperty('padding-right', `${Math.min(72, Math.max(16, existingPadR))}px`, 'important');
       listEl.style.setProperty('padding-left', '0', 'important');
-      listEl.style.setProperty('margin-right', '0', 'important');
+      if (!listEl.style.marginRight) {
+        listEl.style.setProperty('margin-right', '0', 'important');
+      }
       listEl.style.setProperty('margin-left', '0', 'important');
     }
 
@@ -1273,7 +1325,9 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
         li.style.setProperty('unicode-bidi', 'isolate', 'important');
         li.style.setProperty('padding-right', '0', 'important');
         li.style.setProperty('padding-left', '0', 'important');
-        li.style.setProperty('margin-right', '0', 'important');
+        if (!li.style.marginRight) {
+          li.style.setProperty('margin-right', '0', 'important');
+        }
         li.style.setProperty('margin-left', '0', 'important');
         li.style.setProperty('text-indent', '0', 'important');
       }
@@ -1753,8 +1807,11 @@ export function buildUnifiedWordContentCss(
   const {
     lineSpacing,
     fontFamily,
+    fontWeight,
     fontSizePt,
     wordSpacingPt,
+    wordSpacingCss,
+    letterSpacingCss,
     paragraphSpacingBeforePt,
     paragraphSpacingAfterPt,
     firstLineIndentCss,
@@ -1762,6 +1819,7 @@ export function buildUnifiedWordContentCss(
     direction,
   } = metrics.capacity;
   const headingTopPt = Math.max(6, paragraphSpacingBeforePt + 6);
+  const fontWeightNum = Math.min(900, Math.max(100, parseInt(fontWeight, 10) || 400));
 
   return `
     ${scopeSelector},
@@ -1785,7 +1843,6 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} td,
     ${scopeSelector} th {
       line-height: ${lineSpacing} !important;
-      letter-spacing: 0 !important;
       font-kerning: normal;
       font-variant-ligatures: normal common-ligatures contextual;
       font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
@@ -1793,9 +1850,12 @@ export function buildUnifiedWordContentCss(
     }
     ${scopeSelector} {
       font-family: ${fontFamily};
+      font-weight: ${fontWeight};
+      font-variation-settings: "wght" ${fontWeightNum};
       font-size: ${fontSizePt}pt;
       line-height: ${lineSpacing} !important;
-      word-spacing: ${wordSpacingPt}pt;
+      word-spacing: ${wordSpacingCss};
+      letter-spacing: ${letterSpacingCss};
       text-align: ${textAlign};
       direction: ${direction};
       unicode-bidi: isolate;
@@ -1813,7 +1873,6 @@ export function buildUnifiedWordContentCss(
       min-height: 1.3em;
       margin-top: ${paragraphSpacingBeforePt}pt !important;
       margin-bottom: ${paragraphSpacingAfterPt}pt !important;
-      word-spacing: ${wordSpacingPt}pt !important;
       direction: ${direction};
       unicode-bidi: isolate;
       orphans: 3;
@@ -1855,20 +1914,47 @@ export function buildUnifiedWordContentCss(
       direction: ${direction};
       unicode-bidi: isolate;
     }
+    ${scopeSelector} p[style*="justify"],
+    ${scopeSelector} li[style*="justify"] {
+      text-justify: inter-word;
+      text-align-last: ${direction === 'rtl' ? 'right' : 'left'};
+    }
+    ${scopeSelector} p[data-kashida="low"],
+    ${scopeSelector} p[data-kashida="medium"],
+    ${scopeSelector} p[data-kashida="high"],
+    ${scopeSelector} p[data-canva-kashida="true"],
+    ${scopeSelector} p[data-kashida-isolated="true"] {
+      display: block !important;
+      clear: both !important;
+      text-indent: 0 !important;
+      text-align: justify;
+      text-justify: kashida !important;
+      text-align-last: ${direction === 'rtl' ? 'right' : 'left'};
+      unicode-bidi: isolate !important;
+    }
     ${scopeSelector} ol,
     ${scopeSelector} ul {
       display: block !important;
       clear: both !important;
       margin-top: 4pt !important;
       margin-bottom: 6pt !important;
-      margin-right: 0 !important;
-      margin-left: 0 !important;
-      padding-right: ${direction === 'rtl' ? '24px' : '0'} !important;
-      padding-left: ${direction === 'rtl' ? '0' : '24px'} !important;
+      margin-right: 0;
+      margin-left: 0;
+      padding-right: ${direction === 'rtl' ? '24px' : '0'};
+      padding-left: ${direction === 'rtl' ? '0' : '24px'};
       list-style-position: outside !important;
       direction: ${direction} !important;
       text-align: ${direction === 'rtl' ? 'right' : 'left'};
       unicode-bidi: isolate;
+    }
+    ${scopeSelector} ol ol,
+    ${scopeSelector} ol ul,
+    ${scopeSelector} ul ol,
+    ${scopeSelector} ul ul {
+      margin-top: 2pt !important;
+      margin-bottom: 2pt !important;
+      padding-right: ${direction === 'rtl' ? '22px' : '0'};
+      padding-left: ${direction === 'rtl' ? '0' : '22px'};
     }
     ${scopeSelector} ol {
       list-style-type: decimal;
@@ -1884,8 +1970,8 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} ul[data-explicit-dir="ltr"] {
       direction: ltr !important;
       text-align: left;
-      padding-left: 24px !important;
-      padding-right: 0 !important;
+      padding-left: 24px;
+      padding-right: 0;
     }
     ${scopeSelector} li {
       display: list-item !important;
@@ -2066,7 +2152,7 @@ export function buildUnifiedWordContentCss(
       break-inside: avoid !important;
       page-break-inside: avoid !important;
     }
-    ${scopeSelector} strong, ${scopeSelector} b { font-weight: bold; }
+    ${scopeSelector} strong, ${scopeSelector} b, ${scopeSelector} h1, ${scopeSelector} h2, ${scopeSelector} h3 { font-weight: ${Number(fontWeight) >= 700 ? '800' : '700'}; }
     ${scopeSelector} em, ${scopeSelector} i { font-style: italic; }
     ${scopeSelector} u { text-decoration: underline; }
     ${scopeSelector} .no-print, ${scopeSelector} button { display: none !important; }
@@ -2075,8 +2161,7 @@ export function buildUnifiedWordContentCss(
     ).join(',\n    ')},
     ${scopeSelector} [data-handwriting-font="true"] {
       line-height: ${Math.max(lineSpacing, 1.72)} !important;
-      word-spacing: ${Math.max(wordSpacingPt, 1.8)}pt !important;
-      letter-spacing: 0 !important;
+      word-spacing: ${wordSpacingPt < 1.8 ? '1.8pt' : wordSpacingCss} !important;
       font-variant-ligatures: normal common-ligatures contextual !important;
       font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
     }
@@ -2107,9 +2192,11 @@ function getMeasurementSandbox(metrics: UnifiedPaperMetrics): HTMLElement | null
   const sandboxStyleHash = [
     sandboxWidthPx,
     metrics.capacity.fontFamily,
+    metrics.capacity.fontWeight,
     metrics.capacity.fontSizePt,
     metrics.capacity.lineSpacing,
-    metrics.capacity.wordSpacingPt,
+    metrics.capacity.wordSpacingCss,
+    metrics.capacity.letterSpacingCss,
     metrics.capacity.paragraphSpacingBeforePt,
     metrics.capacity.paragraphSpacingAfterPt,
     metrics.capacity.firstLineIndentCss,
@@ -2180,9 +2267,12 @@ function getMeasurementSandbox(metrics: UnifiedPaperMetrics): HTMLElement | null
   measurementSandbox.style.direction = metrics.capacity.direction || 'rtl';
   measurementSandbox.style.textAlign = metrics.capacity.textAlign || 'right';
   measurementSandbox.style.fontFamily = metrics.capacity.fontFamily || "'Amiri', serif";
+  measurementSandbox.style.fontWeight = metrics.capacity.fontWeight || '400';
+  measurementSandbox.style.fontVariationSettings = `"wght" ${Math.min(900, Math.max(100, parseInt(metrics.capacity.fontWeight || '400', 10) || 400))}`;
   measurementSandbox.style.fontSize = `${metrics.capacity.fontSizePt || 14}pt`;
   measurementSandbox.style.lineHeight = `${metrics.capacity.lineSpacing || 1.6}`;
-  measurementSandbox.style.wordSpacing = `${metrics.capacity.wordSpacingPt ?? 0}pt`;
+  measurementSandbox.style.wordSpacing = metrics.capacity.wordSpacingCss || '0px';
+  measurementSandbox.style.letterSpacing = metrics.capacity.letterSpacingCss || '0px';
   (measurementSandbox.style as any).webkitTextSizeAdjust = '100%';
   (measurementSandbox.style as any).textSizeAdjust = '100%';
   return measurementSandbox;
@@ -2207,6 +2297,32 @@ export function measureAssembledHtmlHeightPx(
   } catch {
     return null;
   }
+}
+
+const BLOCK_HEIGHT_CACHE_MAX = 2500;
+const blockHeightCache = new Map<string, number>();
+
+function buildBlockMeasureSignature(metrics: UnifiedPaperMetrics, wrapperOpen: string): string {
+  const fontsSig =
+    typeof document !== 'undefined' && 'fonts' in document
+      ? `${document.fonts.status}:${document.fonts.size}`
+      : 'ssr';
+  return [
+    Math.round(metrics.printableWidthPx),
+    metrics.capacity.fontFamily,
+    metrics.capacity.fontWeight,
+    metrics.capacity.fontSizePt,
+    metrics.capacity.lineSpacing,
+    metrics.capacity.wordSpacingCss,
+    metrics.capacity.letterSpacingCss,
+    metrics.capacity.paragraphSpacingBeforePt,
+    metrics.capacity.paragraphSpacingAfterPt,
+    metrics.capacity.firstLineIndentCss,
+    metrics.capacity.textAlign,
+    metrics.capacity.direction,
+    fontsSig,
+    wrapperOpen,
+  ].join('|');
 }
 
 function measureBlocksBatchHeightsPx(
@@ -2237,6 +2353,60 @@ function measureBlocksBatchHeightsPx(
   } catch {
     return null;
   }
+}
+
+function resolveBlocksHeightsPx(
+  blocks: string[],
+  metrics: UnifiedPaperMetrics,
+  wrapperOpen: string = '',
+  wrapperClose: string = ''
+): number[] {
+  if (blocks.length === 0) return [];
+  const canCache = typeof document !== 'undefined';
+  const sig = canCache ? buildBlockMeasureSignature(metrics, wrapperOpen) : '';
+  const heights: number[] = new Array(blocks.length);
+  const uncachedIndices: number[] = [];
+  const uncachedBlocks: string[] = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    const cacheableBlock = canCache && block.length < 24_000 && !block.includes('data-word-caret');
+    if (cacheableBlock) {
+      const key = `${sig}::${block}`;
+      const cached = blockHeightCache.get(key);
+      if (cached !== undefined) {
+        blockHeightCache.delete(key);
+        blockHeightCache.set(key, cached);
+        heights[i] = cached;
+        continue;
+      }
+    }
+    uncachedIndices.push(i);
+    uncachedBlocks.push(block);
+  }
+
+  if (uncachedBlocks.length > 0) {
+    const batch = measureBlocksBatchHeightsPx(uncachedBlocks, metrics, wrapperOpen, wrapperClose);
+    for (let u = 0; u < uncachedIndices.length; u++) {
+      const origIdx = uncachedIndices[u];
+      const block = uncachedBlocks[u];
+      const measured =
+        batch && batch[u] > 0
+          ? batch[u]
+          : estimateHtmlBlockHeightPx(block, metrics, wrapperOpen, wrapperClose);
+      heights[origIdx] = measured;
+
+      if (canCache && measured > 0 && block.length < 24_000 && !block.includes('data-word-caret')) {
+        if (blockHeightCache.size >= BLOCK_HEIGHT_CACHE_MAX) {
+          const oldest = blockHeightCache.keys().next().value;
+          if (oldest !== undefined) blockHeightCache.delete(oldest);
+        }
+        blockHeightCache.set(`${sig}::${block}`, measured);
+      }
+    }
+  }
+
+  return heights;
 }
 
 export function estimateHtmlBlockHeightPx(
@@ -3367,29 +3537,23 @@ function paginateSection(
     return fallbackApproxPx;
   };
 
-  // Quick check: measure entire section together inside live flow-root sandbox
-  const fullSectionMeasured = measureAssembledHtmlHeightPx(blocks.join(''), metrics, wrapperOpen, wrapperClose);
-  if (fullSectionMeasured !== null) {
-    if (fullSectionMeasured <= maxPageHeightPx) {
-      return [assemblePage(blocks)];
-    }
-  } else {
-    let totalEstimatedHeight = 0;
-    for (const block of blocks) {
-      totalEstimatedHeight += estimateHtmlBlockHeightPx(block, metrics, wrapperOpen, wrapperClose);
-    }
-    if (totalEstimatedHeight <= maxPageHeightPx) {
+  // Resolve block heights incrementally using cached measurements for unchanged blocks
+  const blockHeights = resolveBlocksHeightsPx(blocks, metrics, wrapperOpen, wrapperClose);
+  let totalBlockHeightSum = 0;
+  for (let i = 0; i < blockHeights.length; i++) {
+    totalBlockHeightSum += blockHeights[i];
+  }
+
+  // Quick single-page fit check without redundant full-document DOM layout on large multi-page docs
+  if (totalBlockHeightSum <= maxPageHeightPx * 0.85) {
+    return [assemblePage(blocks)];
+  }
+  if (totalBlockHeightSum <= maxPageHeightPx * 1.35) {
+    const fullSectionMeasured = measureAssembledHtmlHeightPx(blocks.join(''), metrics, wrapperOpen, wrapperClose);
+    if (fullSectionMeasured !== null && fullSectionMeasured <= maxPageHeightPx) {
       return [assemblePage(blocks)];
     }
   }
-
-  // Pre-measure ALL blocks in 1 single browser layout instead of O(N^2) sandbox reflows
-  const batchHeights = measureBlocksBatchHeightsPx(blocks, metrics, wrapperOpen, wrapperClose);
-  const blockHeights = blocks.map((block, idx) =>
-    batchHeights && batchHeights[idx] > 0
-      ? batchHeights[idx]
-      : estimateHtmlBlockHeightPx(block, metrics, wrapperOpen, wrapperClose)
-  );
 
   const pages: string[] = [];
   let currentPageBlocks: string[] = [];
@@ -3558,6 +3722,7 @@ const paginationResultCache = new Map<string, CachedPaginationEntry>();
 
 export function clearUnifiedPaginationCache(): void {
   paginationResultCache.clear();
+  blockHeightCache.clear();
   lastSandboxStyleHash = '';
 }
 
@@ -3599,10 +3764,12 @@ export function calculateUnifiedDocumentPagesWithMeta(
         metrics.printableWidthPx,
         metrics.printableHeightPx,
         metrics.capacity.fontFamily,
+        metrics.capacity.fontWeight,
         metrics.capacity.fontSizePt,
         metrics.capacity.lineSpacing,
         metrics.capacity.lineHeightPx,
-        metrics.capacity.wordSpacingPt,
+        metrics.capacity.wordSpacingCss,
+        metrics.capacity.letterSpacingCss,
         metrics.capacity.paragraphSpacingBeforePt,
         metrics.capacity.paragraphSpacingAfterPt,
         metrics.capacity.firstLineIndentCss,
@@ -4034,6 +4201,10 @@ export function extractStructuredRtlTextFromHtml(html: string): string {
             .join('\n');
           if (txt) {
             lines.push(txt);
+            if (tag !== 'li') {
+              // فصل حدود الفقرات والعناوين بسطر فارغ لضمان عدم اندماج فقرتين عند التصدير أو المعالجة
+              lines.push('');
+            }
           }
           return;
         }
@@ -4048,7 +4219,10 @@ export function extractStructuredRtlTextFromHtml(html: string): string {
             walkBlocks(el);
           } else {
             const txt = readInlineText(el).trim();
-            if (txt) lines.push(txt);
+            if (txt) {
+              lines.push(txt);
+              lines.push('');
+            }
           }
           return;
         }
@@ -4116,7 +4290,7 @@ export function extractStructuredRtlSelection(range?: Range | null): string {
   }
 }
 
-export type ScopedEditorRtlMode = 'selection' | 'currentPage' | 'allPages';
+export type ScopedEditorRtlMode = 'paragraph' | 'selection' | 'currentPage' | 'allPages';
 
 /**
  * استخراج نص جميع صفحات المستند بالترتيب مع الحفاظ على بنية الفقرات والترقيم واتجاه RTL.
@@ -4132,6 +4306,7 @@ export function extractStructuredRtlTextFromPages(pageHtmls: string[]): string {
 
 /**
  * استخراج النص المستهدف حسب النطاق المختار في استديوهات الذكاء الاصطناعي:
+ * - paragraph: الفقرة المحددة التي يقف فيها المؤشر حالياً بدقة
  * - selection: النص المحدد فقط عبر Selection أو savedSelectionRange
  * - currentPage: الصفحة النشطة التي يقف فيها المؤشر فقط
  * - allPages: كامل صفحات المستند بالترتيب
@@ -4144,6 +4319,46 @@ export function extractScopedEditorRtlText(params: {
   fullDocumentHtml?: string;
 }): string {
   const { scope, savedSelectionRange, activePageHtml = '', pageHtmls = [], fullDocumentHtml = '' } = params;
+
+  if (scope === 'paragraph') {
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const sel = window.getSelection();
+      const liveRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const liveAnchor = liveRange
+        ? liveRange.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (liveRange.startContainer as HTMLElement)
+          : liveRange.startContainer.parentElement
+        : null;
+      const isLiveInBody = Boolean(liveAnchor?.closest?.('[data-word-target="body"]'));
+      const effectiveRange = isLiveInBody && liveRange ? liveRange : savedSelectionRange;
+
+      if (effectiveRange && document.contains(effectiveRange.startContainer)) {
+        const anchorEl =
+          effectiveRange.startContainer.nodeType === Node.ELEMENT_NODE
+            ? (effectiveRange.startContainer as HTMLElement)
+            : effectiveRange.startContainer.parentElement;
+        const paraEl = anchorEl?.closest('p, h1, h2, h3, h4, h5, h6, li, blockquote, tr, div[data-word-block]') as HTMLElement | null;
+        if (paraEl) {
+          const paraText = extractStructuredRtlTextFromHtml(paraEl.outerHTML || paraEl.innerHTML);
+          if (paraText) return paraText;
+        }
+      }
+    }
+    if (activePageHtml) {
+      if (typeof DOMParser !== 'undefined') {
+        try {
+          const doc = new DOMParser().parseFromString(activePageHtml, 'text/html');
+          const firstP = doc.querySelector('p, h1, h2, h3, h4, h5, h6, li, blockquote');
+          if (firstP) {
+            const pText = extractStructuredRtlTextFromHtml(firstP.outerHTML || firstP.innerHTML);
+            if (pText) return pText;
+          }
+        } catch {}
+      }
+      return extractStructuredRtlTextFromHtml(activePageHtml).split('\n')[0] || '';
+    }
+    return '';
+  }
 
   if (scope === 'selection') {
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -4197,7 +4412,7 @@ export function normalizeCanvaImportedHtml(rawHtml: string, lineSpacingVal: numb
     .trim();
 
   if (!html) return '';
-  if (typeof document === 'undefined') return html;
+  if (typeof document === 'undefined') return stripRandomKashidaAndNormalizeArabic(html);
 
   try {
     const host = document.createElement('div');
@@ -4387,9 +4602,13 @@ export function normalizeCanvaImportedHtml(rawHtml: string, lineSpacingVal: numb
       }
 
       if (tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6' || tag === 'blockquote') {
+        const hasIntentionalKashida =
+          el.hasAttribute('data-canva-kashida') ||
+          el.hasAttribute('data-kashida') ||
+          (el.style?.getPropertyValue?.('text-justify') || '').toLowerCase() === 'kashida';
         el.setAttribute('dir', elIsRtl ? 'rtl' : 'ltr');
         el.style.direction = elIsRtl ? 'rtl' : 'ltr';
-        el.style.unicodeBidi = 'embed';
+        el.style.unicodeBidi = 'isolate';
         el.style.marginLeft = '';
         el.style.marginRight = '';
         el.style.paddingLeft = '';
@@ -4402,7 +4621,18 @@ export function normalizeCanvaImportedHtml(rawHtml: string, lineSpacingVal: numb
         if (!el.style.lineHeight) {
           el.style.lineHeight = String(lineSpacingVal || 1.6);
         }
-        if (elIsRtl) {
+        if (hasIntentionalKashida && tag === 'p') {
+          el.setAttribute('data-canva-kashida', 'true');
+          el.setAttribute('data-kashida-isolated', 'true');
+          if (!el.getAttribute('data-kashida')) {
+            el.setAttribute('data-kashida', 'medium');
+          }
+          el.style.display = 'block';
+          el.style.clear = 'both';
+          el.style.textAlign = 'justify';
+          el.style.setProperty('text-justify', 'kashida');
+          el.style.setProperty('text-align-last', elIsRtl ? 'right' : 'left');
+        } else if (elIsRtl) {
           if (!el.style.textAlign || el.style.textAlign === 'left' || el.style.textAlign === 'start') {
             el.style.textAlign = 'right';
           }
@@ -4414,8 +4644,1326 @@ export function normalizeCanvaImportedHtml(rawHtml: string, lineSpacingVal: numb
       }
     });
 
+    const hasAnyIntentionalKashida = Boolean(
+      host.querySelector('[data-canva-kashida="true"], [data-kashida]')
+    );
+    if (!hasAnyIntentionalKashida) {
+      return stripRandomKashidaAndNormalizeArabic(host.innerHTML.trim());
+    }
+    // تنظيف الكشيدة العشوائية خارج الفقرات المعلمة فقط مع الحفاظ التام على كشيدة Canva المقصودة
+    host.childNodes.forEach((node) => {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const el = node as HTMLElement;
+        if (!el.hasAttribute('data-canva-kashida') && !el.hasAttribute('data-kashida')) {
+          el.innerHTML = stripRandomKashidaAndNormalizeArabic(el.innerHTML);
+        }
+      }
+    });
     return host.innerHTML.trim();
   } catch {
-    return html;
+    return stripRandomKashidaAndNormalizeArabic(html);
   }
 }
+
+/**
+ * Sanitizes Word HTML for export (DOCX, PDF, etc.) and print preview:
+ * removes spellcheck error tags, caret marker artifacts, and editing flags.
+ */
+export function sanitizeWordHtmlForExportAndPreview(rawHtml: string): string {
+  if (!rawHtml) return '';
+  let clean = stripSpellcheckMarkupFromHtml(rawHtml);
+  clean = clean.replace(/<span\b[^>]*class=["'][^"']*word-caret-marker[^"']*["'][^>]*>.*?<\/span>/gi, '');
+  clean = clean.replace(/\bcontenteditable=["'][^"']*["']/gi, '');
+  return clean.trim();
+}
+
+/**
+ * الحزمة الافتراضية الموحدة للاستديوهات الثلاثة (Gemini / ChatGPT / Canva):
+ * - العناوين البارزة: خط بارز، حجم متدرج بالنقاط، سماكة محددة بالنقاط، ولون رسمي متناسق
+ * - الفقرات والبنود: RTL، تباعد أسطر مريح، وحماية الترقيم الهرمي (أولاً، ثانياً، 1 -، 2 -)
+ */
+export const UNIFIED_STUDIO_TYPOGRAPHY_PRESET = {
+  headingFontFamily: "'Cairo', 'Tajawal', 'Traditional Arabic', 'Amiri', sans-serif",
+  bodyFontFamily: "'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif",
+  headings: {
+    1: { sizePt: 16, weight: 700, borderBottomPt: 1.5, color: '#0f172a', marginTopPt: 12, marginBottomPt: 6, lineHeight: 1.4 },
+    2: { sizePt: 14, weight: 700, borderBottomPt: 1, color: '#1e3a8a', marginTopPt: 10, marginBottomPt: 5, lineHeight: 1.45 },
+    3: { sizePt: 12.5, weight: 700, borderBottomPt: 0.5, color: '#1e293b', marginTopPt: 8, marginBottomPt: 4, lineHeight: 1.5 },
+  },
+  paragraph: {
+    fontSizePt: 12,
+    color: '#0f172a',
+    lineSpacing: 1.6,
+    marginBottomPt: 6,
+  },
+  clauseAccentColor: '#1e3a8a',
+} as const;
+
+export type CanvaKashidaLevel = 'low' | 'medium' | 'high';
+
+export interface AdaptiveKashidaConfig {
+  /** عتبة الفراغ الكبير في السطر الأخير (الافتراضي: 0.70 أي 70%) */
+  largeGapThreshold: number;
+  /** عتبة الفراغ المتوسط في السطر الأخير (الافتراضي: 0.50 أي 50%) */
+  mediumGapThreshold: number;
+  /** خيار عكس العتبات للاختبار: يعكس سلوك الفراغ الكبير والمتوسط */
+  invertThresholds: boolean;
+}
+
+export const DEFAULT_ADAPTIVE_KASHIDA_CONFIG: AdaptiveKashidaConfig = {
+  largeGapThreshold: 0.7,
+  mediumGapThreshold: 0.5,
+  invertThresholds: false,
+};
+
+const ADAPTIVE_KASHIDA_CONFIG_KEY = 'office_adaptive_kashida_config_v1';
+
+export function sanitizeAdaptiveKashidaConfig(
+  raw?: Partial<AdaptiveKashidaConfig> | null
+): AdaptiveKashidaConfig {
+  const rawLarge = Number(raw?.largeGapThreshold);
+  const rawMedium = Number(raw?.mediumGapThreshold);
+  const largeGapThreshold = Number.isFinite(rawLarge)
+    ? Math.min(0.92, Math.max(0.45, Math.round(rawLarge * 100) / 100))
+    : DEFAULT_ADAPTIVE_KASHIDA_CONFIG.largeGapThreshold;
+  const maxMedium = Math.max(0.25, Math.round((largeGapThreshold - 0.05) * 100) / 100);
+  const mediumGapThreshold = Number.isFinite(rawMedium)
+    ? Math.min(maxMedium, Math.max(0.2, Math.round(rawMedium * 100) / 100))
+    : Math.min(maxMedium, DEFAULT_ADAPTIVE_KASHIDA_CONFIG.mediumGapThreshold);
+  return {
+    largeGapThreshold,
+    mediumGapThreshold,
+    invertThresholds: Boolean(raw?.invertThresholds),
+  };
+}
+
+export function loadAdaptiveKashidaConfig(): AdaptiveKashidaConfig {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const saved = window.localStorage.getItem(ADAPTIVE_KASHIDA_CONFIG_KEY);
+      if (saved) {
+        return sanitizeAdaptiveKashidaConfig(JSON.parse(saved));
+      }
+    }
+  } catch {
+    // ignore storage read errors
+  }
+  return { ...DEFAULT_ADAPTIVE_KASHIDA_CONFIG };
+}
+
+export function saveAdaptiveKashidaConfig(
+  patch: Partial<AdaptiveKashidaConfig>
+): AdaptiveKashidaConfig {
+  const current = loadAdaptiveKashidaConfig();
+  const next = sanitizeAdaptiveKashidaConfig({ ...current, ...patch });
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ADAPTIVE_KASHIDA_CONFIG_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage write errors
+  }
+  return next;
+}
+
+export type AdaptiveKashidaMode = 'reduced_gentle' | 'balanced_boost' | 'natural_fill';
+
+export interface AdaptiveKashidaProfile {
+  mode: AdaptiveKashidaMode;
+  gapBand: 'large' | 'medium' | 'small';
+  effectiveBand: 'large' | 'medium' | 'small';
+  gapRatio: number;
+  stride: number;
+  insertsPerWord: number;
+  maxWordsRatio: number;
+  minWordsCap: number;
+  wordSpacingCss: string;
+  letterSpacingCss: string;
+}
+
+export interface LastLineGapMeasurement {
+  gapRatio: number;
+  remainingGapPx: number;
+  lineWidthPx: number;
+  lastLineWidthPx: number;
+  lineCount: number;
+}
+
+const HIERARCHICAL_ARABIC_ORDINAL_REGEX =
+  /^(?:أولاً|أولا|ثانياً|ثانيا|ثالثاً|ثالثا|رابعاً|رابعا|خامساً|خامسا|سادساً|سادسا|سابعاً|سابعا|ثامناً|ثامنا|تاسعاً|تاسعا|عاشراً|عاشرا|تمهيد|مادة\s*\(\s*\d+\s*\)|البند\s+(?:الأول|الثاني|الثالث|الرابع|الخامس|السادس|\d+)|الفصل\s+(?:الأول|الثاني|الثالث|\d+)|القسم\s+(?:الأول|الثاني|الثالث|\d+))(?:\s*[:：\-])?/;
+
+const HIERARCHICAL_NUMERIC_DASH_REGEX = /^([0-9٠-٩]{1,3})\s*([-–—\.\)])\s+(.+)$/;
+const INLINE_DATE_TOKEN_REGEX =
+  /^(?:\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}|[٠-٩]{1,4}[\/\-][٠-٩]{1,2}[\/\-][٠-٩]{1,4})$/;
+
+// الحروف العربية القابلة للوصل من اليسار (ثنائية الاتصال) — لا تشمل (ا أ إ آ ة د ذ ر ز و ؤ ى ء)
+const LEFT_JOINING_ARABIC_CHARS = new Set([
+  'ب', 'ت', 'ث', 'ج', 'ح', 'خ', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ',
+  'ع', 'غ', 'ف', 'ق', 'ك', 'ل', 'م', 'ن', 'ه', 'ي', 'ئ',
+]);
+const ARABIC_DIACRITICS_REGEX = /[\u064B-\u065F\u0670]/;
+const ARABIC_LETTER_REGEX = /[\u0621-\u064A\u066E-\u06D3]/;
+const ALEF_VARIANTS = new Set(['ا', 'أ', 'إ', 'آ']);
+const HIGH_PRIORITY_KASHIDA_LETTERS = new Set(['س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ف', 'ق', 'ك', 'م', 'ع', 'غ', 'ب', 'ت']);
+
+/**
+ * فحص ما إذا كان السطر مستبعداً تلقائياً من الكشيدة (البسملة، التوقيعات، العناوين القصيرة، الأرقام المحضة، التواريخ، الفواصل).
+ */
+export function isKashidaExcludedBlock(rawLine: string, tagName?: string): boolean {
+  const clean = (rawLine || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[\u0640\u2066\u2067\u2068\u2069]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return true;
+  if (tagName && /^h[1-6]$/i.test(tagName)) return true;
+  // فواصل وعلامات سطور
+  if (/^[-=_*•·.…—–\s]{3,}$/.test(clean)) return true;
+  // البسملة
+  const cleanNoTashkeel = clean.replace(/[\u064B-\u065F\u0670]/g, '');
+  if (/بسم\s+الله\s+الرحمن\s+الرحيم/.test(cleanNoTashkeel)) return true;
+  // التوقيعات والختاميات وعبارات التحية
+  if (
+    /^(?:والله\s+ولي\s+التوفيق|وبالله\s+التوفيق|وتفضلوا\s+بقبول|مع\s+خالص\s+التحية|والسلام\s+عليكم|التوقيع|الختم|التاريخ\s*:|الموافق\s*:|حرر\s+في\b|تاريخ\s+التحرير|الطرف\s+(?:الأول|الثاني)|المُقر\s+بما\s+فيه|الشاهد\s*(?:الأول|الثاني)?|الاسم\s*:|الصفة\s*:|مقدم\s+الطلب|وكيل\s+)/.test(
+      cleanNoTashkeel
+    )
+  ) {
+    return true;
+  }
+  if (/(?:[.…]{4,}|_{4,}|-{4,})/.test(clean)) return true;
+  // أرقام أو مبالغ محضة أو تواريخ (هجري / ميلادي)
+  if (/^[\d٠-٩\s,٬./:-]+$/.test(clean)) return true;
+  if (
+    /^(?:تاريخ\s*:?\s*|الموافق\s*:?\s*)?(?:\d{1,4}[\/\-.\s]\d{1,2}[\/\-.\s]\d{1,4}|[٠-٩]{1,4}[\/\-.\s][٠-٩]{1,2}[\/\-.\s][٠-٩]{1,4})(?:\s*[هـم])?$/.test(
+      cleanNoTashkeel
+    )
+  ) {
+    return true;
+  }
+  // العناوين القصيرة جداً أو التي تنتهي بنقطتين وعدد كلماتها قليل
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= 5 || clean.length < 34) return true;
+  if ((clean.endsWith(':') || clean.endsWith('：')) && words.length <= 9) return true;
+  return false;
+}
+
+let cachedKashidaMeasureHost: HTMLDivElement | null = null;
+function getKashidaMeasureSandbox(): HTMLDivElement | null {
+  if (typeof document === 'undefined' || !document.body) return null;
+  if (cachedKashidaMeasureHost && document.body.contains(cachedKashidaMeasureHost)) {
+    return cachedKashidaMeasureHost;
+  }
+  const host = document.createElement('div');
+  host.id = 'word-kashida-measure-sandbox';
+  host.setAttribute('aria-hidden', 'true');
+  host.style.cssText =
+    'position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;z-index:-1;margin:0;padding:0;box-sizing:border-box;overflow:visible;';
+  document.body.appendChild(host);
+  cachedKashidaMeasureHost = host;
+  return host;
+}
+
+function estimateLastLineGapRatioFallback(
+  cleanText: string,
+  lineWidthPx: number,
+  fontSizePt: number,
+  fontFamily: string
+): LastLineGapMeasurement {
+  const safeLineWidth = Math.max(120, lineWidthPx);
+  const fontSizePx = Math.max(10, fontSizePt) * PT_TO_PX;
+  let lastLineW = 0;
+  let lineCount = 1;
+
+  if (typeof document !== 'undefined') {
+    try {
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.font = `400 ${fontSizePx}px ${fontFamily}`;
+        const spaceW = Math.max(3, ctx.measureText(' ').width);
+        const words = cleanText.split(/\s+/).filter(Boolean);
+        let curW = 0;
+        for (const word of words) {
+          const wWidth = ctx.measureText(word).width;
+          if (curW === 0) {
+            curW = wWidth;
+          } else if (curW + spaceW + wWidth <= safeLineWidth) {
+            curW += spaceW + wWidth;
+          } else {
+            lineCount++;
+            curW = wWidth;
+          }
+        }
+        lastLineW = Math.min(safeLineWidth, curW);
+        const remainingGapPx = Math.max(0, safeLineWidth - lastLineW);
+        return {
+          gapRatio: Math.min(1, Math.max(0, remainingGapPx / safeLineWidth)),
+          remainingGapPx,
+          lineWidthPx: safeLineWidth,
+          lastLineWidthPx: lastLineW,
+          lineCount,
+        };
+      }
+    } catch {
+      // fallback below
+    }
+  }
+
+  const avgCharPx = Math.max(6, fontSizePx * 0.52);
+  const totalPx = cleanText.length * avgCharPx;
+  lineCount = Math.max(1, Math.ceil(totalPx / safeLineWidth));
+  const modPx = totalPx % safeLineWidth;
+  lastLineW = modPx === 0 && totalPx > 0 ? safeLineWidth : modPx;
+  const remainingGapPx = Math.max(0, safeLineWidth - lastLineW);
+  return {
+    gapRatio: Math.min(1, Math.max(0, remainingGapPx / safeLineWidth)),
+    remainingGapPx,
+    lineWidthPx: safeLineWidth,
+    lastLineWidthPx: lastLineW,
+    lineCount,
+  };
+}
+
+/**
+ * قياس نسبة الفراغ المتبقي في السطر الأخير لكل فقرة (`gapRatio = remainingGap / lineWidth`)
+ * وفق عرض السطر الفعلي في الصفحة النشطة (A4 أو المقاس المحدد).
+ */
+export function computeParagraphLastLineGapRatio(
+  paragraphText: string,
+  options: {
+    lineWidthPx?: number;
+    fontSizePt?: number;
+    fontFamily?: string;
+    lineSpacing?: number;
+  } = {}
+): LastLineGapMeasurement {
+  const cleanText = (paragraphText || '').replace(/\u0640+/g, '').replace(/\s+/g, ' ').trim();
+  const lineWidthPx = Math.max(120, Math.round(options.lineWidthPx || 718));
+  const fontSizePt = Math.max(8, options.fontSizePt || UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.fontSizePt);
+  const fontFamily = options.fontFamily || UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily;
+  const lineSpacing = Math.max(1, options.lineSpacing || UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing);
+
+  if (!cleanText) {
+    return {
+      gapRatio: 0,
+      remainingGapPx: 0,
+      lineWidthPx,
+      lastLineWidthPx: lineWidthPx,
+      lineCount: 1,
+    };
+  }
+
+  const sandbox = getKashidaMeasureSandbox();
+  if (sandbox) {
+    try {
+      sandbox.style.width = `${lineWidthPx}px`;
+      sandbox.innerHTML = '';
+      const p = document.createElement('p');
+      p.setAttribute('dir', 'rtl');
+      p.style.cssText = `margin:0;padding:0;width:${lineWidthPx}px;direction:rtl;text-align:right;unicode-bidi:isolate;font-family:${fontFamily};font-size:${fontSizePt}pt;line-height:${lineSpacing};word-break:normal;overflow-wrap:break-word;white-space:normal;`;
+      p.textContent = cleanText;
+      sandbox.appendChild(p);
+
+      const pRect = p.getBoundingClientRect();
+      const measuredLineWidth = pRect.width > 40 ? pRect.width : lineWidthPx;
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+
+      if (rects.length > 0) {
+        const fontSizePx = fontSizePt * PT_TO_PX;
+        const lineSnapTol = Math.max(4, fontSizePx * 0.45);
+        const lines: Array<{ top: number; minLeft: number; maxRight: number }> = [];
+
+        for (const r of rects) {
+          let target = lines.find((ln) => Math.abs(ln.top - r.top) <= lineSnapTol);
+          if (!target) {
+            target = { top: r.top, minLeft: r.left, maxRight: r.right };
+            lines.push(target);
+          } else {
+            target.minLeft = Math.min(target.minLeft, r.left);
+            target.maxRight = Math.max(target.maxRight, r.right);
+          }
+        }
+        lines.sort((a, b) => a.top - b.top);
+        const lastLine = lines[lines.length - 1];
+        const lastLineWidthPx = Math.min(measuredLineWidth, Math.max(0, lastLine.maxRight - lastLine.minLeft));
+        const remainingGapPx = Math.max(0, measuredLineWidth - lastLineWidthPx);
+        sandbox.innerHTML = '';
+        return {
+          gapRatio: Math.min(1, Math.max(0, remainingGapPx / measuredLineWidth)),
+          remainingGapPx,
+          lineWidthPx: measuredLineWidth,
+          lastLineWidthPx,
+          lineCount: lines.length,
+        };
+      }
+      sandbox.innerHTML = '';
+    } catch {
+      sandbox.innerHTML = '';
+    }
+  }
+
+  return estimateLastLineGapRatioFallback(cleanText, lineWidthPx, fontSizePt, fontFamily);
+}
+
+/**
+ * قياس نسبة فراغ السطر الأخير لعنصر DOM موجود داخل المحرر دون التأثير على التخطيط المرئي.
+ */
+export function measureElementLastLineGapRatio(blockEl: HTMLElement): LastLineGapMeasurement {
+  const cleanText = (blockEl.textContent || '').replace(/\u0640+/g, '').replace(/\s+/g, ' ').trim();
+  let lineWidthPx = blockEl.clientWidth || 718;
+  let fontSizePt: number = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.fontSizePt;
+  let fontFamily: string = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily;
+  let lineSpacing: number = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing;
+
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(blockEl);
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    if (blockEl.clientWidth > 40) {
+      lineWidthPx = Math.max(120, blockEl.clientWidth - padL - padR);
+    }
+    const fontPx = parseFloat(cs.fontSize);
+    if (Number.isFinite(fontPx) && fontPx > 6) {
+      fontSizePt = fontPx / PT_TO_PX;
+    }
+    if (cs.fontFamily) fontFamily = cs.fontFamily;
+    const lhPx = parseFloat(cs.lineHeight);
+    if (Number.isFinite(lhPx) && Number.isFinite(fontPx) && fontPx > 0) {
+      lineSpacing = Math.max(1, Math.min(3, lhPx / fontPx));
+    }
+  }
+
+  return computeParagraphLastLineGapRatio(cleanText, {
+    lineWidthPx,
+    fontSizePt,
+    fontFamily,
+    lineSpacing,
+  });
+}
+
+/**
+ * تحديد استراتيجية الكشيدة التكيفية بناءً على نسبة الفراغ (`gapRatio`) وعتبتي 70% و 50% (+ خيار عكس العتبات).
+ */
+export function resolveAdaptiveKashidaProfile(
+  gapRatio: number,
+  baseLevel: CanvaKashidaLevel = 'medium',
+  config: AdaptiveKashidaConfig = loadAdaptiveKashidaConfig(),
+  lineCount: number = 2
+): AdaptiveKashidaProfile {
+  const sanitizedCfg = sanitizeAdaptiveKashidaConfig(config);
+  const clampedGap = Math.min(1, Math.max(0, Number.isFinite(gapRatio) ? gapRatio : 0.4));
+
+  const gapBand: 'large' | 'medium' | 'small' =
+    clampedGap >= sanitizedCfg.largeGapThreshold
+      ? 'large'
+      : clampedGap >= sanitizedCfg.mediumGapThreshold
+      ? 'medium'
+      : 'small';
+
+  const effectiveBand: 'large' | 'medium' | 'small' =
+    sanitizedCfg.invertThresholds && (gapBand === 'large' || gapBand === 'medium')
+      ? gapBand === 'large'
+        ? 'medium'
+        : 'large'
+      : gapBand;
+
+  // 1) فراغ كبير (>= 70%): تقليص امتداد الكشيدة وتخفيف التمديد لتفادي تمطيط عنيف يمزق الكلمات
+  if (effectiveBand === 'large') {
+    return {
+      mode: 'reduced_gentle',
+      gapBand,
+      effectiveBand,
+      gapRatio: clampedGap,
+      stride: baseLevel === 'high' ? 2 : baseLevel === 'medium' ? 3 : 4,
+      insertsPerWord: 1,
+      maxWordsRatio: baseLevel === 'high' ? 0.32 : baseLevel === 'medium' ? 0.22 : 0.14,
+      minWordsCap: baseLevel === 'high' ? 6 : 4,
+      wordSpacingCss: lineCount <= 1 ? '0px' : '0.3px',
+      letterSpacingCss: '0px',
+    };
+  }
+
+  // 2) فراغ متوسط (50% - 70%): زيادة متدرجة ومتزنة لملء نهاية السطر مع محاذاة البداية والنهاية
+  if (effectiveBand === 'medium') {
+    if (baseLevel === 'low') {
+      return {
+        mode: 'balanced_boost',
+        gapBand,
+        effectiveBand,
+        gapRatio: clampedGap,
+        stride: 2,
+        insertsPerWord: 1,
+        maxWordsRatio: 0.6,
+        minWordsCap: 10,
+        wordSpacingCss: '0.8px',
+        letterSpacingCss: '0.12px',
+      };
+    }
+    if (baseLevel === 'high') {
+      return {
+        mode: 'balanced_boost',
+        gapBand,
+        effectiveBand,
+        gapRatio: clampedGap,
+        stride: 1,
+        insertsPerWord: 3,
+        maxWordsRatio: 1.0,
+        minWordsCap: 42,
+        wordSpacingCss: '1.8px',
+        letterSpacingCss: '0.3px',
+      };
+    }
+    return {
+      mode: 'balanced_boost',
+      gapBand,
+      effectiveBand,
+      gapRatio: clampedGap,
+      stride: 1,
+      insertsPerWord: 2,
+      maxWordsRatio: 0.85,
+      minWordsCap: 24,
+      wordSpacingCss: '1.3px',
+      letterSpacingCss: '0.2px',
+    };
+  }
+
+  // 3) فراغ صغير (< 50%): ضبط طبيعي متوازن يغلق حواف السطر بدقة
+  if (baseLevel === 'low') {
+    return {
+      mode: 'natural_fill',
+      gapBand,
+      effectiveBand,
+      gapRatio: clampedGap,
+      stride: 3,
+      insertsPerWord: 1,
+      maxWordsRatio: 0.38,
+      minWordsCap: 6,
+      wordSpacingCss: '0.4px',
+      letterSpacingCss: '0px',
+    };
+  }
+  if (baseLevel === 'high') {
+    return {
+      mode: 'natural_fill',
+      gapBand,
+      effectiveBand,
+      gapRatio: clampedGap,
+      stride: 1,
+      insertsPerWord: 2,
+      maxWordsRatio: 0.9,
+      minWordsCap: 32,
+      wordSpacingCss: '1.1px',
+      letterSpacingCss: '0.18px',
+    };
+  }
+  return {
+    mode: 'natural_fill',
+    gapBand,
+    effectiveBand,
+    gapRatio: clampedGap,
+    stride: 2,
+    insertsPerWord: 1,
+    maxWordsRatio: 0.65,
+    minWordsCap: 14,
+    wordSpacingCss: '0.75px',
+    letterSpacingCss: '0.08px',
+  };
+}
+
+/**
+ * حقن كشيدة ذكية داخل كلمة عربية واحدة دون كسر «لا» أو تشويه التشكيل،
+ * مع تنظيف أي سلاسل تطويل `ـ` متكررة مسبقاً.
+ */
+function insertSmartKashidaInWord(word: string, insertsWanted: number): string {
+  if (!word || insertsWanted <= 0) return (word || '').replace(/\u0640+/g, '');
+  // إزالة أي كشيدة قديمة أو سلاسل متكررة أولاً لمنع التراكم أو التداخل
+  const baseWord = word.replace(/\u0640+/g, '');
+  // حماية الكلمات المحتوية على أرقام أو رموز لاتينية
+  if (/[0-9٠-٩A-Za-z]/.test(baseWord)) return baseWord;
+
+  // استخراج الوحدات (حرف + تشكيل تابع له)
+  const units: Array<{ base: string; marks: string }> = [];
+  for (let i = 0; i < baseWord.length; i++) {
+    const ch = baseWord[i];
+    if (ARABIC_DIACRITICS_REGEX.test(ch)) {
+      if (units.length > 0) {
+        units[units.length - 1].marks += ch;
+      }
+    } else {
+      units.push({ base: ch, marks: '' });
+    }
+  }
+
+  const arabicCount = units.filter((u) => ARABIC_LETTER_REGEX.test(u.base)).length;
+  if (arabicCount < 4) return baseWord;
+
+  // تحديد المواضع المسموح فيها بإضافة الكشيدة (من اليمين لليسار)
+  const candidates: Array<{ idx: number; score: number }> = [];
+  for (let i = 0; i < units.length - 1; i++) {
+    const curr = units[i].base;
+    const next = units[i + 1].base;
+    if (!LEFT_JOINING_ARABIC_CHARS.has(curr)) continue;
+    if (!ARABIC_LETTER_REGEX.test(next)) continue;
+
+    // قاعدة حاسمة: منع كسر اللام ألف (لا / لأ / لإ / لآ) قطعياً
+    if (curr === 'ل' && ALEF_VARIANTS.has(next)) continue;
+    // تجنب فصل بادئة الجر الأحادية مع ال التعريف (بالـ / للـ / كالـ / فالـ)
+    if (i === 0 && (curr === 'ب' || curr === 'ل' || curr === 'ك' || curr === 'ف') && next === 'ا') continue;
+    if (i === 1 && units[0].base === 'ا' && curr === 'ل') continue;
+
+    let score = 10;
+    if (HIGH_PRIORITY_KASHIDA_LETTERS.has(curr)) score += 15;
+    if (i >= 1 && i <= units.length - 2) score += 8;
+    if (i === units.length - 2) score += 12;
+    candidates.push({ idx: i, score });
+  }
+
+  if (candidates.length === 0) return baseWord;
+
+  candidates.sort((a, b) => b.score - a.score || b.idx - a.idx);
+  const chosenIndices = new Set<number>();
+  const maxSlots = insertsWanted >= 3 ? 2 : 1;
+  for (const cand of candidates) {
+    if (chosenIndices.size >= maxSlots) break;
+    if (chosenIndices.has(cand.idx - 1) || chosenIndices.has(cand.idx + 1)) continue;
+    chosenIndices.add(cand.idx);
+  }
+
+  const repeatCount = insertsWanted >= 3 ? 2 : insertsWanted >= 2 ? 2 : 1;
+  let out = '';
+  for (let i = 0; i < units.length; i++) {
+    out += units[i].base + units[i].marks;
+    if (chosenIndices.has(i)) {
+      out += '\u0640'.repeat(chosenIndices.size > 1 && i !== candidates[0].idx ? 1 : repeatCount);
+    }
+  }
+  return out;
+}
+
+/**
+ * تطبيق كشيدة ذكية على نص فقرة واحدة معزولة وفق الملف التكيفي لنسبة فراغ السطر الأخير
+ * (دون المساس ببادئة الترقيم الهرمي أو التواريخ أو الأرقام والمبالغ).
+ */
+export function applySmartCanvaKashidaToParagraphText(
+  paragraphText: string,
+  level: CanvaKashidaLevel = 'medium',
+  adaptiveProfile?: AdaptiveKashidaProfile
+): string {
+  const cleaned = (paragraphText || '').replace(/\u0640+/g, '').trim();
+  if (!cleaned || isKashidaExcludedBlock(cleaned)) return cleaned;
+
+  // فصل بادئة الترقيم الهرمي إن وجدت (أولاً: / 1 - / 2 -) للحفاظ عليها دون تمديد
+  let prefix = '';
+  let body = cleaned;
+  const numDashMatch = cleaned.match(HIERARCHICAL_NUMERIC_DASH_REGEX);
+  if (numDashMatch) {
+    prefix = `${numDashMatch[1]} ${numDashMatch[2]} `;
+    body = numDashMatch[3];
+  } else {
+    const ordinalMatch = cleaned.match(HIERARCHICAL_ARABIC_ORDINAL_REGEX);
+    if (ordinalMatch && cleaned.length > ordinalMatch[0].length + 10) {
+      prefix = ordinalMatch[0].trimEnd() + ' ';
+      body = cleaned.slice(ordinalMatch[0].length).trimStart();
+    }
+  }
+
+  // تقسيم مع حماية التسلسلات المحمية بعلامات العزل (\u2066...\u2069 أو \u2068...\u2069)
+  const tokens = body.split(/(\s+|[\u2066\u2068][^\u2069]*\u2069)/g);
+  const candidateTokensCount = tokens.filter((tok) => {
+    if (!tok || /^\s+$/.test(tok) || /^[\u2066\u2068]/.test(tok)) return false;
+    if (/[0-9٠-٩]/.test(tok) || INLINE_DATE_TOKEN_REGEX.test(tok)) return false;
+    const pureArabic = tok.replace(/[^\u0621-\u064A\u064B-\u065F\u0670\u066E-\u06D3]/g, '');
+    return pureArabic.length >= 4;
+  }).length;
+
+  const stride = adaptiveProfile?.stride ?? (level === 'low' ? 3 : level === 'medium' ? 2 : 1);
+  const insertsPerWord = adaptiveProfile?.insertsPerWord ?? (level === 'low' ? 1 : level === 'medium' ? 1 : 2);
+  const maxWordsToStretch = adaptiveProfile
+    ? Math.max(adaptiveProfile.minWordsCap, Math.ceil(candidateTokensCount * adaptiveProfile.maxWordsRatio))
+    : level === 'low'
+    ? 6
+    : level === 'medium'
+    ? 14
+    : 40;
+
+  let eligibleWordIndex = 0;
+  let stretchedCount = 0;
+
+  const processed = tokens
+    .map((tok) => {
+      if (!tok || /^\s+$/.test(tok) || /^[\u2066\u2068]/.test(tok)) return tok;
+      if (/[0-9٠-٩]/.test(tok) || INLINE_DATE_TOKEN_REGEX.test(tok)) return tok;
+      const pureArabic = tok.replace(/[^\u0621-\u064A\u064B-\u065F\u0670\u066E-\u06D3]/g, '');
+      if (pureArabic.length < 4) return tok;
+
+      const shouldApply = eligibleWordIndex % stride === 0 && stretchedCount < maxWordsToStretch;
+      eligibleWordIndex++;
+      if (!shouldApply) return tok;
+
+      // فصل أي علامة ترقيم ملتصقة
+      const match = tok.match(/^([^\u0621-\u06D3]*)([\u0621-\u06D3\u064B-\u065F\u0670]+)([^\u0621-\u06D3]*)$/);
+      if (!match) return tok;
+      const stretchedCore = insertSmartKashidaInWord(match[2], insertsPerWord);
+      if (stretchedCore !== match[2]) {
+        stretchedCount++;
+      }
+      return `${match[1]}${stretchedCore}${match[3]}`;
+    })
+    .join('');
+
+  return `${prefix}${processed}`;
+}
+
+/**
+ * عزل كل فقرة/عنوان ككتلة مستقلة تماماً من HTML أو نص، دون دمج أي فقرتين.
+ */
+export function isolateParagraphBlocksFromHtmlOrText(rawInput: string): Array<{
+  type: 'heading' | 'paragraph' | 'listItem' | 'hr' | 'table';
+  headingLevel?: 1 | 2 | 3;
+  text: string;
+  rawHtml?: string;
+}> {
+  const input = (rawInput || '').trim();
+  if (!input) return [];
+
+  const blocks: Array<{
+    type: 'heading' | 'paragraph' | 'listItem' | 'hr' | 'table';
+    headingLevel?: 1 | 2 | 3;
+    text: string;
+    rawHtml?: string;
+  }> = [];
+
+  if (typeof document !== 'undefined' && /<[a-z][\s\S]*>/i.test(input)) {
+    const host = document.createElement('div');
+    host.innerHTML = input;
+
+    const pushHeadingOrPara = (el: HTMLElement, explicitLevel?: 1 | 2 | 3) => {
+      const txt = (el.textContent || '').replace(/\u0640+/g, '').replace(/\s+/g, ' ').trim();
+      if (!txt && el.tagName.toLowerCase() !== 'hr') return;
+      if (explicitLevel) {
+        blocks.push({ type: 'heading', headingLevel: explicitLevel, text: txt, rawHtml: el.outerHTML });
+        return;
+      }
+      if (/^[-=_]{3,}$/.test(txt)) {
+        blocks.push({ type: 'hr', text: '' });
+        return;
+      }
+      const detectedLevel = detectHeadingLevelForLine(txt, blocks.length === 0);
+      if (detectedLevel) {
+        blocks.push({ type: 'heading', headingLevel: detectedLevel, text: txt, rawHtml: el.outerHTML });
+      } else {
+        blocks.push({ type: 'paragraph', text: txt, rawHtml: el.outerHTML });
+      }
+    };
+
+    const walk = (root: HTMLElement) => {
+      Array.from(root.childNodes).forEach((node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const t = (node.textContent || '').replace(/\u0640+/g, '').trim();
+          if (t) {
+            t.split(/\n+/).forEach((sub) => {
+              const s = sub.trim();
+              if (!s) return;
+              const lvl = detectHeadingLevelForLine(s, blocks.length === 0);
+              blocks.push(lvl ? { type: 'heading', headingLevel: lvl, text: s } : { type: 'paragraph', text: s });
+            });
+          }
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return;
+        const el = node as HTMLElement;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'hr') {
+          blocks.push({ type: 'hr', text: '' });
+          return;
+        }
+        if (tag === 'table') {
+          blocks.push({ type: 'table', text: (el.textContent || '').trim(), rawHtml: el.outerHTML });
+          return;
+        }
+        if (tag === 'h1') return pushHeadingOrPara(el, 1);
+        if (tag === 'h2') return pushHeadingOrPara(el, 2);
+        if (tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') return pushHeadingOrPara(el, 3);
+        if (tag === 'p' || tag === 'blockquote' || tag === 'pre') {
+          const innerBreaks = el.querySelectorAll('p, h1, h2, h3, h4, h5, h6').length > 0;
+          if (innerBreaks) return walk(el);
+          // إذا احتوى <p> على <br> نفصل الأسطر إذا كانت فقرات مستقلة
+          const rawParts = el.innerHTML
+            .split(/<br\s*\/?>/gi)
+            .map((frag) => frag.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\u0640+/g, '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (rawParts.length <= 1) {
+            return pushHeadingOrPara(el);
+          }
+          rawParts.forEach((part) => {
+            if (/^[-=_]{3,}$/.test(part)) {
+              blocks.push({ type: 'hr', text: '' });
+            } else {
+              const lvl = detectHeadingLevelForLine(part, blocks.length === 0);
+              blocks.push(lvl ? { type: 'heading', headingLevel: lvl, text: part } : { type: 'paragraph', text: part });
+            }
+          });
+          return;
+        }
+        if (tag === 'ol' || tag === 'ul') {
+          const isOrdered = tag === 'ol';
+          let seq = Math.max(1, parseInt(el.getAttribute('start') || '1', 10) || 1);
+          Array.from(el.children).forEach((ch) => {
+            if (ch.tagName.toLowerCase() === 'li') {
+              const txt = (ch.textContent || '').replace(/\u0640+/g, '').replace(/\s+/g, ' ').trim();
+              if (txt) {
+                const prefixed = isOrdered ? `${seq}. ${txt}` : `• ${txt}`;
+                blocks.push({ type: 'paragraph', text: prefixed });
+                seq++;
+              }
+            }
+          });
+          return;
+        }
+        if (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'main') {
+          const hasBlocks = Boolean(el.querySelector('p, div, h1, h2, h3, h4, h5, h6, ol, ul, table, blockquote, hr'));
+          if (hasBlocks) return walk(el);
+          return pushHeadingOrPara(el);
+        }
+        pushHeadingOrPara(el);
+      });
+    };
+
+    walk(host);
+    if (blocks.length > 0) return blocks;
+  }
+
+  // نص عادي: عزل كل سطر غير فارغ ككتلة مستقلة لمنع اندماج أي فقرتين
+  const lines = input.replace(/\r\n?/g, '\n').split('\n');
+  lines.forEach((line, idx) => {
+    const clean = line.replace(/\u0640+/g, '').replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    if (/^[-=_]{3,}$/.test(clean)) {
+      blocks.push({ type: 'hr', text: '' });
+      return;
+    }
+    const cleanH = clean.replace(/^#{1,3}\s+/, '');
+    const explicitHash = line.trim().match(/^(#{1,3})\s+/);
+    if (explicitHash) {
+      const lvl = Math.min(3, explicitHash[1].length) as 1 | 2 | 3;
+      blocks.push({ type: 'heading', headingLevel: lvl, text: cleanH });
+      return;
+    }
+    const lvl = detectHeadingLevelForLine(cleanH, idx === 0);
+    if (lvl) {
+      blocks.push({ type: 'heading', headingLevel: lvl, text: cleanH });
+    } else {
+      blocks.push({ type: 'paragraph', text: cleanH });
+    }
+  });
+  return blocks;
+}
+
+function detectHeadingLevelForLine(line: string, isFirstLine: boolean): 1 | 2 | 3 | null {
+  const clean = (line || '').trim();
+  if (!clean) return null;
+  const cleanNoTashkeel = clean.replace(/[\u064B-\u065F\u0670]/g, '');
+  if (/^بسم\s+الله\s+الرحمن\s+الرحيم$/.test(cleanNoTashkeel)) return 2;
+  // إذا كان يحتوي على جملة طويلة أو علامة ترقيم جملة وليس عنواناً، هو فقرة
+  if (clean.length > 88 || /[.،؛!؟]$/.test(clean)) return null;
+  // البند الهرمي مع جسم نص طويل يعتبر فقرة محمية بالترقيم وليس عنواناً مستقلاً
+  if (HIERARCHICAL_NUMERIC_DASH_REGEX.test(clean) && clean.length > 48) return null;
+  if (/^(?:أولاً|أولا|ثانياً|ثانيا|ثالثاً|ثالثا|رابعاً|رابعا|خامساً|خامسا|سادساً|سادسا|سابعاً|سابعا|ثامناً|ثامنا|تاسعاً|تاسعا|عاشراً|عاشرا)\s*[:：]/.test(clean) && clean.length > 52) {
+    return null;
+  }
+  if (isFirstLine && clean.length <= 72 && !/^[0-9٠-٩]/.test(clean)) return 1;
+  if (
+    clean.length <= 72 &&
+    /^(?:الموضوع|العنوان|عريضة|مذكرة|عقد|اتفاقية|لائحة|تقرير|خطاب|قرار|محضر|الخلاصة|النتائج|التوصيات|الطلبات|الخاتمة|مقدمة|التمهيد|الباب|الفصل|المادة|القسم)\b/.test(
+      cleanNoTashkeel
+    )
+  ) {
+    return 2;
+  }
+  if ((clean.endsWith(':') || clean.endsWith('：')) && clean.split(/\s+/).length <= 7) {
+    return 3;
+  }
+  return null;
+}
+
+function buildUnifiedHeadingHtml(level: 1 | 2 | 3, contentHtml: string, centerAlign: boolean = false): string {
+  const spec = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.headings[level];
+  const align = centerAlign ? 'center' : 'right';
+  const borderCss = level <= 2 && !centerAlign
+    ? `border-bottom: ${spec.borderBottomPt}pt solid ${level === 1 ? '#cbd5e1' : '#dbeafe'}; padding-bottom: 3pt;`
+    : '';
+  return `<h${level} dir="rtl" style="direction: rtl; text-align: ${align}; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.headingFontFamily}; font-size: ${spec.sizePt}pt; font-weight: ${spec.weight}; color: ${spec.color}; line-height: ${spec.lineHeight}; margin: ${spec.marginTopPt}pt 0 ${spec.marginBottomPt}pt; ${borderCss} width: 100%; max-width: 100%; box-sizing: border-box;">${contentHtml}</h${level}>`;
+}
+
+function formatHierarchicalPrefixHtml(text: string): string {
+  const trimmed = (text || '').trim();
+  const ordinalMatch = trimmed.match(
+    /^((?:أولاً|أولا|ثانياً|ثانيا|ثالثاً|ثالثا|رابعاً|رابعا|خامساً|خامسا|سادساً|سادسا|سابعاً|سابعا|ثامناً|ثامنا|تاسعاً|تاسعا|عاشراً|عاشرا)\s*[:：]?)\s*(.*)$/
+  );
+  if (ordinalMatch) {
+    const label = ordinalMatch[1];
+    const rest = ordinalMatch[2];
+    return `<strong style="color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.clauseAccentColor}; font-weight: 700;">${label}</strong>${rest ? ' ' + rest : ''}`;
+  }
+  const numDash = trimmed.match(HIERARCHICAL_NUMERIC_DASH_REGEX);
+  if (numDash) {
+    return `<strong style="color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.clauseAccentColor}; font-weight: 700;">\u2066${numDash[1]}\u2069 ${numDash[2]}</strong> ${numDash[3]}`;
+  }
+  return trimmed;
+}
+
+/**
+ * تطبيق ميزة Canva الذكية: «كشيدة لملء السطر» التكيفية حسب نسبة فراغ السطر الأخير (`gapRatio = remainingGap / lineWidth`)
+ * مع عزل حدود كل فقرة مستقلّةً، وضبط عتبتي 70% و 50% (وقابلية عكسهما للاختبار)، والاستثناءات التلقائية.
+ */
+export function applySmartCanvaKashidaToHtml(
+  rawInput: string,
+  options: {
+    level?: CanvaKashidaLevel;
+    lineSpacing?: number;
+    paperSize?: SupportedPaperKey;
+    orientation?: 'portrait' | 'landscape';
+    margins?: string;
+    customMargins?: Partial<UnifiedMargins>;
+    fontSize?: number;
+    fontFamily?: string;
+    adaptiveConfig?: AdaptiveKashidaConfig;
+  } = {}
+): {
+  html: string;
+  text: string;
+  stretchedParagraphs: number;
+  reducedCount: number;
+  boostedCount: number;
+  avgGapRatio: number;
+  configUsed: AdaptiveKashidaConfig;
+} {
+  const {
+    level = 'medium',
+    lineSpacing = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing,
+    paperSize = 'A4',
+    orientation = 'portrait',
+    margins = 'minimum',
+    customMargins,
+    fontSize = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.fontSizePt,
+    fontFamily = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily,
+    adaptiveConfig = loadAdaptiveKashidaConfig(),
+  } = options;
+  const configUsed = sanitizeAdaptiveKashidaConfig(adaptiveConfig);
+
+  const metrics = calculateUnifiedPaperDimensionsAndScale({
+    paperSize,
+    orientation,
+    margins,
+    customMargins,
+    fontSize,
+    fontFamily,
+    lineSpacing,
+  });
+  const lineWidthPx = metrics.printableWidthPx;
+
+  const blocks = isolateParagraphBlocksFromHtmlOrText(rawInput);
+  if (blocks.length === 0) {
+    return {
+      html: '',
+      text: '',
+      stretchedParagraphs: 0,
+      reducedCount: 0,
+      boostedCount: 0,
+      avgGapRatio: 0,
+      configUsed,
+    };
+  }
+
+  let stretchedCount = 0;
+  let reducedCount = 0;
+  let boostedCount = 0;
+  let gapRatioSum = 0;
+  let gapRatioSamples = 0;
+  const htmlParts: string[] = [];
+  const textParts: string[] = [];
+
+  for (const blk of blocks) {
+    if (blk.type === 'hr') {
+      htmlParts.push('<hr style="border: 0; border-top: 1pt solid #cbd5e1; margin: 10pt 0; clear: both;" />');
+      textParts.push('---');
+      continue;
+    }
+    if (blk.type === 'table' && blk.rawHtml) {
+      htmlParts.push(blk.rawHtml);
+      textParts.push(blk.text);
+      continue;
+    }
+    if (blk.type === 'heading') {
+      const lvl = blk.headingLevel || 2;
+      const isBasmalah = /بسم\s+الله\s+الرحمن\s+الرحيم/.test(blk.text.replace(/[\u064B-\u065F\u0670]/g, ''));
+      htmlParts.push(buildUnifiedHeadingHtml(lvl, formatHierarchicalPrefixHtml(blk.text), isBasmalah));
+      textParts.push(blk.text);
+      continue;
+    }
+
+    // عزل حدود الفقرة ومعالجتها ككتلة مستقلة تماماً (مع تنظيف أي تطويل مكرر قبل إعادة الحساب)
+    const numbersFixed = correctArabicNumbersAndAmounts(blk.text).text.replace(/\u0640+/g, '');
+    const isExcluded = isKashidaExcludedBlock(numbersFixed);
+    if (isExcluded) {
+      const isCentered = /بسم\s+الله\s+الرحمن\s+الرحيم|والله\s+ولي\s+التوفيق/.test(
+        numbersFixed.replace(/[\u064B-\u065F\u0670]/g, '')
+      );
+      htmlParts.push(
+        `<p dir="rtl" data-kashida-isolated="true" style="display: block; clear: both; direction: rtl; text-align: ${isCentered ? 'center' : 'right'}; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.color}; line-height: ${lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; width: 100%; max-width: 100%; box-sizing: border-box;">${formatHierarchicalPrefixHtml(numbersFixed)}</p>`
+      );
+      textParts.push(numbersFixed);
+      continue;
+    }
+
+    // حساب نسبة الفراغ المتبقي في السطر الأخير لهذه الفقرة المعزولة (`gapRatio = remainingGap / lineWidth`)
+    const gapMeasure = computeParagraphLastLineGapRatio(numbersFixed, {
+      lineWidthPx,
+      fontSizePt: fontSize,
+      fontFamily,
+      lineSpacing,
+    });
+    const profile = resolveAdaptiveKashidaProfile(
+      gapMeasure.gapRatio,
+      level,
+      configUsed,
+      gapMeasure.lineCount
+    );
+    gapRatioSum += gapMeasure.gapRatio;
+    gapRatioSamples++;
+    if (profile.mode === 'reduced_gentle') reducedCount++;
+    else if (profile.mode === 'balanced_boost') boostedCount++;
+
+    const kashidaParaText = applySmartCanvaKashidaToParagraphText(numbersFixed, level, profile);
+    if (kashidaParaText.includes('\u0640')) {
+      stretchedCount++;
+    }
+    htmlParts.push(
+      `<p dir="rtl" data-canva-kashida="true" data-kashida="${level}" data-kashida-isolated="true" data-kashida-mode="${profile.mode}" data-kashida-gap-ratio="${gapMeasure.gapRatio.toFixed(3)}" style="display: block; clear: both; direction: rtl; text-align: justify; text-justify: kashida; text-align-last: right; unicode-bidi: isolate; word-spacing: ${profile.wordSpacingCss}; letter-spacing: ${profile.letterSpacingCss}; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.color}; line-height: ${lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; width: 100%; max-width: 100%; box-sizing: border-box;">${formatHierarchicalPrefixHtml(kashidaParaText)}</p>`
+    );
+    textParts.push(kashidaParaText);
+  }
+
+  return {
+    html: htmlParts.join(''),
+    text: textParts.join('\n\n'),
+    stretchedParagraphs: stretchedCount,
+    reducedCount,
+    boostedCount,
+    avgGapRatio: gapRatioSamples > 0 ? Math.round((gapRatioSum / gapRatioSamples) * 100) / 100 : 0,
+    configUsed,
+  };
+}
+
+/**
+ * خيارات التنسيق والتصميم وضبط تخطيط الصفحة وفق مقاييس أبعاد الورق
+ */
+export interface PaperLayoutFormattingOptions {
+  alignment?: 'justify' | 'right' | 'center';
+  numberingStyle?: 'ordered' | 'bullet' | 'none';
+  headingLevel?: 1 | 2 | 3 | 'none';
+  tableStyle?: boolean;
+  columnCount?: 1 | 2 | 3;
+  paperSize?: SupportedPaperKey;
+  lineSpacing?: number;
+  applyUnifiedPreset?: boolean;
+}
+
+/**
+ * إزالة الكشيدة والتطويل العشوائي (\u0640) من النص العربي المستورد (مثل الـموضــوع -> الموضوع)
+ * مع الحفاظ التام على التشكيل وتسلسل «لا» والأرقام والترقيم وعلامات HTML.
+ */
+export function stripRandomKashidaAndNormalizeArabic(input: string): string {
+  if (!input) return '';
+  const cleanTextSegment = (seg: string): string =>
+    seg
+      .replace(/([\u0621-\u064A\u066E-\u06D3])\u0640+([\u0621-\u064A\u064B-\u065F\u0670\u066E-\u06D3]?)/g, '$1$2')
+      .replace(/\u0640{2,}/g, '')
+      .replace(/\u0640(?=[\u0621-\u064A\u064B-\u065F\u0670])/g, '');
+
+  if (/<[^>]+>/.test(input)) {
+    return input
+      .split(/(<[^>]+>)/g)
+      .map((part) => (part.startsWith('<') && part.endsWith('>') ? part : cleanTextSegment(part)))
+      .join('');
+  }
+  return cleanTextSegment(input);
+}
+
+/**
+ * تصحيح الأرقام والمبالغ المالية وفواصل الآلاف وتثبيت اتجاهها في النص العربي (RTL)
+ * وحماية الترقيم الهرمي (أولاً، ثانياً، 1 -، 2 -) وصيغ الآلاف (650,000 / 3,360,000 / 1,500,000).
+ */
+export function correctArabicNumbersAndAmounts(rawText: string): {
+  text: string;
+  html: string;
+  correctionsCount: number;
+} {
+  if (!rawText) return { text: '', html: '', correctionsCount: 0 };
+
+  let count = 0;
+  const kashidaCleaned = stripRandomKashidaAndNormalizeArabic(rawText);
+  if (kashidaCleaned !== rawText) count++;
+  const lines = kashidaCleaned.replace(/\r\n?/g, '\n').split('\n');
+  const correctedLines: string[] = [];
+
+  for (const line of lines) {
+    let l = line.trim();
+    if (!l) {
+      correctedLines.push('');
+      continue;
+    }
+
+    // 1. تصحيح فواصل الآلاف المتباعدة أو المكسورة متعددة الخانات (مثل 3 , 360 , 000 -> 3,360,000)
+    const spacedThousands = l.replace(/(\b[0-9٠-٩]{1,3})(?:\s*[,٬]\s*([0-9٠-٩]{3}))+\b/g, (match) => {
+      const normalized = match.replace(/\s*[,٬]\s*/g, ',');
+      if (normalized !== match) count++;
+      return normalized;
+    });
+    if (spacedThousands !== l) {
+      l = spacedThousands;
+    }
+
+    // 2. تصحيح الأرقام المقلوبة في الآلاف فقط عندما تكون من خانة ثلاثية مبدوءة بصفرين + خانة قصيرة (005,12 -> 12,500)
+    const reversedNumberMatch = l.replace(/\b(00[1-9]),([1-9][0-9]{0,2})\b/g, (_, rightPart, leftPart) => {
+      count++;
+      return `${leftPart},${rightPart.split('').reverse().join('')}`;
+    });
+    if (reversedNumberMatch !== l) {
+      l = reversedNumberMatch;
+    }
+
+    // 3. تصحيح مبالغ العملات وتثبيتها بعزل رقمي RTL دون تكسير فواصل الآلاف (650,000 / 3,360,000)
+    const currencyNormalized = l
+      .replace(/([0-9٠-٩]+(?:[,٬.][0-9٠-٩]+)*)\s*(?:ريال\s*سعودي|ر\.س\b)/g, (_, amt) => {
+        count++;
+        return `\u2066${amt}\u2069 ريال سعودي`;
+      })
+      .replace(/([0-9٠-٩]+(?:[,٬.][0-9٠-٩]+)*)\s*(?:درهم|د\.إ)/g, (_, amt) => {
+        count++;
+        return `\u2066${amt}\u2069 درهم`;
+      })
+      .replace(/([0-9٠-٩]+(?:[,٬.][0-9٠-٩]+)*)\s*(?:جنيه|ج\.م)/g, (_, amt) => {
+        count++;
+        return `\u2066${amt}\u2069 جنيه`;
+      })
+      .replace(/([0-9٠-٩]+(?:[,٬.][0-9٠-٩]+)*)\s*(?:دولار|\$)/g, (_, amt) => {
+        count++;
+        return `\u2066${amt}\u2069 دولار`;
+      });
+    if (currencyNormalized !== l) {
+      l = currencyNormalized;
+    }
+
+    // 4. حماية الترقيم الهرمي (أولاً: / ثانياً: / 1 - / 2 -) بدلاً من تحويله أو إفساده
+    const hierarchyProtected = l
+      .replace(/^([0-9٠-٩]{1,3})\s*-\s*(?=\S)/, (_, num) => `${num} - `)
+      .replace(/^(أولا|ثانيا|ثالثا|رابعا|خامسا|سادسا|سابعا|ثامنا|تاسعا|عاشرا)(?!ً)(\s*[:：])?/, (_, w, colon) => {
+        count++;
+        return `${w}ً${colon || ':'}`;
+      });
+    if (hierarchyProtected !== l) {
+      l = hierarchyProtected;
+    }
+
+    // 5. حماية مقطع «لا» من الانعكاس إلى «ال» في العبارات العربية والنظامية
+    const lamAlefProtected = l
+      .replace(/\bفقط\s+ال\s+غير\b/g, () => {
+        count++;
+        return 'فقط لا غير';
+      })
+      .replace(/\bال\s+يجوز\b/g, () => {
+        count++;
+        return 'لا يجوز';
+      })
+      .replace(/\bال\s+مانع\b/g, () => {
+        count++;
+        return 'لا مانع';
+      })
+      .replace(/\bال\s+سيما\b/g, () => {
+        count++;
+        return 'لا سيما';
+      });
+    if (lamAlefProtected !== l) {
+      l = lamAlefProtected;
+    }
+
+    correctedLines.push(l);
+  }
+
+  const finalCleanText = correctedLines.join('\n');
+  const blocks = isolateParagraphBlocksFromHtmlOrText(finalCleanText);
+  const finalHtml = blocks
+    .map((blk) => {
+      if (blk.type === 'heading') {
+        const lvl = blk.headingLevel || 2;
+        const isBasmalah = /بسم\s+الله\s+الرحمن\s+الرحيم/.test(blk.text.replace(/[\u064B-\u065F\u0670]/g, ''));
+        return buildUnifiedHeadingHtml(lvl, formatHierarchicalPrefixHtml(blk.text), isBasmalah);
+      }
+      if (blk.type === 'hr') {
+        return '<hr style="border: 0; border-top: 1pt solid #cbd5e1; margin: 10pt 0;" />';
+      }
+      return `<p dir="rtl" style="direction: rtl; text-align: justify; text-justify: inter-word; line-height: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; unicode-bidi: isolate;">${formatHierarchicalPrefixHtml(blk.text)}</p>`;
+    })
+    .join('');
+
+  return {
+    text: finalCleanText,
+    html: finalHtml || `<p dir="rtl"><br></p>`,
+    correctionsCount: count,
+  };
+}
+
+/**
+ * تطبيق وضبط التنسيق والتصميم وتخطيط الصفحة وفق أبعاد ومقاييس paperDimensions
+ * مع الحزمة الافتراضية الموحدة وعزل حدود الفقرات وحماية الترقيم الهرمي.
+ */
+export function formatHtmlWithPaperLayout(
+  rawInput: string,
+  options: PaperLayoutFormattingOptions = {}
+): { html: string; text: string } {
+  const {
+    alignment = 'justify',
+    numberingStyle = 'none',
+    headingLevel = 'none',
+    tableStyle = false,
+    columnCount = 1,
+    lineSpacing = UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.lineSpacing,
+    applyUnifiedPreset = true,
+  } = options;
+
+  const rawClean = stripRandomKashidaAndNormalizeArabic((rawInput || '').trim());
+  if (!rawClean) return { html: '', text: '' };
+
+  const plainText = rawClean.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const alignStyle =
+    alignment === 'center'
+      ? 'text-align: center;'
+      : alignment === 'right'
+      ? 'text-align: right;'
+      : 'text-align: justify; text-justify: inter-word; text-align-last: right;';
+
+  // 1. تنسيق الجداول إذا كان النمط جدولاً
+  if (tableStyle || (plainText.includes('|') && rawClean.split('\n').length >= 2)) {
+    const lines = rawClean
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const rows = lines.map((l) =>
+      l.includes('|')
+        ? l.replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+        : l.includes(':')
+        ? l.split(':').map((c) => c.trim())
+        : [l]
+    );
+    const maxCols = Math.max(2, ...rows.map((r) => r.length));
+    const headerRow = rows[0] || ['البند', 'البيان'];
+    while (headerRow.length < maxCols) headerRow.push(`عمود ${headerRow.length + 1}`);
+    const bodyRows = rows.slice(1);
+
+    const theadHtml = `<thead><tr style="background-color: #f1f5f9; border-bottom: 1.5pt solid #1e3a8a;">${headerRow
+      .map((h) => `<th dir="rtl" style="direction: rtl; text-align: right; padding: 6pt 10pt; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.headingFontFamily}; font-weight: 700; color: #0f172a; border: 1px solid #cbd5e1; font-size: 11pt;">${h}</th>`)
+      .join('')}</tr></thead>`;
+
+    const tbodyHtml = `<tbody>${bodyRows
+      .map(
+        (r, rIdx) =>
+          `<tr style="background-color: ${rIdx % 2 === 0 ? '#ffffff' : '#f8fafc'};">${Array.from({ length: maxCols }).map(
+            (_, cIdx) => `<td dir="rtl" style="direction: rtl; text-align: right; padding: 5pt 10pt; border: 1px solid #e2e8f0; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: #0f172a; font-size: 10.5pt; line-height: 1.5;">${r[cIdx] || ''}</td>`
+          ).join('')}</tr>`
+      )
+      .join('')}</tbody>`;
+
+    const tableHtml = `<table dir="rtl" style="direction: rtl; width: 100%; max-width: 100%; border-collapse: collapse; margin: 10pt 0; box-sizing: border-box; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily};">${theadHtml}${tbodyHtml}</table>`;
+    return { html: tableHtml, text: plainText };
+  }
+
+  // 2. عزل الفقرات ككتل مستقلة بدلاً من دمج الأسطر
+  const isolatedBlocks = isolateParagraphBlocksFromHtmlOrText(rawClean);
+  const lines = isolatedBlocks.map((b) => b.text).filter(Boolean);
+
+  // 3. تنسيق القوائم الترقيمية أو النقطية فقط عند الطلب الصريح
+  if (numberingStyle === 'ordered') {
+    const listItems = lines
+      .map((l) => l.replace(/^(\d+[\.\-\)]|[-–•*])\s*/, ''))
+      .map((item) => `<li dir="rtl" style="direction: rtl; text-align: right; margin-bottom: 4pt; line-height: ${lineSpacing}; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: #0f172a;">${item}</li>`)
+      .join('');
+    const olHtml = `<ol dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 1.2em; padding-left: 0; margin: 8pt 0; line-height: ${lineSpacing}; width: 100%; max-width: 100%; box-sizing: border-box;">${listItems}</ol>`;
+    return { html: olHtml, text: lines.map((l, idx) => `${idx + 1}. ${l.replace(/^(\d+[\.\-\)]|[-–•*])\s*/, '')}`).join('\n') };
+  }
+
+  if (numberingStyle === 'bullet') {
+    const listItems = lines
+      .map((l) => l.replace(/^(\d+[\.\-\)]|[-–•*])\s*/, ''))
+      .map((item) => `<li dir="rtl" style="direction: rtl; text-align: right; margin-bottom: 4pt; line-height: ${lineSpacing}; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: #0f172a;">${item}</li>`)
+      .join('');
+    const ulHtml = `<ul dir="rtl" style="direction: rtl; text-align: right; list-style-position: inside; padding-right: 1.2em; padding-left: 0; margin: 8pt 0; line-height: ${lineSpacing}; width: 100%; max-width: 100%; box-sizing: border-box;">${listItems}</ul>`;
+    return { html: ulHtml, text: lines.map((l) => `• ${l.replace(/^(\d+[\.\-\)]|[-–•*])\s*/, '')}`).join('\n') };
+  }
+
+  // 4. تحويل مباشر لمستوى عنوان صريح
+  if (headingLevel === 1 || headingLevel === 2 || headingLevel === 3) {
+    const hHtml = buildUnifiedHeadingHtml(headingLevel, plainText, alignment === 'center');
+    return { html: hHtml, text: plainText };
+  }
+
+  // 5. بناء الفقرات والعناوين المعزولة وفق الحزمة الموحدة مع حماية الترقيم الهرمي والأرقام
+  const bodyFontCss = applyUnifiedPreset ? `font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.color};` : '';
+  const paragraphsHtml = isolatedBlocks
+    .map((blk) => {
+      if (blk.type === 'hr') {
+        return '<hr style="border: 0; border-top: 1pt solid #cbd5e1; margin: 10pt 0;" />';
+      }
+      if (blk.type === 'heading' && applyUnifiedPreset) {
+        const lvl = blk.headingLevel || 2;
+        const isBasmalah = /بسم\s+الله\s+الرحمن\s+الرحيم/.test(blk.text.replace(/[\u064B-\u065F\u0670]/g, ''));
+        return buildUnifiedHeadingHtml(lvl, formatHierarchicalPrefixHtml(blk.text), isBasmalah || alignment === 'center');
+      }
+      const fixedText = correctArabicNumbersAndAmounts(blk.text).text || blk.text;
+      const isCenteredClosing = /بسم\s+الله\s+الرحمن\s+الرحيم|والله\s+ولي\s+التوفيق/.test(
+        fixedText.replace(/[\u064B-\u065F\u0670]/g, '')
+      );
+      const effectiveAlign = isCenteredClosing ? 'text-align: center;' : alignStyle;
+      return `<p dir="rtl" style="direction: rtl; ${effectiveAlign} ${bodyFontCss} line-height: ${lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; width: 100%; max-width: 100%; box-sizing: border-box; unicode-bidi: isolate;">${formatHierarchicalPrefixHtml(fixedText)}</p>`;
+    })
+    .join('');
+
+  if (columnCount && columnCount > 1) {
+    const colHtml = `<div class="word-newspaper-columns" data-newspaper-columns="${columnCount}" dir="rtl" style="direction: rtl; column-count: ${columnCount}; column-gap: 1.4em; width: 100%; max-width: 100%; box-sizing: border-box; text-align: justify; line-height: ${lineSpacing};">${paragraphsHtml}</div>`;
+    return { html: colHtml, text: lines.join('\n\n') };
+  }
+
+  return { html: paragraphsHtml, text: lines.join('\n\n') };
+}
+
+/**
+ * اقتراح وضبط تخطيط صفحة متناسق وفق أبعاد الورق الفعلية في paperDimensions
+ */
+export function suggestPageLayoutForPaper(
+  paperSize?: string,
+  rawText: string = ''
+): { html: string; text: string; summaryNote: string } {
+  const key = normalizePaperSize(paperSize);
+  const spec = UNIFIED_PAPER_SIZES[key];
+  const wordCount = rawText.trim() ? rawText.trim().split(/\s+/).filter(Boolean).length : 0;
+  const recommendedLineSpacing = spec.widthMm <= 160 ? 1.45 : spec.widthMm >= 250 ? 1.7 : 1.6;
+  const recommendedColumns: 1 | 2 = spec.widthMm >= 250 && wordCount > 80 ? 2 : 1;
+
+  const formatted = formatHtmlWithPaperLayout(rawText, {
+    alignment: 'justify',
+    paperSize: key,
+    lineSpacing: recommendedLineSpacing,
+    columnCount: recommendedColumns,
+    applyUnifiedPreset: true,
+  });
+
+  const summaryNote = `تم ضبط تخطيط ورقة ${spec.id} (${spec.widthMm}×${spec.heightMm} مم — تباعد ${recommendedLineSpacing}${recommendedColumns > 1 ? ' — عمودان' : ''}) ✓`;
+  return {
+    html: formatted.html,
+    text: formatted.text,
+    summaryNote,
+  };
+}
+

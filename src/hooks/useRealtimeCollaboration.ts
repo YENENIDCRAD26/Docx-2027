@@ -1,6 +1,8 @@
 import { useEffect, useState, useMemo } from 'react';
+import { Capacitor } from '@capacitor/core';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
+import { isOfflineModeActive, subscribeOfflineMode } from '../services/offlineModeManager';
 
 export interface Collaborator {
   id: string;
@@ -12,6 +14,13 @@ export interface Collaborator {
 export const useRealtimeCollaboration = (documentId: string = 'default-doc') => {
   const [activeUsers, setActiveUsers] = useState<Collaborator[]>([]);
   const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [isOffline, setIsOffline] = useState<boolean>(() => isOfflineModeActive());
+
+  useEffect(() => {
+    return subscribeOfflineMode((status) => {
+      setIsOffline(status.isOffline);
+    });
+  }, []);
 
   // Generate consistent user identity for presence tracking
   const localUser = useMemo(() => {
@@ -26,6 +35,13 @@ export const useRealtimeCollaboration = (documentId: string = 'default-doc') => 
   }, []);
 
   useEffect(() => {
+    // Do not attempt localhost/preview WebSocket loops on native Android APK or when offline
+    if (Capacitor.isNativePlatform() || isOffline) {
+      setIsConnected(false);
+      setActiveUsers([localUser]);
+      return;
+    }
+
     // 1. Create Yjs document
     const ydoc = new Y.Doc();
     
@@ -71,7 +87,7 @@ export const useRealtimeCollaboration = (documentId: string = 'default-doc') => 
       }
       ydoc.destroy();
     };
-  }, [documentId, localUser]);
+  }, [documentId, localUser, isOffline]);
 
   return { activeUsers, isConnected, localUser };
 };

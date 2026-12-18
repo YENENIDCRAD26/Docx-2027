@@ -89,6 +89,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   const [filename, setFilename] = useState(documentTitle);
   const [saveAsDefault, setSaveAsDefault] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [activeAction, setActiveAction] = useState<'export' | 'share' | null>(null);
+  const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
 
   // Page range options (تحديد الصفحات المراد تصديرها)
   const [pageRangeMode, setPageRangeMode] = useState<'all' | 'current' | 'custom'>('all');
@@ -104,6 +106,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setFilename(documentTitle);
+    setExportProgress(null);
+    setActiveAction(null);
     if (type === 'word' && wordState) {
       const w = wordState as any;
       const hasEdge = Boolean(w.marginTopBottom || w.marginLeftRight);
@@ -203,6 +207,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
 
   const handleExport = async () => {
     setIsExporting(true);
+    setActiveAction('export');
+    setExportProgress(null);
     try {
       if (saveAsDefault) {
         try {
@@ -249,6 +255,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           pageRangeMode,
           customPageRange: pageRangeMode === 'custom' ? customPageRange : undefined,
           currentPage: wordState?.currentPage || 1,
+          onProgress: (current, total) => setExportProgress({ current, total }),
         },
         filename
       );
@@ -257,11 +264,15 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
       console.error('PDF export failed:', err);
     } finally {
       setIsExporting(false);
+      setActiveAction(null);
+      setExportProgress(null);
     }
   };
 
   const handleSharePdf = async () => {
     setIsExporting(true);
+    setActiveAction('share');
+    setExportProgress(null);
     try {
       const passwordOptions = enablePassword && pdfPassword.trim() ? {
         enabled: true,
@@ -292,6 +303,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
         pageRangeMode,
         customPageRange: pageRangeMode === 'custom' ? customPageRange : undefined,
         currentPage: wordState?.currentPage || 1,
+        onProgress: (current, total) => setExportProgress({ current, total }),
       };
       const cleanName = filename.trim() || documentTitle;
       if (type === 'word' && wordState) {
@@ -310,6 +322,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
       }
     } finally {
       setIsExporting(false);
+      setActiveAction(null);
+      setExportProgress(null);
     }
   };
 
@@ -896,8 +910,21 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
               disabled={isExporting}
               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:from-emerald-500 hover:to-teal-500 transition-colors disabled:opacity-50 cursor-pointer"
             >
-              <Share2 className="h-4 w-4" />
-              <span>مشاركة PDF 📤</span>
+              {activeAction === 'share' && isExporting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>
+                    {exportProgress
+                      ? `جارٍ التجهيز (${exportProgress.current}/${exportProgress.total})...`
+                      : 'جارٍ التجهيز...'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-4 w-4" />
+                  <span>مشاركة PDF 📤</span>
+                </>
+              )}
             </button>
             <button
               type="button"
@@ -906,10 +933,14 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
               disabled={isExporting}
               className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-red-700 transition-colors disabled:opacity-50 cursor-pointer"
             >
-              {isExporting ? (
+              {activeAction === 'export' && isExporting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>جارٍ المعالجة...</span>
+                  <span>
+                    {exportProgress
+                      ? `جارٍ التجهيز (${exportProgress.current}/${exportProgress.total})...`
+                      : 'جارٍ المعالجة...'}
+                  </span>
                 </>
               ) : (
                 <>

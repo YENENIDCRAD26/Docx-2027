@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { htmlToPlainEditableText, plainTextToPrintHtml, sanitizeAiPrintHtml } from '../src/utils/aiHtmlSanitizer';
+import { stripRandomKashidaAndNormalizeArabic } from '../src/utils/paperDimensions';
 
 export interface WordAiRequest {
   action:
@@ -14,6 +15,12 @@ export interface WordAiRequest {
     | 'tashkeel'
     | 'summarize'
     | 'expand'
+    | 'correct_numbers'
+    | 'excel_formula'
+    | 'excel_explain_formula'
+    | 'excel_clean_data'
+    | 'excel_smart_fill'
+    | 'excel_analyze'
     | 'draft'
     | 'continue'
     | 'extract'
@@ -36,13 +43,16 @@ export interface WordAiResponse {
 const STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION = `أنت محرر ومصمم مستندات Word عربي احترافي رفيع المستوى.
 يجب عليك الالتزام الصارم بجميع القواعد التالية في المخرجات:
 1. أرجع المخرجات بصيغة HTML منسق جاهز للطباعة مباشرة داخل محرر مستندات Word فقط (بدون علامات <html> أو <head> أو <body> أو <style> وبدون تغليف Markdown مثل \`\`\`html).
-2. التزم التزاماً تاماً باللغة العربية الفصحى الرصينة واتجاه القراءة من اليمين إلى اليسار (dir="rtl").
-3. استخدم الوسوم والأنماط التالية بدقة:
-   - للعناوين الرئيسية والفرعية: <h2 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 14pt; margin: 10pt 0 6pt;"> أو <h3 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 12.5pt; margin: 8pt 0 4pt;">
-   - للفقرات النصية: <p dir="rtl" style="direction: rtl; text-align: justify; line-height: 1.6; margin-bottom: 6pt;">
-   - للقوائم المرقمة والنقطية: <ol dir="rtl" style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"> أو <ul dir="rtl" style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"> مع عناصر <li>
-   - للجداول: <table dir="rtl" style="width: 100%; border-collapse: collapse; direction: rtl; margin: 8pt 0; font-size: 11pt;"> مع خلايا رؤوس <th> بإطار واضح (border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: bold;) وخلايا <td> بإطار واضح (border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: right;).
-4. حافظ بدقة تامة على جميع الأسماء والأرقام والتواريخ والمبالغ المالية الواردة في النص دون تحريف أو حذف، وأعد النتيجة المنسقة مباشرة دون أي مقدمات أو شروحات جانبية.`;
+2. التزم التزاماً تاماً باللغة العربية الفصحى الرصينة واتجاه القراءة من اليمين إلى اليسار (dir="rtl" و unicode-bidi: isolate).
+3. طبّق الحزمة الافتراضية الموحدة بدقة:
+   - العناوين البارزة (بتدرج نقطي وسماكة ولون رسمي):
+     * <h1>: font-size: 16pt; font-weight: 700; color: #0f172a;
+     * <h2>: font-size: 14pt; font-weight: 700; color: #1e3a8a;
+     * <h3>: font-size: 12.5pt; font-weight: 700; color: #1e293b;
+   - الفقرات النصية المعزولة (لا تدمج فقرتين متجاورتين أبداً): <p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; unicode-bidi: isolate; line-height: 1.6; margin-top: 0pt; margin-bottom: 6pt;">
+   - حماية الترقيم الهرمي كما هو دون حذف أو تحويل (أولاً، ثانياً، ثالثاً، 1 -، 2 -).
+   - للجداول: <table dir="rtl" style="width: 100%; border-collapse: collapse; direction: rtl; margin: 8pt 0; font-size: 11pt;"> مع خلايا رؤوس <th> وخلايا <td> بإطار واضح.
+4. حافظ بدقة تامة على جميع الأسماء والأرقام وفواصل الآلاف (مثل 650,000 و 3,360,000 و 1,500,000) والتواريخ والمبالغ المالية دون تحريف أو عكس، وأعد النتيجة مباشرة دون مقدمات.`;
 
 function getGeminiClient(): GoogleGenAI {
   const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
@@ -64,9 +74,38 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+async function generateWithRetry(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0],
+  maxRetries: number = 2
+) {
+  let lastErr: any;
+  const delays = [450, 950];
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await ai.models.generateContent(params);
+    } catch (err: any) {
+      lastErr = err;
+      const status = err?.status || err?.statusCode || 0;
+      const msg = String(err?.message || '');
+      const isTransient =
+        status === 503 ||
+        status === 429 ||
+        status === 502 ||
+        /503|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|try again/i.test(msg);
+      if (!isTransient || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, delays[attempt] ?? 950));
+    }
+  }
+  throw lastErr;
+}
+
 function buildHtmlResponse(rawModelOutput: string, action: string, extraMeta: Record<string, any> = {}): WordAiResponse {
-  const resultHtml = sanitizeAiPrintHtml(rawModelOutput);
-  const result = htmlToPlainEditableText(resultHtml);
+  const kashidaCleaned = stripRandomKashidaAndNormalizeArabic(rawModelOutput);
+  const resultHtml = sanitizeAiPrintHtml(kashidaCleaned);
+  const result = stripRandomKashidaAndNormalizeArabic(htmlToPlainEditableText(resultHtml));
   return {
     result,
     resultHtml,
@@ -88,7 +127,7 @@ export async function processWordAiRequest(req: WordAiRequest): Promise<WordAiRe
       case 'rewrite': {
         const stylePrompts: Record<string, string> = {
           legal:
-            'أعد صياغة النص التالي بأسلوب قضائي وقانوني رصين ومحكم يتناسب مع اللوائح والمرافعات والطلبات القضائية، مع الحفاظ التام على جميع الأسماء والأرقام والتواريخ والمطالبات المالية وتنسيقه في HTML متكامل جاهز للطباعة.',
+            'أعد صياغة النص التالي بأسلوب قضائي وقانوني رصين ومحكم يتناسب مع اللوائح والمرافعات والطلبات القضائية، مع الحفاظ التام على جميع الأسماء والأرقام وفواصل الآلاف والترقيم الهرمي (أولاً، ثانياً، 1 -، 2 -) وعزل كل فقرة، وتنسيقه في HTML متكامل جاهز للطباعة.',
           formal:
             'أعد صياغة النص التالي بأسلوب رسمي إداري واضح ومحكم لغوياً يتوافق مع الخطابات والوثائق الحكومية والرسمية، منسقاً في فقرات وعناوين HTML جاهزة للطباعة.',
           eloquent:
@@ -104,7 +143,7 @@ export async function processWordAiRequest(req: WordAiRequest): Promise<WordAiRe
           throw Object.assign(new Error('يرجى تحديد نص أو كتابة محتوى في المستند أولاً.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `${instruction}\n\nسياق المستند:\n"""\n${(req.documentContext || '').slice(0, 4000)}\n"""\n\nالنص المطلوب معالجته:\n"""\n${targetText}\n"""`,
           config: {
@@ -124,9 +163,9 @@ export async function processWordAiRequest(req: WordAiRequest): Promise<WordAiRe
           throw Object.assign(new Error('يرجى تحديد نص أو كتابة محتوى في المستند أولاً.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
-          contents: `حسّن النص التالي لغوياً وأسلوبياً مع تصحيح الأخطاء الإملائية والنحوية وضبط علامات الترقيم وترابط الجمل مع الحفاظ الكامل على الأسماء والأرقام والتواريخ، وأخرجه بصيغة HTML منسق جاهز للطباعة:\n\n"""\n${targetText}\n"""`,
+          contents: `حسّن النص التالي لغوياً وأسلوبياً مع تصحيح الأخطاء الإملائية والنحوية وضبط علامات الترقيم وترابط الجمل مع عزل كل فقرة مستقلّةً والحفاظ التام على الترقيم الهرمي (أولاً، ثانياً، 1 -، 2 -) والأرقام وفواصل الآلاف، وأخرجه بصيغة HTML منسق RTL:\n\n"""\n${targetText}\n"""`,
           config: {
             systemInstruction: STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION,
           },
@@ -144,16 +183,16 @@ export async function processWordAiRequest(req: WordAiRequest): Promise<WordAiRe
           throw Object.assign(new Error('يرجى تحديد نص أو كتابة محتوى في المستند أولاً.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
-          contents: `أعد تنظيم وتنسيق فقرات النص التالي بشكل احترافي: قسّمه إلى عناوين فرعية واضحة <h3> وفقرات متوازنة <p style="text-align: justify; line-height: 1.6;"> وقوائم مرقمة <ol> عند اللزوم، مع ضبط علامات الترقيم العربية واتجاه RTL دون حذف أي معلومات:\n\n"""\n${targetText}\n"""`,
+          contents: `حسّن وضع وتنسيق فقرات النص التالي وفق الحزمة الافتراضية الموحدة: اعزل كل فقرة في وسم <p> مستقل دون دمج فقرتين، وأبرز العناوين بتدرج رسمي <h1>/<h2>/<h3>، واحمِ الترقيم الهرمي (أولاً، ثانياً، 1 -، 2 -) والأرقام وفواصل الآلاف دون تغيير أو حذف:\n\n"""\n${targetText}\n"""`,
           config: {
             systemInstruction: STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION,
           },
         });
 
         return buildHtmlResponse(response.text || targetText, 'format_paragraphs', {
-          summaryNote: 'تم تحسين وتنسيق الفقرات عبر Gemini AI بصيغة HTML احترافية ✓',
+          summaryNote: 'تم تحسين وضع الفقرات وتنسيقها بالحزمة الافتراضية الموحدة ✓',
         });
       }
 
@@ -163,7 +202,7 @@ export async function processWordAiRequest(req: WordAiRequest): Promise<WordAiRe
           throw Object.assign(new Error('يرجى تحديد النص أو كتابة بيانات الجدول المطلوب إنشاؤه.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `حوّل البيانات أو النص التالي إلى جدول HTML احترافي منسق بالكامل باتجاه RTL مع عنوان <h3> وترويسة <thead> واضحة وصفوف منظمة <tbody> وحدود ظاهرة لجميع الخلايا (border: 1px solid ...):\n\n"""\n${targetText}\n"""`,
           config: {
@@ -182,7 +221,7 @@ export async function processWordAiRequest(req: WordAiRequest): Promise<WordAiRe
           throw Object.assign(new Error('يرجى تحديد نص أو كتابة محتوى في المستند أولاً.'), { statusCode: 400 });
         }
 
-        const cleaned = targetText
+        const cleaned = stripRandomKashidaAndNormalizeArabic(targetText)
           .replace(/\r\n/g, '\n')
           .replace(/\u00A0/g, ' ')
           .replace(/[ \t\u200B\u200C\u200D]{2,}/g, ' ')
@@ -233,7 +272,7 @@ ${userCommand}
 ${(req.documentContext || '').slice(0, 4000)}
 """`;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: promptContents,
           config: {
@@ -252,7 +291,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى تحديد نص للتدقيق اللغوي أولاً.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `دقق النص التالي لغوياً وإملائياً ونحوياً وصحح الهمزات والتاء المربوطة وعلامات الترقيم مع الحفاظ على المعنى والأسماء والأرقام وإخراجه بصيغة HTML منسق RTL:\n\n"""\n${targetText}\n"""`,
           config: {
@@ -271,7 +310,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى تحديد نص لإعادة هيكلته أولاً.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `أعد هيكلة النص التالي إلى عناوين رئيسية وفرعية <h2>/<h3> وفقرات <p> متسلسلة وقوائم مرقمة <ol> منظمة (الوقائع، الأسانيد، الخلاصة والطلبات) دون حذف أي بيانات أو أسماء أو أرقام:\n\n"""\n${targetText}\n"""`,
           config: {
@@ -290,7 +329,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى تحديد نص لضبط تشكيله أولاً.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `اضبط النص العربي التالي بالشكل التام والصحيح نحوياً ودلالياً (حركات الحروف والإعراب والتنوين والشدات)، مع الحفاظ على الكلمات وإخراجه بصيغة فقرات HTML منسقة RTL:\n\n"""\n${targetText}\n"""`,
           config: {
@@ -309,7 +348,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى تحديد نص أو وجود محتوى في الصفحة لتلخيصه.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `لخّص النص التالي في ملخص تنفيذي مركز مع عنوان <h3> وفقرة موجزة ثم قائمة مرقمة <ol> بأبرز النقاط والوقائع والطلبات بصيغة HTML منسقة RTL:\n\n"""\n${targetText}\n"""`,
           config: {
@@ -328,7 +367,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى تحديد فقرة أو نص لتوسيعه.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `قم بتوسيع وتفصيل الفقرة التالية بإثراء الحجج والأسانيد المنطقية والموضوعية مع المحافظة على التناسق وإخراج النتيجة بفقرات HTML منسقة RTL:\n\n"""\n${targetText}\n"""`,
           config: {
@@ -347,7 +386,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى كتابة نص ليتم إكماله.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `أكمل النص التالي بفقرة أو فقرتين متصلتين بالسياق مباشرة وبصياغة عربية رصينة في HTML <p> منسق RTL (أعطِ فقط التكملة الجديدة دون تكرار النص السابق):\n\n"""\n${targetText.slice(-1500)}\n"""`,
           config: {
@@ -382,7 +421,7 @@ ${(req.documentContext || '').slice(0, 4000)}
 
         const selectedCategoryDesc = categoryDescriptions[req.category || 'custom'] || categoryDescriptions.custom;
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `قم بصياغة وتوليد ${selectedCategoryDesc} استناداً إلى المطلوب التالي وبصيغة HTML منسق جاهز للطباعة RTL:\n\nالمطلوب:\n"""\n${userPrompt}\n"""\n\nسياق المستند الحالي:\n"""\n${(req.documentContext || '').slice(-1500)}\n"""`,
           config: {
@@ -402,7 +441,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           throw Object.assign(new Error('يرجى إدخال نص لاستخراج البيانات منه.'), { statusCode: 400 });
         }
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `استخرج من المستند التالي الأطراف والمبالغ المالية والتواريخ والطلبات الجوهرية واعرضها في جدول HTML منسق RTL مع عناوين <h3> وقائمة ملخصة:\n\n"""\n${targetText}\n"""`,
           config: {
@@ -425,7 +464,7 @@ ${(req.documentContext || '').slice(0, 4000)}
           .map((m) => `${m.role === 'user' ? 'المستخدم' : 'المساعد'}: ${m.content}`)
           .join('\n');
 
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `سياق المستند الحالي:\n"""\n${(req.documentContext || '').slice(0, 10000)}\n"""\n\nسجل المحادثة:\n${historyFormatted}\n\nطلب المستخدم:\n${userPrompt}`,
           config: {
@@ -435,6 +474,39 @@ ${(req.documentContext || '').slice(0, 4000)}
 
         return buildHtmlResponse(response.text || '', 'chat', {
           summaryNote: 'تمت الإجابة وتجهيز الصياغة عبر Gemini AI ✓',
+        });
+      }
+
+      case 'excel_formula':
+      case 'excel_explain_formula':
+      case 'excel_clean_data':
+      case 'excel_smart_fill':
+      case 'excel_analyze': {
+        const targetText = req.text?.trim() || req.documentContext?.trim() || '';
+        const prompt = req.prompt?.trim() || '';
+        const taskLabels: Record<string, string> = {
+          excel_formula: 'توليد صيغة إكسل دقيقة (SUM/AVERAGE/IF/VLOOKUP/COUNTIF)',
+          excel_explain_formula: 'شرح المعادلات واكتشاف أخطاء الصيغ وتصحيحها',
+          excel_clean_data: 'تنظيف البيانات وإزالة التكرار وتنسيق الأرقام والعملات',
+          excel_smart_fill: 'اقتراح التعبئة الذكية للخلايا والصفوف والأعمدة',
+          excel_analyze: 'تلخيص الجدول واستخراج الأنماط واقتراح الرسم البياني المناسب',
+        };
+        const response = await generateWithRetry(ai, {
+          model,
+          contents: `أنت خبير جداول Excel وبيانات مالية وإحصائية باللغة العربية.
+المهمة المطلوبة: ${taskLabels[req.action] || req.action}
+الطلب الخاص (إن وجد): ${prompt || 'تحليل وتنفيذ وفق بيانات النطاق'}
+بيانات النطاق / الخلايا:
+"""
+${targetText.slice(0, 6000)}
+"""
+أعد الإجابة بصيغة HTML عربي RTL مختصرة ومنظمة في جدول HTML يوضح الخلايا/الصيغة/النتيجة أو التوصية بدقة.`,
+          config: {
+            systemInstruction: STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION,
+          },
+        });
+        return buildHtmlResponse(response.text || targetText, req.action, {
+          summaryNote: `تم تنفيذ (${taskLabels[req.action]}) عبر Gemini AI ✓`,
         });
       }
 

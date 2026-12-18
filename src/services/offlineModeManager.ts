@@ -97,19 +97,50 @@ export async function getOfflineStorageStats(): Promise<{
   try {
     let count = 0;
     let bytes = 0;
+    const seenIds = new Set<string>();
+
     await localforage.iterate((val: any, key) => {
       if (key.startsWith('doc_')) {
         count++;
-        if (typeof val?.content === 'string') {
-          bytes += val.content.length * 2;
+        if (val?.docId) seenIds.add(String(val.docId));
+        if (val?.title) seenIds.add(String(val.title));
+        const contentStr =
+          (typeof val?.content === 'string' && val.content) ||
+          (typeof val?.wordState?.contentHtml === 'string' && val.wordState.contentHtml) ||
+          '';
+        if (contentStr) {
+          bytes += contentStr.length * 2;
+        } else if (val?.excelState) {
+          try {
+            bytes += JSON.stringify(val.excelState).length * 2;
+          } catch {}
         }
       }
     });
 
+    try {
+      const rawLocal = localStorage.getItem('office_local_documents');
+      if (rawLocal) {
+        const list = JSON.parse(rawLocal);
+        if (Array.isArray(list)) {
+          for (const doc of list) {
+            if (!doc) continue;
+            const idKey = String(doc.id || doc.title || '');
+            if (idKey && seenIds.has(idKey)) continue;
+            if (doc.title && seenIds.has(String(doc.title))) continue;
+            count++;
+            if (idKey) seenIds.add(idKey);
+            const html = doc.wordState?.contentHtml || doc.content || '';
+            bytes += html ? String(html).length * 2 : 2048;
+          }
+        }
+      }
+    } catch {}
+
     const lastTime = localStorage.getItem('last_local_save_time');
     return {
       documentsCount: count,
-      totalSizeEstimatedKb: Math.round(bytes / 1024),
+      totalSizeEstimatedKb: Math.max(count > 0 ? 1 : 0, Math.round(bytes / 1024)),
       lastOfflineSaveTime: lastTime,
     };
   } catch {

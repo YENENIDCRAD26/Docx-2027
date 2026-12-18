@@ -1,5 +1,7 @@
 import type { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas-pro';
+import { Capacitor } from '@capacitor/core';
+import { isOfflineModeActive } from '../services/offlineModeManager';
 
 import {
   PDF_TEXT_PAGE_QUALITY,
@@ -73,6 +75,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 async function fetchValidAmiriFontBase64(): Promise<string | null> {
   if (cachedAmiriBase64) return cachedAmiriBase64;
   if (amiriFontUnavailable) return null;
+  if (isOfflineModeActive() || Capacitor.isNativePlatform()) return null;
   if (pendingAmiriFetch) return pendingAmiriFetch;
 
   pendingAmiriFetch = (async () => {
@@ -147,6 +150,9 @@ export async function renderDomSheetToVectorPdf(
     backgroundColor?: string;
     isGrayscale?: boolean;
     renderCanvas?: (element: HTMLElement, opts?: any) => Promise<HTMLCanvasElement>;
+    precomputedInlineFontCss?: string;
+    precomputedExtraDocCss?: string;
+    imageDataUriCache?: Map<string, string>;
   }
 ): Promise<void> {
   const widthMm = options.widthMm;
@@ -158,7 +164,7 @@ export async function renderDomSheetToVectorPdf(
   );
   const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
   const scale = hasImagesOrGraphics
-    ? (isMobile ? 2.5 : PDF_IMAGE_PAGE_SCALE)
+    ? (isMobile ? 2.4 : PDF_IMAGE_PAGE_SCALE)
     : PDF_TEXT_PAGE_SCALE;
   const jpegQuality = hasImagesOrGraphics
     ? PDF_IMAGE_PAGE_QUALITY
@@ -172,6 +178,9 @@ export async function renderDomSheetToVectorPdf(
       scale,
       backgroundColor: options.backgroundColor || '#ffffff',
       copyDocumentStyles: true,
+      precomputedInlineFontCss: options.precomputedInlineFontCss,
+      precomputedExtraDocCss: options.precomputedExtraDocCss,
+      imageDataUriCache: options.imageDataUriCache,
     });
   } else {
     canvas = await html2canvas(sheetEl, {
@@ -186,9 +195,40 @@ export async function renderDomSheetToVectorPdf(
     });
   }
 
-  // Optimized JPEG compression targeting ~200 KB for text pages while keeping image pages high fidelity
-  const imgData = canvas.toDataURL('image/jpeg', jpegQuality);
-  pdf.addImage(imgData, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+  // Binary JPEG encoding avoids redundant base64 encode+decode roundtrips inside jsPDF
+  const jpegBytes = await new Promise<Uint8Array | null>((resolve) => {
+    try {
+      canvas.toBlob(
+        async (blob) => {
+          if (!blob) {
+            resolve(null);
+            return;
+          }
+          try {
+            const buf = await blob.arrayBuffer();
+            resolve(new Uint8Array(buf));
+          } catch {
+            resolve(null);
+          }
+        },
+        'image/jpeg',
+        jpegQuality
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+
+  if (jpegBytes && jpegBytes.byteLength > 0) {
+    pdf.addImage(jpegBytes, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+  } else {
+    const imgData = canvas.toDataURL('image/jpeg', jpegQuality);
+    pdf.addImage(imgData, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+  }
+
+  // Release backing canvas bitmap memory promptly on multi-page mobile exports
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 /**

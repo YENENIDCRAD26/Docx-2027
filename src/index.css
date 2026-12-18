@@ -160,7 +160,7 @@ body {
 .print-worksheet-content,
 .print-page-sheet,
 .print-preview-export-sheet {
-  letter-spacing: 0 !important;
+  letter-spacing: var(--letter-spacing, 0px);
   font-variant-ligatures: normal common-ligatures contextual;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   text-rendering: auto;
@@ -328,26 +328,47 @@ body {
   clear: both !important;
   max-width: 100% !important;
   box-sizing: border-box !important;
-  margin-top: 4pt !important;
-  margin-bottom: 6pt !important;
-  margin-right: 0 !important;
-  margin-left: 0 !important;
-  padding-right: 24px !important;
-  padding-left: 0 !important;
+  margin-top: 4pt;
+  margin-bottom: 6pt;
+  margin-right: 0;
+  margin-left: 0;
+  padding-right: 26px;
+  padding-left: 0;
   list-style-position: outside !important;
-  direction: rtl !important;
+  direction: rtl;
   text-align: right;
   unicode-bidi: isolate;
+}
+
+[data-doc-editor="true"] ol ol,
+[data-doc-editor="true"] ol ul,
+[data-doc-editor="true"] ul ol,
+[data-doc-editor="true"] ul ul {
+  margin-top: 2pt;
+  margin-bottom: 2pt;
+  padding-right: 22px;
 }
 
 [data-doc-editor="true"][dir="ltr"] ol,
 [data-doc-editor="true"][dir="ltr"] ul,
 [data-doc-editor="true"] ol[data-explicit-dir="ltr"],
 [data-doc-editor="true"] ul[data-explicit-dir="ltr"] {
-  direction: ltr !important;
+  direction: ltr;
   text-align: left;
-  padding-left: 24px !important;
-  padding-right: 0 !important;
+  padding-left: 26px;
+  padding-right: 0;
+}
+
+[data-doc-editor="true"][dir="ltr"] ol ol,
+[data-doc-editor="true"][dir="ltr"] ol ul,
+[data-doc-editor="true"][dir="ltr"] ul ol,
+[data-doc-editor="true"][dir="ltr"] ul ul,
+[data-doc-editor="true"] ol[data-explicit-dir="ltr"] ol,
+[data-doc-editor="true"] ol[data-explicit-dir="ltr"] ul,
+[data-doc-editor="true"] ul[data-explicit-dir="ltr"] ol,
+[data-doc-editor="true"] ul[data-explicit-dir="ltr"] ul {
+  padding-left: 22px;
+  padding-right: 0;
 }
 
 [data-doc-editor="true"] ol {
@@ -366,12 +387,12 @@ body {
 [data-doc-editor="true"] li {
   display: list-item !important;
   clear: both !important;
-  margin-top: 2pt !important;
-  margin-bottom: 3pt !important;
+  margin-top: 2pt;
+  margin-bottom: 3pt;
   line-height: inherit !important;
   overflow-wrap: break-word !important;
   word-break: normal;
-  direction: inherit !important;
+  direction: inherit;
   text-align: right;
   list-style-position: outside !important;
   unicode-bidi: isolate;
@@ -381,6 +402,19 @@ body {
 [data-doc-editor="true"] ol[data-explicit-dir="ltr"] > li,
 [data-doc-editor="true"] ul[data-explicit-dir="ltr"] > li {
   text-align: left;
+}
+
+[data-doc-editor="true"] p[style*="justify"],
+[data-doc-editor="true"] li[style*="justify"] {
+  text-justify: inter-word;
+  text-align-last: right;
+}
+
+[data-doc-editor="true"][dir="ltr"] p[style*="justify"],
+[data-doc-editor="true"][dir="ltr"] li[style*="justify"],
+[data-doc-editor="true"] p[dir="ltr"][style*="justify"],
+[data-doc-editor="true"] li[dir="ltr"][style*="justify"] {
+  text-align-last: left;
 }
 
 [data-doc-editor="true"] li[data-flow-part="cont"],
@@ -1259,6 +1293,15 @@ button[class*="simulation"] {
   .print-preview-toolbar,
   .document-editor-container {
     display: none !important;
+  }
+
+  .spellcheck-error,
+  .arabic-spell-error,
+  .grammar-error {
+    text-decoration: none !important;
+    background-color: transparent !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
   }
 
   .print-only {

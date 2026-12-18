@@ -70,6 +70,10 @@ import {
   fetchAiGeneratedAssets,
   svgMarkupToDataUri,
 } from '../../services/aiAssetsClient';
+import {
+  EXTERNAL_AI_PLATFORMS,
+  type ExternalAiPlatformId,
+} from '../../utils/externalAiPlatforms';
 
 const EXCEL_AI_CATEGORY_OPTIONS: { id: AiAssetCategory; label: string }[] = [
   { id: 'all', label: 'الكل (شامل)' },
@@ -141,6 +145,11 @@ interface ExcelRibbonProps {
   suppressSystemKeyboard?: boolean;
   keyboardHeight?: number;
   onBottomHeightChange?: (heightPx: number) => void;
+  onOpenPlatformMiniWindow?: (platform: ExternalAiPlatformId) => void;
+  onClosePlatformMiniWindow?: (platform?: ExternalAiPlatformId) => void;
+  openPlatformStudios?: Record<ExternalAiPlatformId, boolean>;
+  isPlatformMiniWindowOpen?: boolean;
+  platformMiniWindowId?: ExternalAiPlatformId;
   [key: string]: any;
 }
 
@@ -205,6 +214,11 @@ export const ExcelRibbon: React.FC<ExcelRibbonProps> = ({
   suppressSystemKeyboard = false,
   keyboardHeight = 0,
   onBottomHeightChange,
+  onOpenPlatformMiniWindow,
+  onClosePlatformMiniWindow,
+  openPlatformStudios,
+  isPlatformMiniWindowOpen = false,
+  platformMiniWindowId = 'gemini',
 }) => {
   const [internalTab, setInternalTab] = useState<string>(activeTab);
   const currentTab = onSelectTab ? activeTab : internalTab;
@@ -1274,6 +1288,45 @@ export const ExcelRibbon: React.FC<ExcelRibbonProps> = ({
 
                   <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
 
+                  {onOpenPlatformMiniWindow && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {EXTERNAL_AI_PLATFORMS.map((platformCfg) => {
+                        const isPlatOpen = Boolean(
+                          openPlatformStudios
+                            ? openPlatformStudios[platformCfg.id]
+                            : isPlatformMiniWindowOpen && platformMiniWindowId === platformCfg.id
+                        );
+                        return (
+                          <div key={platformCfg.id} className="inline-flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onOpenPlatformMiniWindow(platformCfg.id)}
+                              className={`h-[28px] px-2 flex items-center gap-1 rounded-lg border text-[10.5px] font-extrabold active:scale-95 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                                platformCfg.stripBtnClass
+                              } ${isPlatOpen ? platformCfg.stripActiveClass : ''}`}
+                              title={`فتح استديو ${platformCfg.name} لمعالجة جداول Excel والصيغ`}
+                            >
+                              <span>{platformCfg.badgeDot}</span>
+                              <span>{platformCfg.name}</span>
+                            </button>
+                            {isPlatOpen && onClosePlatformMiniWindow && (
+                              <button
+                                type="button"
+                                onClick={() => onClosePlatformMiniWindow(platformCfg.id)}
+                                className="h-[28px] px-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black flex items-center justify-center cursor-pointer shrink-0"
+                                title={`إغلاق استديو ${platformCfg.name}`}
+                              >
+                                <X className="w-3 h-3 stroke-[2.5]" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
+
                   <button
                     type="button"
                     onClick={onInsertRow}
@@ -1420,6 +1473,33 @@ export const ExcelRibbon: React.FC<ExcelRibbonProps> = ({
                   </button>
 
                   <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
+
+                  {onOpenPlatformMiniWindow && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {EXTERNAL_AI_PLATFORMS.map((platformCfg) => {
+                        const isPlatOpen = Boolean(
+                          openPlatformStudios
+                            ? openPlatformStudios[platformCfg.id]
+                            : isPlatformMiniWindowOpen && platformMiniWindowId === platformCfg.id
+                        );
+                        return (
+                          <button
+                            key={platformCfg.id}
+                            type="button"
+                            onClick={() => onOpenPlatformMiniWindow(platformCfg.id)}
+                            className={`h-[28px] px-2 flex items-center gap-1 rounded-lg border text-[10.5px] font-extrabold active:scale-95 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                              platformCfg.stripBtnClass
+                            } ${isPlatOpen ? platformCfg.stripActiveClass : ''}`}
+                            title={`تشغيل ${platformCfg.name} لتوليد وشرح الصيغ`}
+                          >
+                            <span>{platformCfg.badgeDot}</span>
+                            <span>{platformCfg.name}</span>
+                          </button>
+                        );
+                      })}
+                      <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
+                    </div>
+                  )}
 
                   {[
                     { label: '∑ جمع (SUM)', autoFn: 'SUM' as AutoSumFunc, f: '=SUM(A1:A10)' },

@@ -33,6 +33,7 @@ import {
   ensureDocumentFontsLoaded,
   extractDocumentFontNames
 } from '../utils/paperDimensions';
+import { stripSpellcheckMarkupFromHtml } from '../utils/wordHtmlNormalizer';
 import { PageBorderDecorator } from './WordEditor/PageBorderDecorator';
 import { resolvePageBackground } from '../utils/pageBackgroundConfig';
 import { 
@@ -197,6 +198,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   const [totalPages, setTotalPages] = useState<number>(1);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
   const [pagesHtml, setPagesHtml] = useState<string[]>([]);
   const [viewportWidth, setViewportWidth] = useState<number>(
     typeof window !== 'undefined' ? window.innerWidth : 900
@@ -263,7 +265,9 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
       setCurrentPage(1);
       setHasUserAdjustedZoom(false);
       if (mode === 'word' && wordState) {
-        const normalizedHtml = normalizeHtmlFontFamilies(wordState.contentHtml || '<p>محتوى المستند فارغ</p>');
+        const normalizedHtml = normalizeHtmlFontFamilies(
+          stripSpellcheckMarkupFromHtml(wordState.contentHtml || '<p>محتوى المستند فارغ</p>')
+        );
         const pages = calculateUnifiedDocumentPages(normalizedHtml, unifiedMetrics);
         setPagesHtml(pages.map((p) => normalizeHtmlFontFamilies(p)));
         setTotalPages(Math.max(1, pages.length));
@@ -304,11 +308,14 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
 
   const handleDownloadPdfNow = async () => {
     setIsExporting(true);
+    setExportProgress(null);
     try {
       if (mode === 'word' && wordState) {
         await exportWordAsPdf(
           wordState,
-          buildUnifiedWordPdfOptions(wordState),
+          buildUnifiedWordPdfOptions(wordState, {
+            onProgress: (current, total) => setExportProgress({ current, total }),
+          }),
           documentTitle
         );
       } else if (mode === 'excel' && excelSheets && excelSheets[0]) {
@@ -323,6 +330,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
             excelFitMode: 'fit-columns',
             showGridlines: true,
             repeatHeaderRow: true,
+            onProgress: (current, total) => setExportProgress({ current, total }),
           },
           documentTitle
         );
@@ -331,6 +339,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
       console.error(e);
     } finally {
       setIsExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -416,7 +425,13 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
               title="تحميل ملف PDF إلى جهازك محلياً"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{isExporting ? 'جارٍ التنزيل...' : 'تحميل PDF'}</span>
+              <span>
+                {isExporting
+                  ? exportProgress
+                    ? `جارٍ التجهيز (${exportProgress.current}/${exportProgress.total})...`
+                    : 'جارٍ التنزيل...'
+                  : 'تحميل PDF'}
+              </span>
             </button>
 
             <button
@@ -639,6 +654,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                     mode === 'word' && wordState
                       ? {
                           fontFamily: unifiedMetrics.capacity.fontFamily,
+                          fontWeight: unifiedMetrics.capacity.fontWeight,
+                          fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(unifiedMetrics.capacity.fontWeight || '400', 10) || 400))}`,
                           fontSize: `${unifiedMetrics.capacity.fontSizePt}pt`,
                           lineHeight: unifiedMetrics.capacity.lineSpacing,
                           textAlign: unifiedMetrics.capacity.textAlign as any,
@@ -647,8 +664,8 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                           wordBreak: 'normal',
                           overflowWrap: 'break-word',
                           whiteSpace: 'normal',
-                          wordSpacing: `${unifiedMetrics.capacity.wordSpacingPt}pt`,
-                          letterSpacing: 0,
+                          wordSpacing: unifiedMetrics.capacity.wordSpacingCss,
+                          letterSpacing: unifiedMetrics.capacity.letterSpacingCss,
                           fontVariantLigatures: 'normal common-ligatures contextual',
                           fontFeatureSettings: '"kern" 1, "liga" 1, "calt" 1',
                           color: wordState.textColor || '#0f172a',

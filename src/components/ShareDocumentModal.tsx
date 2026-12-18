@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   X, 
   Share2, 
@@ -19,7 +19,13 @@ import {
   BookOpen
 } from 'lucide-react';
 import { WordDocumentState, ExcelSheet } from '../types';
-import { generateDocumentBlob, shareDocument, getMimeType } from '../utils/fileHandlers';
+import {
+  generateDocumentBlob,
+  shareDocument,
+  blobToBase64,
+  downloadBlob,
+  estimateVectorPdfSize
+} from '../utils/fileHandlers';
 import { fileSystemService, TARGET_ANDROID_DIRECTORY } from '../services/FileSystemService';
 
 interface ShareDocumentModalProps {
@@ -27,7 +33,7 @@ interface ShareDocumentModalProps {
   onClose: () => void;
   mode: 'word' | 'excel';
   wordState: WordDocumentState;
-  excelState: { title: string; sheets: ExcelSheet[] };
+  excelState: { title: string; sheets: ExcelSheet[]; activeSheetId?: string };
   activeSheet?: ExcelSheet;
   onToast?: (message: string, location?: 'local' | 'cloud' | 'both') => void;
 }
@@ -46,6 +52,25 @@ export const ShareDocumentModal: React.FC<ShareDocumentModalProps> = ({
   const [fileName, setFileName] = useState<string>(currentTitle.replace(/\.[^/.]+$/, ''));
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const cachedBlobRef = useRef<{ key: string; blob: Blob; filename: string; ts: number } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setFileName(currentTitle.replace(/\.[^/.]+$/, ''));
+    setSelectedFormat(mode === 'word' ? 'docx' : 'xlsx');
+    setStatusMessage(null);
+    cachedBlobRef.current = null;
+  }, [isOpen, mode, currentTitle]);
+
+  const pdfSizeEstimate = useMemo(() => {
+    if (selectedFormat !== 'pdf') return null;
+    return estimateVectorPdfSize({
+      mode,
+      pageCount: mode === 'word' ? (wordState.totalPages || 1) : 1,
+      doc: mode === 'word' ? wordState : undefined,
+      sheet: mode === 'excel' ? (activeSheet || excelState.sheets[0]) : undefined,
+    });
+  }, [selectedFormat, mode, wordState, activeSheet, excelState.sheets]);
 
   if (!isOpen) return null;
 
@@ -63,19 +88,38 @@ export const ShareDocumentModal: React.FC<ShareDocumentModalProps> = ({
         { id: 'csv', name: 'ملف جدول مفصول بفواصل (.csv)', ext: '.csv', icon: FileSpreadsheet, color: 'text-teal-600 bg-teal-50 border-teal-200' },
       ];
 
+  const getOrGenerateShareFile = async (cleanName: string): Promise<{ blob: Blob; filename: string }> => {
+    const stateSignature = mode === 'word'
+      ? `${wordState.contentHtml?.length || 0}_${wordState.paperSize}_${wordState.orientation}_${wordState.margins}`
+      : `${excelState.sheets.length}_${activeSheet?.id || ''}`;
+    const cacheKey = `${mode}|${selectedFormat}|${cleanName}|${stateSignature}`;
+    const existing = cachedBlobRef.current;
+    if (existing && existing.key === cacheKey && Date.now() - existing.ts < 30_000) {
+      return { blob: existing.blob, filename: existing.filename };
+    }
+    const generated = await generateDocumentBlob(
+      mode,
+      selectedFormat,
+      wordState,
+      excelState,
+      cleanName,
+      {
+        onProgress: (cur, total) => {
+          setStatusMessage(`جاري تجهيز صفحة ${cur} من ${total}...`);
+        },
+      }
+    );
+    cachedBlobRef.current = { key: cacheKey, blob: generated.blob, filename: generated.filename, ts: Date.now() };
+    return generated;
+  };
+
   const handleShare = async (targetApp: 'system' | 'whatsapp' | 'bluetooth') => {
     setIsProcessing(true);
     setStatusMessage('جاري تجهيز المستند وتنسيقه للمشاركة...');
 
     try {
       const cleanName = (fileName.trim() || currentTitle).replace(/\.[^/.]+$/, '');
-      const { blob, filename } = await generateDocumentBlob(
-        mode,
-        selectedFormat,
-        wordState,
-        excelState,
-        cleanName
-      );
+      const { blob, filename } = await getOrGenerateShareFile(cleanName);
 
       if (targetApp === 'whatsapp') {
         setStatusMessage('جاري فتح تطبيق واتساب ومشاركة المستند...');
@@ -97,7 +141,7 @@ export const ShareDocumentModal: React.FC<ShareDocumentModalProps> = ({
         setStatusMessage('تمت المشاركة بنجاح ✓');
         setTimeout(() => {
           onClose();
-        }, 1200);
+        }, 700);
       } else if (shareResult.cancelled) {
         setStatusMessage(null);
       } else {
@@ -120,41 +164,16 @@ export const ShareDocumentModal: React.FC<ShareDocumentModalProps> = ({
 
     try {
       const cleanName = (fileName.trim() || currentTitle).replace(/\.[^/.]+$/, '');
-      const { blob, filename } = await generateDocumentBlob(
-        mode,
-        selectedFormat,
-        wordState,
-        excelState,
-        cleanName
-      );
-
-      // Convert blob to base64
-      const reader = new FileReader();
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        reader.onloadend = () => {
-          const res = reader.result as string;
-          const base64 = res.includes(',') ? res.split(',')[1] : res;
-          resolve(base64);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
+      const { blob, filename } = await getOrGenerateShareFile(cleanName);
+      const base64Data = await blobToBase64(blob);
 
       const res = await fileSystemService.saveDocumentFile(filename, base64Data);
       if (res.success) {
         onToast?.(`تم حفظ المستند بنجاح في: ${TARGET_ANDROID_DIRECTORY}${filename} ✓`, 'both');
         setStatusMessage('تم الحفظ الفعلي في المسار المحدد بنجاح ✓');
-        setTimeout(() => onClose(), 1500);
+        setTimeout(() => onClose(), 900);
       } else {
-        // Fallback to browser download
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        await downloadBlob(blob, filename);
         onToast?.(`تم تنزيل المستند ${filename} بنجاح ✓`, 'local');
       }
     } catch (e) {
@@ -169,24 +188,11 @@ export const ShareDocumentModal: React.FC<ShareDocumentModalProps> = ({
     setStatusMessage('جاري تنزيل وحفظ الملف محلياً...');
     try {
       const cleanName = (fileName.trim() || currentTitle).replace(/\.[^/.]+$/, '');
-      const { blob, filename } = await generateDocumentBlob(
-        mode,
-        selectedFormat,
-        wordState,
-        excelState,
-        cleanName
-      );
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const { blob, filename } = await getOrGenerateShareFile(cleanName);
+      await downloadBlob(blob, filename);
       onToast?.(`تم حفظ وتنزيل ${filename} بنجاح ✓`, 'local');
       setStatusMessage('تم التنزيل بنجاح ✓');
-      setTimeout(() => onClose(), 1200);
+      setTimeout(() => onClose(), 700);
     } catch (e) {
       console.error(e);
     } finally {
@@ -301,6 +307,12 @@ export const ShareDocumentModal: React.FC<ShareDocumentModalProps> = ({
                 );
               })}
             </div>
+            {pdfSizeEstimate && (
+              <div className="mt-1.5 rounded-lg bg-rose-50/80 border border-rose-200 px-3 py-1.5 text-[11px] flex items-center justify-between text-rose-900">
+                <span className="font-bold">الحجم المتوقع لملف PDF المتجهي ({pdfSizeEstimate.pageCount} {pdfSizeEstimate.pageCount === 1 ? 'صفحة' : 'صفحات'}):</span>
+                <span className="font-mono font-bold text-rose-700">{pdfSizeEstimate.formattedSize}</span>
+              </div>
+            )}
           </div>
 
           {/* Quick Sharing Options */}

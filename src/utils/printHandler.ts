@@ -1,4 +1,6 @@
+import { Capacitor } from '@capacitor/core';
 import { WordDocumentState } from '../types';
+import { isOfflineModeActive } from '../services/offlineModeManager';
 import { normalizeHtmlFontFamilies } from './excelCalculations';
 import {
   resolveWordDocumentMetrics,
@@ -11,7 +13,9 @@ import {
   extractDocumentFontNames,
   enforcePdfExportRtlAndAlignment,
   CSS_PX_PER_CM,
+  UnifiedPaperMetrics,
 } from './paperDimensions';
+import { stripSpellcheckMarkupFromHtml } from './wordHtmlNormalizer';
 import { getPageBorderDecoratorHtml } from '../components/WordEditor/PageBorderDecorator';
 import { resolvePageBackground } from './pageBackgroundConfig';
 
@@ -33,6 +37,9 @@ export interface PrintOptions {
   pageRangeMode?: 'all' | 'current' | 'custom';
   customPageRange?: string;
   duplexMode?: 'single' | 'duplex';
+  precomputedPages?: string[];
+  precomputedMetrics?: UnifiedPaperMetrics;
+  skipFullHtml?: boolean;
 }
 
 function escapeHtmlText(text: string): string {
@@ -124,14 +131,16 @@ export function buildUnifiedPrintWorksheetDomTree(
     showHeader: options?.showHeader,
     showFooter: options?.showFooter,
   });
-  const unifiedMetrics = resolveWordDocumentMetrics(wordDoc, {
-    paperSize: options?.paperSize,
-    orientation: options?.orientation,
-    margins: options?.margins,
-    customMargins: options?.customMargins,
-    showHeader,
-    showFooter,
-  });
+  const unifiedMetrics =
+    options?.precomputedMetrics ||
+    resolveWordDocumentMetrics(wordDoc, {
+      paperSize: options?.paperSize,
+      orientation: options?.orientation,
+      margins: options?.margins,
+      customMargins: options?.customMargins,
+      showHeader,
+      showFooter,
+    });
 
   const isGrayscale = options?.colorMode === 'grayscale';
   const headerText = options?.headerText !== undefined ? options.headerText : (wordDoc.headerText || '');
@@ -141,8 +150,13 @@ export function buildUnifiedPrintWorksheetDomTree(
   const textColor = isGrayscale ? '#000000' : (wordDoc.textColor || '#000000');
   const direction = unifiedMetrics.capacity.direction;
 
-  const normalizedHtml = normalizeHtmlFontFamilies(wordDoc.contentHtml || '');
-  const { pages: allPagesHtml } = calculateUnifiedDocumentPagesWithMeta(normalizedHtml, unifiedMetrics);
+  const allPagesHtml =
+    options?.precomputedPages && options.precomputedPages.length > 0
+      ? options.precomputedPages
+      : calculateUnifiedDocumentPagesWithMeta(
+          normalizeHtmlFontFamilies(stripSpellcheckMarkupFromHtml(wordDoc.contentHtml || '')),
+          unifiedMetrics
+        ).pages;
   const safePages = allPagesHtml.length > 0 ? allPagesHtml : ['<p><br></p>'];
   const totalPagesCount = Math.max(1, options?.totalPages || safePages.length);
   const pageNumberMap = computePageNumberMap(safePages, wordDoc);
@@ -262,11 +276,12 @@ export function buildUnifiedPrintWorksheetDomTree(
     ` : '');
 
     const bodyHeightCalc = `calc(${unifiedMetrics.heightCm}cm - ${unifiedMetrics.headerHeightCm + unifiedMetrics.footerHeightCm}cm)`;
+    const fontWeightNum = Math.min(900, Math.max(100, parseInt(unifiedMetrics.capacity.fontWeight || '400', 10) || 400));
     sheetEl.innerHTML = `
       ${borderDecoratorHtml}
       ${watermarkHtml}
       ${headerHtml}
-      <div dir="${direction}" class="print-worksheet-content max-w-none break-words" style="width: 100%; height: ${bodyHeightCalc}; min-height: ${bodyHeightCalc}; max-height: ${bodyHeightCalc}; padding-top: ${unifiedMetrics.bodyPaddingTopCm}cm; padding-bottom: ${unifiedMetrics.bodyPaddingBottomCm}cm; padding-left: ${unifiedMetrics.marginsCm.left}cm; padding-right: ${unifiedMetrics.marginsCm.right}cm; box-sizing: border-box; overflow: hidden; position: relative; z-index: 10; flex-shrink: 0; color: ${textColor}; font-family: ${unifiedMetrics.capacity.fontFamily}; font-size: ${unifiedMetrics.capacity.fontSizePt}pt; line-height: ${unifiedMetrics.capacity.lineSpacing}; text-align: ${unifiedMetrics.capacity.textAlign}; direction: ${direction}; unicode-bidi: isolate; word-spacing: ${unifiedMetrics.capacity.wordSpacingPt}pt; letter-spacing: 0; font-variant-ligatures: normal common-ligatures contextual; font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1; overflow-wrap: break-word; word-break: normal; white-space: normal;">
+      <div dir="${direction}" class="print-worksheet-content max-w-none break-words" style="width: 100%; height: ${bodyHeightCalc}; min-height: ${bodyHeightCalc}; max-height: ${bodyHeightCalc}; padding-top: ${unifiedMetrics.bodyPaddingTopCm}cm; padding-bottom: ${unifiedMetrics.bodyPaddingBottomCm}cm; padding-left: ${unifiedMetrics.marginsCm.left}cm; padding-right: ${unifiedMetrics.marginsCm.right}cm; box-sizing: border-box; overflow: hidden; position: relative; z-index: 10; flex-shrink: 0; color: ${textColor}; font-family: ${unifiedMetrics.capacity.fontFamily}; font-weight: ${unifiedMetrics.capacity.fontWeight}; font-variation-settings: 'wght' ${fontWeightNum}; font-size: ${unifiedMetrics.capacity.fontSizePt}pt; line-height: ${unifiedMetrics.capacity.lineSpacing}; text-align: ${unifiedMetrics.capacity.textAlign}; direction: ${direction}; unicode-bidi: isolate; word-spacing: ${unifiedMetrics.capacity.wordSpacingCss}; letter-spacing: ${unifiedMetrics.capacity.letterSpacingCss}; font-variant-ligatures: normal common-ligatures contextual; font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1; overflow-wrap: break-word; word-break: normal; white-space: normal;">
         ${rawPageHtml}
       </div>
       ${footerHtml}
@@ -288,6 +303,10 @@ export function buildUnifiedPrintWorksheetDomTree(
 
     worksheet.appendChild(sheetEl);
   });
+
+  if (options?.skipFullHtml) {
+    return { container: worksheet, fullHtml: '' };
+  }
 
   const { linksHtml, fontFaceCss } = collectParentFontLinksAndRules();
 
@@ -317,6 +336,7 @@ export function buildUnifiedPrintWorksheetDomTree(
       background: ${pageBgColor} !important;
       color: ${textColor};
       font-family: ${unifiedMetrics.capacity.fontFamily};
+      font-weight: ${unifiedMetrics.capacity.fontWeight};
       font-size: ${unifiedMetrics.capacity.fontSizePt}pt;
       line-height: ${unifiedMetrics.capacity.lineSpacing};
       direction: ${direction};
@@ -401,7 +421,20 @@ export async function customDocumentPrintHandler(
       margins: options?.margins,
       customMargins: options?.customMargins,
     });
-    const { fullHtml } = buildUnifiedPrintWorksheetDomTree(wordDoc, options);
+      const { fullHtml } = buildUnifiedPrintWorksheetDomTree(wordDoc, options);
+
+    const androidPrintBridge = (window as unknown as {
+      AndroidPrintBridge?: { printHtml?: (html: string, title: string) => void };
+    }).AndroidPrintBridge;
+
+    if (Capacitor.isNativePlatform() && androidPrintBridge && typeof androidPrintBridge.printHtml === 'function') {
+      try {
+        androidPrintBridge.printHtml(fullHtml, wordDoc.title || 'مستند_وورد');
+        return true;
+      } catch (bridgeErr) {
+        console.warn('AndroidPrintBridge notice (falling back to iframe):', bridgeErr);
+      }
+    }
 
     return await new Promise<boolean>((resolve) => {
       const iframe = document.createElement('iframe');
@@ -431,7 +464,7 @@ export async function customDocumentPrintHandler(
         try {
           const iWin = iframe.contentWindow;
           const iDoc = iWin?.document;
-          if (iDoc?.fonts) {
+          if (iDoc?.fonts && !isOfflineModeActive() && !Capacitor.isNativePlatform()) {
             const loadPromises: Promise<any>[] = [];
             if (typeof iDoc.fonts.load === 'function') {
               const targetFamilies = new Set<string>();
@@ -454,7 +487,7 @@ export async function customDocumentPrintHandler(
             }
             await Promise.race([
               Promise.all(loadPromises),
-              new Promise((r) => setTimeout(r, 2000)),
+              new Promise((r) => setTimeout(r, 1800)),
             ]);
           }
           if (iDoc) {
@@ -470,7 +503,7 @@ export async function customDocumentPrintHandler(
                       })
                   )
                 ),
-                new Promise((r) => setTimeout(r, 1500)),
+                new Promise((r) => setTimeout(r, 1200)),
               ]);
             }
           }
@@ -507,7 +540,7 @@ export async function customDocumentPrintHandler(
       } else {
         setTimeout(() => {
           void triggerPrint();
-        }, 1400);
+        }, 1200);
       }
     });
   } catch (err) {

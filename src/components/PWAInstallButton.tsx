@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Download, Smartphone, X, CheckCircle } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -15,8 +16,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
 
-  // If already installed and running standalone, hide the prompt
-  if (isInstalled) {
+  // If already installed, running standalone, or running inside native Android Capacitor APK, hide the prompt
+  if (isInstalled || Capacitor.isNativePlatform()) {
     return null;
   }
 

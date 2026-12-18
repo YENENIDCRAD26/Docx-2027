@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { checkTextSpelling } from '../utils/spellChecker';
+import { checkTextSpelling, getIgnoredWords, isWordIgnoredOrInDictionary } from '../utils/spellChecker';
 
 export interface SmartSpellError {
   word: string;
@@ -26,6 +26,7 @@ const LEGAL_CONTEXT_RULES: Record<string, { suggestion: string; explanation: str
 };
 
 const WORD_TOKEN_REGEX = /[\u0600-\u06FFa-zA-Z]+/g;
+const WORD_CHAR_REGEX = /[\u0600-\u06FFa-zA-Z0-9\u0660-\u0669]/;
 
 export const useSmartSpellChecker = () => {
   const [isSpellCheckerActive, setIsSpellCheckerActive] = useState(false);
@@ -55,11 +56,12 @@ export const useSmartSpellChecker = () => {
   const scanTextForErrors = useCallback((rawText: string): SmartSpellError[] => {
     const found: SmartSpellError[] = [];
     const seenWords = new Set<string>();
+    const ignored = getIgnoredWords();
     const text = rawText || '';
 
     // 1. فحص العبارات القانونية المركبة أولاً
     for (const [phrase, rule] of Object.entries(LEGAL_CONTEXT_RULES)) {
-      if (phrase.includes(' ') && text.includes(phrase) && !seenWords.has(phrase)) {
+      if (phrase.includes(' ') && text.includes(phrase) && !seenWords.has(phrase) && !isWordIgnoredOrInDictionary(phrase, ignored)) {
         seenWords.add(phrase);
         found.push({
           word: phrase,
@@ -74,7 +76,7 @@ export const useSmartSpellChecker = () => {
     // 2. فحص الكلمات المفردة بالمحرك الإملائي والقواعد القانونية
     const tokens = text.match(WORD_TOKEN_REGEX) || [];
     for (const token of tokens) {
-      if (token.length <= 1 || seenWords.has(token)) continue;
+      if (token.length <= 1 || seenWords.has(token) || isWordIgnoredOrInDictionary(token, ignored)) continue;
 
       if (LEGAL_CONTEXT_RULES[token]) {
         const rule = LEGAL_CONTEXT_RULES[token];
@@ -110,18 +112,25 @@ export const useSmartSpellChecker = () => {
       const containers = getEditorContainers();
       if (containers.length === 0 || errors.length === 0) return;
 
+      const activeSel = typeof window !== 'undefined' ? window.getSelection() : null;
+      const caretNode = activeSel && activeSel.rangeCount > 0 ? activeSel.anchorNode : null;
+
       containers.forEach((editor) => {
         errors.forEach((err) => {
           const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, null);
           const matchingTextNodes: Text[] = [];
           let current: Node | null;
           while ((current = walker.nextNode())) {
+            if (caretNode && current === caretNode && document.activeElement === editor) {
+              continue;
+            }
             const parentEl = current.parentElement;
             if (
               parentEl &&
               parentEl.tagName !== 'A' &&
               !parentEl.classList.contains('grammar-error') &&
               !parentEl.classList.contains('spellcheck-error') &&
+              !parentEl.classList.contains('arabic-spell-error') &&
               current.nodeValue &&
               current.nodeValue.includes(err.word)
             ) {
@@ -131,15 +140,22 @@ export const useSmartSpellChecker = () => {
 
           matchingTextNodes.forEach((textNode) => {
             const val = textNode.nodeValue || '';
-            const parts = val.split(err.word);
-            if (parts.length <= 1) return;
-
             const frag = document.createDocumentFragment();
-            parts.forEach((part, idx) => {
-              if (part) {
-                frag.appendChild(document.createTextNode(part));
-              }
-              if (idx < parts.length - 1) {
+            let cursor = 0;
+            let changed = false;
+
+            while (cursor < val.length) {
+              const foundIdx = val.indexOf(err.word, cursor);
+              if (foundIdx === -1) break;
+              const charBefore = foundIdx > 0 ? val[foundIdx - 1] : '';
+              const charAfter = foundIdx + err.word.length < val.length ? val[foundIdx + err.word.length] : '';
+              const hasWordBoundaryBefore = !charBefore || !WORD_CHAR_REGEX.test(charBefore);
+              const hasWordBoundaryAfter = !charAfter || !WORD_CHAR_REGEX.test(charAfter);
+
+              if (hasWordBoundaryBefore && hasWordBoundaryAfter) {
+                if (foundIdx > cursor) {
+                  frag.appendChild(document.createTextNode(val.slice(cursor, foundIdx)));
+                }
                 const span = document.createElement('span');
                 span.className = 'grammar-error spellcheck-error';
                 span.textContent = err.word;
@@ -149,9 +165,20 @@ export const useSmartSpellChecker = () => {
                 span.setAttribute('data-type', err.type || 'smart-grammar');
                 span.title = `تصحيح مقترح: ${err.suggestion}`;
                 frag.appendChild(span);
+                changed = true;
+                cursor = foundIdx + err.word.length;
+              } else {
+                frag.appendChild(document.createTextNode(val.slice(cursor, foundIdx + 1)));
+                cursor = foundIdx + 1;
               }
-            });
-            textNode.parentNode?.replaceChild(frag, textNode);
+            }
+
+            if (changed) {
+              if (cursor < val.length) {
+                frag.appendChild(document.createTextNode(val.slice(cursor)));
+              }
+              textNode.parentNode?.replaceChild(frag, textNode);
+            }
           });
         });
       });

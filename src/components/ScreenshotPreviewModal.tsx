@@ -43,14 +43,14 @@ export const ScreenshotPreviewModal: React.FC<ScreenshotPreviewModalProps> = ({
   const cleanTitle = documentTitle.replace(/\.[^/.]+$/, '');
   const baseFilename = `${cleanTitle}_صفحة_${pageNumber}_لقطة_شاشة_300dpi`;
 
-  const handleDownloadPng = () => {
+  const handleDownloadPng = async () => {
     try {
-      const link = document.createElement('a');
-      link.href = screenshotDataUrl;
-      link.download = `${baseFilename}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      let blobToSave = screenshotBlob || null;
+      if (!blobToSave) {
+        const response = await fetch(screenshotDataUrl);
+        blobToSave = await response.blob();
+      }
+      await downloadBlob(blobToSave, `${baseFilename}.png`, { registerLocalDocument: true });
       setDownloadSuccess('PNG');
       setTimeout(() => setDownloadSuccess(null), 2500);
     } catch (e) {
@@ -72,7 +72,7 @@ export const ScreenshotPreviewModal: React.FC<ScreenshotPreviewModalProps> = ({
           ctx.drawImage(img, 0, 0);
           canvas.toBlob((blob) => {
             if (blob) {
-              downloadBlob(blob, `${baseFilename}.jpg`);
+              void downloadBlob(blob, `${baseFilename}.jpg`, { registerLocalDocument: true });
               setDownloadSuccess('JPG');
               setTimeout(() => setDownloadSuccess(null), 2500);
             }
@@ -86,41 +86,84 @@ export const ScreenshotPreviewModal: React.FC<ScreenshotPreviewModalProps> = ({
   };
 
   const handlePrintScreenshot = () => {
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(`
-        <!DOCTYPE html>
-        <html dir="rtl">
-        <head>
-          <title>${cleanTitle} - لقطة شاشة 300 DPI</title>
-          <style>
-            @page { margin: 0; size: auto; }
-            body { margin: 0; display: flex; align-items: center; justify-content: center; background: #fff; }
-            img { max-width: 100vw; max-height: 100vh; object-fit: contain; }
-          </style>
-        </head>
-        <body>
-          <img src="${screenshotDataUrl}" onload="window.print(); window.close();" />
-        </body>
-        </html>
-      `);
-      printWindow.document.close();
+    const printHtml = `<!DOCTYPE html>
+<html dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>${cleanTitle} - لقطة شاشة 300 DPI</title>
+  <style>
+    @page { margin: 0; size: auto; }
+    body { margin: 0; display: flex; align-items: center; justify-content: center; background: #fff; min-height: 100vh; }
+    img { max-width: 100vw; max-height: 100vh; object-fit: contain; }
+  </style>
+</head>
+<body>
+  <img src="${screenshotDataUrl}" />
+</body>
+</html>`;
+
+    const androidPrintBridge = (window as unknown as {
+      AndroidPrintBridge?: { printHtml?: (html: string, title: string) => void };
+    }).AndroidPrintBridge;
+
+    if (androidPrintBridge && typeof androidPrintBridge.printHtml === 'function') {
+      try {
+        androidPrintBridge.printHtml(printHtml, `${cleanTitle} - لقطة شاشة`);
+        return;
+      } catch {
+        // Fall through to hidden iframe print
+      }
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.left = '-99999px';
+    iframe.style.top = '0';
+    iframe.style.width = '210mm';
+    iframe.style.height = '297mm';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      if (document.body.contains(iframe)) document.body.removeChild(iframe);
+      window.print();
+      return;
+    }
+
+    doc.open();
+    doc.write(printHtml);
+    doc.close();
+
+    const triggerIframePrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        window.print();
+      }
+      setTimeout(() => {
+        if (document.body.contains(iframe)) {
+          document.body.removeChild(iframe);
+        }
+      }, 3000);
+    };
+
+    iframe.onload = () => setTimeout(triggerIframePrint, 250);
+    if (doc.readyState === 'complete') {
+      setTimeout(triggerIframePrint, 250);
     }
   };
 
   const handleCopyToClipboard = async () => {
     try {
-      if (screenshotBlob && navigator.clipboard && (window as any).ClipboardItem) {
-        await navigator.clipboard.write([
-          new (window as any).ClipboardItem({
-            'image/png': screenshotBlob
-          })
-        ]);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2500);
-      } else {
+      let blob = screenshotBlob || null;
+      if (!blob) {
         const response = await fetch(screenshotDataUrl);
-        const blob = await response.blob();
+        blob = await response.blob();
+      }
+      if (navigator.clipboard && (window as any).ClipboardItem) {
         await navigator.clipboard.write([
           new (window as any).ClipboardItem({
             'image/png': blob
@@ -128,9 +171,20 @@ export const ScreenshotPreviewModal: React.FC<ScreenshotPreviewModalProps> = ({
         ]);
         setCopied(true);
         setTimeout(() => setCopied(false), 2500);
+        return;
       }
     } catch (err) {
-      console.warn('Clipboard write failed:', err);
+      console.warn('Image clipboard write failed, using fallback:', err);
+    }
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(screenshotDataUrl);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2500);
+      }
+    } catch {
+      // Clipboard unavailable on restricted WebView
     }
   };
 

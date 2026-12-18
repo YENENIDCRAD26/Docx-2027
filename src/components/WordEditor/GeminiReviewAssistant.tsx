@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Sparkles, Loader2, Check, Wand2, X } from 'lucide-react';
+import { isOfflineModeActive } from '../../services/offlineModeManager';
+import { callWordAi } from '../../services/wordAiClient';
 
 interface GeminiReviewAssistantProps {
   initialText?: string;
@@ -23,26 +26,42 @@ export const GeminiReviewAssistant: React.FC<GeminiReviewAssistantProps> = ({
     setSuggestion('');
     setApplied(false);
 
+    const selectedOrCurrentText =
+      initialText ||
+      window.getSelection()?.toString()?.trim() ||
+      'يتم تسليم الأعيان والمبالغ وفق اللائحة والقرارات التنفيذية.';
+
     try {
-      const selectedOrCurrentText = initialText || window.getSelection()?.toString() || 'يتم تسليم الأعيان والمبالغ وفق اللائحة والقرارات التنفيذية.';
-      const res = await fetch('/api/gemini-review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: selectedOrCurrentText, style })
+      if (!isOfflineModeActive() && !Capacitor.isNativePlatform()) {
+        const res = await fetch('/api/gemini-review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: selectedOrCurrentText, style })
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && data.suggestion) {
+          setSuggestion(data.suggestion);
+          return;
+        }
+      }
+
+      const localAi = await callWordAi({
+        action: 'rewrite',
+        text: selectedOrCurrentText,
+        style: style === 'official' ? 'legal' : 'eloquent',
       });
-      const data = await res.json();
-      if (data && data.suggestion) {
-        setSuggestion(data.suggestion);
+      if (localAi?.result) {
+        setSuggestion(localAi.result);
       } else {
         throw new Error('لم يتم استرجاع اقتراح');
       }
-    } catch (e) {
-      console.warn('Gemini review API notice:', e);
-      if (style === 'official') {
-        setSuggestion('اقتراح الصياغة الرسمية: "يُلزم المدعى عليه فوراً بتسليم الأعيان والمبالغ الثابتة بناءً على ما ورد في منطوق الحكم واللوائح التنفيذية."');
-      } else {
-        setSuggestion('اقتراح الصياغة الإبداعية: "تأكيداً لحقوق العدالة الناجزة، يلتزم المدعى عليه برد الحقوق لأصحابها بكل دقة والتزام."');
-      }
+    } catch {
+      const localAi = await callWordAi({
+        action: 'rewrite',
+        text: selectedOrCurrentText,
+        style: style === 'official' ? 'legal' : 'eloquent',
+      }, { preferLocalFast: true });
+      setSuggestion(localAi.result || selectedOrCurrentText);
     } finally {
       setLoading(false);
     }

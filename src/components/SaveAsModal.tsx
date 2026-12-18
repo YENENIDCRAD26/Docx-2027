@@ -97,6 +97,7 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
   const [currentFolder, setCurrentFolder] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [progressText, setProgressText] = useState<string | null>(null);
   const [saveAsDefaultSettings, setSaveAsDefaultSettings] = useState(true);
   const [csvDelimiter, setCsvDelimiter] = useState<',' | ';' | '\t' | '|'>(';');
   const [csvEncoding, setCsvEncoding] = useState<'utf-8-bom' | 'utf-8' | 'windows-1256' | 'iso-8859-6'>('utf-8-bom');
@@ -127,6 +128,7 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
       setFileName(base);
       setSelectedFormat(mode === 'word' ? 'docx' : 'xlsx');
       setSaveSuccess(false);
+      setProgressText(null);
     }
   }, [isOpen, mode, wordState.title, excelState.title]);
 
@@ -266,15 +268,17 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
           localStorage.setItem('office_excel_state', JSON.stringify(updatedExcelState));
         }
 
-        upsertLocalSavedDocument({
-          title: newFullTitle,
-          name: finalName,
-          format: selectedFormat,
-          mode,
-          updatedAt: new Date().toISOString(),
-          wordState: mode === 'word' ? updatedWordState : undefined,
-          excelState: mode === 'excel' ? updatedExcelState : undefined,
-        });
+        if (!(mode === 'word' && selectedFormat.startsWith('pdf'))) {
+          upsertLocalSavedDocument({
+            title: newFullTitle,
+            name: finalName,
+            format: selectedFormat,
+            mode,
+            updatedAt: new Date().toISOString(),
+            wordState: mode === 'word' ? updatedWordState : undefined,
+            excelState: mode === 'excel' ? updatedExcelState : undefined,
+          });
+        }
 
         const deviceStorage = JSON.parse(localStorage.getItem('office_saved_device_documents') || '[]');
         const newRecord = {
@@ -317,7 +321,9 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
       } catch {}
 
       // 3. تنزيل الملف فعلياً عبر متصفح أندرويد
-      const wordPdfOpts = buildUnifiedWordPdfOptions(updatedWordState);
+      const wordPdfOpts = buildUnifiedWordPdfOptions(updatedWordState, {
+        onProgress: (cur, tot) => setProgressText(`صفحة ${cur}/${tot}`),
+      });
 
       const excelPdfOpts = {
         pdfStandard: 'standard' as const,
@@ -327,6 +333,7 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
         excelFitMode: 'fit-columns' as const,
         showGridlines: true,
         repeatHeaderRow: true,
+        onProgress: (cur: number, tot: number) => setProgressText(`صفحة ${cur}/${tot}`),
       };
 
       if (mode === 'word') {
@@ -388,13 +395,46 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
       }
 
       setSaveSuccess(true);
+      setProgressText(null);
       setTimeout(() => {
         setIsSaving(false);
         onClose();
-      }, 700);
+      }, 400);
     } catch (err) {
       console.error('Error saving file:', err);
       setIsSaving(false);
+      setProgressText(null);
+    }
+  };
+
+  const handleQuickShareFromModal = async (targetApp: 'whatsapp' | 'bluetooth' | 'system') => {
+    const finalName = fileName.trim() || (mode === 'word' ? 'New word' : 'New sheet');
+    setIsSaving(true);
+    setProgressText(null);
+    try {
+      const { blob, filename } = await generateDocumentBlob(
+        mode,
+        selectedFormat,
+        wordState,
+        excelState,
+        finalName,
+        {
+          delimiter: csvDelimiter,
+          encoding: csvEncoding,
+          onProgress: (cur, tot) => setProgressText(`صفحة ${cur}/${tot}`),
+        }
+      );
+      await shareDocument(
+        blob,
+        filename,
+        targetApp === 'bluetooth' ? `إرسال المستند: ${filename}` : `مشاركة المستند: ${filename}`,
+        targetApp
+      );
+    } catch (err) {
+      console.error(`${targetApp} share error:`, err);
+    } finally {
+      setIsSaving(false);
+      setProgressText(null);
     }
   };
 
@@ -701,27 +741,9 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {/* WhatsApp Direct Share */}
             <button
-              onClick={async () => {
-                const finalName = fileName.trim() || (mode === 'word' ? 'New word' : 'New sheet');
-                setIsSaving(true);
-                try {
-                  const { blob, filename } = await generateDocumentBlob(
-                    mode,
-                    selectedFormat,
-                    wordState,
-                    excelState,
-                    finalName,
-                    { delimiter: csvDelimiter, encoding: csvEncoding }
-                  );
-                  await shareDocument(blob, filename, `مشاركة المستند: ${filename}`, 'whatsapp');
-                } catch (err) {
-                  console.error('WhatsApp share error:', err);
-                } finally {
-                  setIsSaving(false);
-                }
-              }}
+              onClick={() => handleQuickShareFromModal('whatsapp')}
               disabled={isSaving}
-              className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition active:scale-95 cursor-pointer"
+              className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs transition active:scale-95 cursor-pointer disabled:opacity-50"
               title="مشاركة المستند مباشرة عبر تطبيق واتساب (WhatsApp)"
             >
               <MessageSquare className="w-3.5 h-3.5" />
@@ -730,27 +752,9 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
 
             {/* Bluetooth / Quick Share */}
             <button
-              onClick={async () => {
-                const finalName = fileName.trim() || (mode === 'word' ? 'New word' : 'New sheet');
-                setIsSaving(true);
-                try {
-                  const { blob, filename } = await generateDocumentBlob(
-                    mode,
-                    selectedFormat,
-                    wordState,
-                    excelState,
-                    finalName,
-                    { delimiter: csvDelimiter, encoding: csvEncoding }
-                  );
-                  await shareDocument(blob, filename, `إرسال المستند: ${filename}`, 'bluetooth');
-                } catch (err) {
-                  console.error('Bluetooth share error:', err);
-                } finally {
-                  setIsSaving(false);
-                }
-              }}
+              onClick={() => handleQuickShareFromModal('bluetooth')}
               disabled={isSaving}
-              className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-cyan-700 hover:bg-cyan-800 text-white shadow-xs transition active:scale-95 cursor-pointer"
+              className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-cyan-700 hover:bg-cyan-800 text-white shadow-xs transition active:scale-95 cursor-pointer disabled:opacity-50"
               title="إرسال المستند عبر البلوتوث / الإرسال السريع (Bluetooth / Quick Share)"
             >
               <Bluetooth className="w-3.5 h-3.5" />
@@ -759,27 +763,9 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
 
             {/* General Android Share */}
             <button
-              onClick={async () => {
-                const finalName = fileName.trim() || (mode === 'word' ? 'New word' : 'New sheet');
-                setIsSaving(true);
-                try {
-                  const { blob, filename } = await generateDocumentBlob(
-                    mode,
-                    selectedFormat,
-                    wordState,
-                    excelState,
-                    finalName,
-                    { delimiter: csvDelimiter, encoding: csvEncoding }
-                  );
-                  await shareDocument(blob, filename, `مشاركة المستند: ${filename}`, 'system');
-                } catch (err) {
-                  console.error('Share error:', err);
-                } finally {
-                  setIsSaving(false);
-                }
-              }}
+              onClick={() => handleQuickShareFromModal('system')}
               disabled={isSaving}
-              className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition active:scale-95 cursor-pointer"
+              className="flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition active:scale-95 cursor-pointer disabled:opacity-50"
               title="مشاركة عبر جميع تطبيقات أندرويد"
             >
               <Share2 className="w-3.5 h-3.5" />
@@ -802,7 +788,7 @@ export const SaveAsModal: React.FC<SaveAsModalProps> = ({
                   <span>تم الحفظ في المجلد بنجاح ✓</span>
                 </>
               ) : isSaving ? (
-                <span>جارٍ الحفظ...</span>
+                <span>{progressText ? `جارٍ الحفظ (${progressText})...` : 'جارٍ الحفظ...'}</span>
               ) : (
                 <>
                   <Download className="w-4 h-4" />

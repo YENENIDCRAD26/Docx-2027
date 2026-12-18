@@ -35,6 +35,7 @@ import {
   ChevronDown,
   Globe
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { ScreenshotPreviewModal } from './ScreenshotPreviewModal';
 import { FolderManagerModal } from './FolderManagerModal';
 import { 
@@ -44,7 +45,8 @@ import {
   generateExcelPdfBlob, 
   shareDocument,
   printExcelDocument,
-  paginateExcelRowsByHeight
+  paginateExcelRowsByHeight,
+  blobToBase64
 } from '../utils/fileHandlers';
 import { fileSystemService, TARGET_ANDROID_DIRECTORY } from '../services/FileSystemService';
 import { AppMode, WordDocumentState, ExcelSheet, PdfExportOptions, PageBackgroundConfig } from '../types';
@@ -79,6 +81,7 @@ import {
   ensureDocumentFontsLoaded,
   extractDocumentFontNames
 } from '../utils/paperDimensions';
+import { stripSpellcheckMarkupFromHtml } from '../utils/wordHtmlNormalizer';
 import { PageBorderDecorator } from './WordEditor/PageBorderDecorator';
 import { resolvePageBackground } from '../utils/pageBackgroundConfig';
 
@@ -414,6 +417,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   );
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
   const [appliedNotification, setAppliedNotification] = useState<boolean>(false);
 
   // Preview page screenshot states (لقطة شاشة الصفحة المعاينة بدقة 300 DPI)
@@ -651,8 +655,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Multi-page content slices for Word mode - uses unified calculation for 100% parity with WordEditor & PDF Export
   const pageContents = useMemo(() => {
-    if (mode !== 'word' || !wordState) return [wordState?.contentHtml || ''];
-    const normalizedHtml = normalizeHtmlFontFamilies(wordState.contentHtml || '');
+    if (mode !== 'word' || !wordState) return [stripSpellcheckMarkupFromHtml(wordState?.contentHtml || '')];
+    const normalizedHtml = normalizeHtmlFontFamilies(stripSpellcheckMarkupFromHtml(wordState.contentHtml || ''));
     return calculateUnifiedDocumentPages(normalizedHtml, unifiedPaperMetrics);
   }, [mode, wordState, unifiedPaperMetrics, fontsVersion]);
 
@@ -860,6 +864,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     pageRangeMode,
     customPageRange: pageRangeMode === 'custom' ? customPageRange : undefined,
     currentPage,
+    onProgress: (current, total) => setExportProgress({ current, total }),
   });
 
   // Toggle print margin guides inside preview only (isolated from document state)
@@ -896,6 +901,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   // Save PDF directly to Android Storage (isolated from document state)
   const handleSaveToAndroidFolder = async () => {
     setIsExporting(true);
+    setExportProgress(null);
     try {
       const options = buildPdfExportOptions();
       const title = (mode === 'word' ? (wordState?.title || 'مستند') : excelTitle).replace(/\.[^/.]+$/, '');
@@ -908,24 +914,18 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         blob = await generateExcelPdfBlob(excelTitle, activeSheet, options);
       }
 
-      // Convert to base64
-      const reader = new FileReader();
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        reader.onloadend = () => {
-          const res = reader.result as string;
-          const base64 = res.includes(',') ? res.split(',')[1] : res;
-          resolve(base64);
-        };
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-
+      const base64Data = await blobToBase64(blob);
       const res = await fileSystemService.saveDocumentFile(filename, base64Data);
-      await downloadBlob(blob, filename);
+      if (!Capacitor.isNativePlatform()) {
+        await downloadBlob(blob, filename);
+      }
 
       if (res.success) {
         onToast?.(`تم حفظ ملف PDF في مسار أندرويد المعتمد: ${TARGET_ANDROID_DIRECTORY}${filename} ✓`, 'both');
       } else {
+        if (Capacitor.isNativePlatform()) {
+          await downloadBlob(blob, filename);
+        }
         onToast?.(`تم تنزيل مستند PDF بنجاح: ${filename} ✓`, 'local');
       }
     } catch (e: any) {
@@ -933,6 +933,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       onToast?.('تعذر الحفظ المباشر، تم تنزيل المستند احتياطياً', 'local');
     } finally {
       setIsExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -1034,6 +1035,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   // Direct PDF Export from Preview (isolated from document state)
   const handleExecuteExportPdf = async () => {
     setIsExporting(true);
+    setExportProgress(null);
     try {
       const options = buildPdfExportOptions();
       const title = (mode === 'word' ? (wordState?.title || 'مستند') : excelTitle).replace(/\.[^/.]+$/, '');
@@ -1055,12 +1057,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       console.error('PDF export error:', err);
     } finally {
       setIsExporting(false);
+      setExportProgress(null);
     }
   };
 
   // Direct PDF Share Action (isolated from document state)
   const handleSharePdfNow = async (targetApp: 'system' | 'whatsapp' | 'bluetooth' = 'system') => {
     setIsExporting(true);
+    setExportProgress(null);
     try {
       const options = buildPdfExportOptions();
       const title = (mode === 'word' ? (wordState?.title || 'مستند') : excelTitle).replace(/\.[^/.]+$/, '');
@@ -1087,6 +1091,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       }
     } finally {
       setIsExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -1175,7 +1180,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   // Render content of specific page
   const renderDocumentPageContent = (pageIdx: number) => {
     if (mode === 'word' && wordState) {
-      const pageHtml = normalizeHtmlFontFamilies(pageContents[pageIdx] || pageContents[0] || wordState.contentHtml || '');
+      const pageHtml = normalizeHtmlFontFamilies(
+        stripSpellcheckMarkupFromHtml(pageContents[pageIdx] || pageContents[0] || wordState.contentHtml || '')
+      );
 
       return (
         <>
@@ -1190,13 +1197,15 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             className="preview-word-content max-w-none break-words"
             style={{
               fontFamily: unifiedPaperMetrics.capacity.fontFamily,
+              fontWeight: unifiedPaperMetrics.capacity.fontWeight,
+              fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(unifiedPaperMetrics.capacity.fontWeight || '400', 10) || 400))}`,
               fontSize: `${unifiedPaperMetrics.capacity.fontSizePt}pt`,
               lineHeight: unifiedPaperMetrics.capacity.lineSpacing,
               direction: unifiedPaperMetrics.capacity.direction,
               unicodeBidi: 'isolate',
               textAlign: unifiedPaperMetrics.capacity.textAlign as any,
-              wordSpacing: `${unifiedPaperMetrics.capacity.wordSpacingPt}pt`,
-              letterSpacing: 0,
+              wordSpacing: unifiedPaperMetrics.capacity.wordSpacingCss,
+              letterSpacing: unifiedPaperMetrics.capacity.letterSpacingCss,
               fontVariantLigatures: 'normal common-ligatures contextual',
               fontFeatureSettings: '"kern" 1, "liga" 1, "calt" 1',
               color: wordState.textColor || '#000000',
@@ -1379,7 +1388,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             title="تصدير وحفظ المستند بتنسيق PDF عالي الجودة"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>{isExporting ? 'جاري...' : 'حفظ PDF'}</span>
+            <span>
+              {isExporting
+                ? exportProgress
+                  ? `${exportProgress.current}/${exportProgress.total}`
+                  : 'جاري...'
+                : 'حفظ PDF'}
+            </span>
           </button>
 
           <button
@@ -1963,11 +1978,17 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     className="w-full py-2.5 rounded-xl bg-gradient-to-r from-rose-700 to-rose-800 hover:from-rose-600 hover:to-rose-700 text-white font-black text-xs shadow-lg shadow-rose-950/40 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     <Download className="w-4 h-4" />
-                    <span>{isExporting ? 'جاري حفظ وتصدير PDF...' : 'حفظ وتصدير بتنسيق PDF الآن'}</span>
+                    <span>
+                      {isExporting
+                        ? exportProgress
+                          ? `جاري حفظ PDF (${exportProgress.current}/${exportProgress.total})...`
+                          : 'جاري حفظ وتصدير PDF...'
+                        : 'حفظ وتصدير بتنسيق PDF الآن'}
+                    </span>
                   </button>
 
                   <button
-                    onClick={handleSharePdfNow}
+                    onClick={() => handleSharePdfNow('system')}
                     disabled={isExporting}
                     className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-green-700 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs shadow-lg shadow-emerald-950/40 transition active:scale-95 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >

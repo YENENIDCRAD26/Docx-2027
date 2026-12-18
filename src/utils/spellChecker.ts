@@ -8,54 +8,186 @@ export interface SpellCheckResult {
   type?: 'spelling' | 'hamza' | 'taa' | 'grammar' | 'legal' | 'tanween';
 }
 
-// User-defined ignored words in localStorage
-const USER_DICT_KEY = 'office_user_custom_dictionary';
-const CUSTOM_ARABIC_DICT_KEY = 'custom_arabic_dictionary';
+export const USER_DICTIONARY_KEY = 'office_user_custom_dictionary';
+export const CUSTOM_ARABIC_DICT_KEY = 'custom_arabic_dictionary';
+export const SESSION_IGNORED_KEY = 'office_spell_ignored_words';
+
+const DIACRITICS_AND_TATWEEL_REGEX = /[\u0640\u064B-\u065F\u0670]/g;
+const SURROUNDING_PUNCT_REGEX = /^[.,/#!$%^&*;:{}=\-_`~()?"'«»[\]<>،؛؟]+|[.,/#!$%^&*;:{}=\-_`~()?"'«»[\]<>،؛؟]+$/g;
+
+export function stripArabicDiacritics(word: string): string {
+  return (word || '').replace(DIACRITICS_AND_TATWEEL_REGEX, '').trim();
+}
+
+export function normalizeSpellToken(word: string): string {
+  return stripArabicDiacritics((word || '').trim().replace(SURROUNDING_PUNCT_REGEX, ''));
+}
+
+function readStoredWordArray(storage: Storage | undefined, key: string): string[] {
+  if (!storage) return [];
+  try {
+    const saved = storage.getItem(key);
+    if (!saved) return [];
+    const parsed = JSON.parse(saved);
+    return Array.isArray(parsed) ? parsed.filter((w): w is string => typeof w === 'string' && w.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function getUserDictionaryWords(): string[] {
+  if (typeof window === 'undefined') return [];
+  const merged = new Set<string>([
+    ...readStoredWordArray(window.localStorage, USER_DICTIONARY_KEY),
+    ...readStoredWordArray(window.localStorage, CUSTOM_ARABIC_DICT_KEY),
+  ]);
+  return Array.from(merged);
+}
+
+export function getSessionIgnoredWords(): string[] {
+  if (typeof window === 'undefined') return [];
+  return readStoredWordArray(window.sessionStorage, SESSION_IGNORED_KEY);
+}
 
 export function getIgnoredWords(): Set<string> {
   const combined = new Set<string>();
-  try {
-    const saved = localStorage.getItem(USER_DICT_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((w) => typeof w === 'string' && combined.add(w));
-      }
-    }
-    const customSaved = localStorage.getItem(CUSTOM_ARABIC_DICT_KEY);
-    if (customSaved) {
-      const parsedCustom = JSON.parse(customSaved);
-      if (Array.isArray(parsedCustom)) {
-        parsedCustom.forEach((w) => typeof w === 'string' && combined.add(w));
-      }
-    }
-  } catch {
-    // fallback
-  }
+  getUserDictionaryWords().forEach((w) => {
+    combined.add(w);
+    const norm = normalizeSpellToken(w);
+    if (norm) combined.add(norm);
+  });
+  getSessionIgnoredWords().forEach((w) => {
+    combined.add(w);
+    const norm = normalizeSpellToken(w);
+    if (norm) combined.add(norm);
+  });
   return combined;
+}
+
+export function isWordIgnoredOrInDictionary(word: string, cachedSet?: Set<string>): boolean {
+  if (!word) return false;
+  const set = cachedSet || getIgnoredWords();
+  const trimmed = word.trim();
+  if (set.has(trimmed)) return true;
+  const noTatweel = trimmed.replace(/\u0640/g, '');
+  if (noTatweel && set.has(noTatweel)) return true;
+  const norm = normalizeSpellToken(trimmed);
+  return Boolean(norm && set.has(norm));
+}
+
+function emitDictionaryUpdated(word: string, action: 'add' | 'remove' | 'ignore' | 'clear') {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('custom-arabic-dictionary-updated', { detail: { word, action } })
+    );
+  }
+}
+
+export function unwrapMatchingSpellcheckWordsInDom(word: string): number {
+  if (typeof document === 'undefined' || !word) return 0;
+  const targetNorm = normalizeSpellToken(word);
+  let removed = 0;
+  document
+    .querySelectorAll<HTMLElement>('.spellcheck-error, .arabic-spell-error, .grammar-error')
+    .forEach((el) => {
+      const attrWord = el.getAttribute('data-word') || el.textContent || '';
+      const attrNorm = normalizeSpellToken(attrWord);
+      const textNorm = normalizeSpellToken(el.textContent || '');
+      if (
+        attrWord.trim() === word.trim() ||
+        (targetNorm && (attrNorm === targetNorm || textNorm === targetNorm))
+      ) {
+        const parent = el.parentNode;
+        if (parent) {
+          const textNode = document.createTextNode(el.textContent || '');
+          parent.replaceChild(textNode, el);
+          if (typeof (parent as HTMLElement).normalize === 'function') {
+            (parent as HTMLElement).normalize();
+          }
+          removed += 1;
+        }
+      }
+    });
+  return removed;
+}
+
+export function addWordToDictionary(word: string): void {
+  if (!word) return;
+  const trimmed = word.trim().replace(SURROUNDING_PUNCT_REGEX, '');
+  if (!trimmed) return;
+  const normKey = normalizeSpellToken(trimmed) || trimmed;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const list = readStoredWordArray(window.localStorage, USER_DICTIONARY_KEY);
+      if (!list.includes(trimmed)) {
+        window.localStorage.setItem(USER_DICTIONARY_KEY, JSON.stringify([...list, trimmed]));
+      }
+      const customList = readStoredWordArray(window.localStorage, CUSTOM_ARABIC_DICT_KEY);
+      if (!customList.includes(normKey)) {
+        window.localStorage.setItem(CUSTOM_ARABIC_DICT_KEY, JSON.stringify([...customList, normKey]));
+      }
+    }
+    unwrapMatchingSpellcheckWordsInDom(trimmed);
+    emitDictionaryUpdated(trimmed, 'add');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function removeWordFromDictionary(word: string): void {
+  if (!word) return;
+  const targetNorm = normalizeSpellToken(word);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const filterFn = (item: string) =>
+        item.trim() !== word.trim() && normalizeSpellToken(item) !== targetNorm;
+      const list = readStoredWordArray(window.localStorage, USER_DICTIONARY_KEY).filter(filterFn);
+      window.localStorage.setItem(USER_DICTIONARY_KEY, JSON.stringify(list));
+      const customList = readStoredWordArray(window.localStorage, CUSTOM_ARABIC_DICT_KEY).filter(filterFn);
+      window.localStorage.setItem(CUSTOM_ARABIC_DICT_KEY, JSON.stringify(customList));
+    }
+    emitDictionaryUpdated(word, 'remove');
+  } catch {
+    // ignore
+  }
+}
+
+export function clearUserDictionary(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(USER_DICTIONARY_KEY);
+      window.localStorage.removeItem(CUSTOM_ARABIC_DICT_KEY);
+    }
+    emitDictionaryUpdated('', 'clear');
+  } catch {
+    // ignore
+  }
 }
 
 export function ignoreWordLocally(word: string): void {
   if (!word) return;
-  const trimmed = word.trim();
+  const trimmed = word.trim().replace(SURROUNDING_PUNCT_REGEX, '');
   if (!trimmed) return;
   try {
-    const saved = localStorage.getItem(USER_DICT_KEY);
-    const list: string[] = saved ? JSON.parse(saved) : [];
-    if (!list.includes(trimmed)) {
-      localStorage.setItem(USER_DICT_KEY, JSON.stringify([...list, trimmed]));
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const list = readStoredWordArray(window.sessionStorage, SESSION_IGNORED_KEY);
+      if (!list.includes(trimmed)) {
+        window.sessionStorage.setItem(SESSION_IGNORED_KEY, JSON.stringify([...list, trimmed]));
+      }
     }
+    unwrapMatchingSpellcheckWordsInDom(trimmed);
+    emitDictionaryUpdated(trimmed, 'ignore');
+  } catch {
+    // ignore
+  }
+}
 
-    const customSaved = localStorage.getItem(CUSTOM_ARABIC_DICT_KEY);
-    const customList: string[] = customSaved ? JSON.parse(customSaved) : [];
-    const cleanArabic = trimmed.replace(/[^\u0600-\u06FF]/g, '');
-    const keyToSave = cleanArabic || trimmed;
-    if (!customList.includes(keyToSave)) {
-      localStorage.setItem(CUSTOM_ARABIC_DICT_KEY, JSON.stringify([...customList, keyToSave]));
+export function clearSessionIgnoredWords(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(SESSION_IGNORED_KEY);
     }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('custom-arabic-dictionary-updated', { detail: keyToSave }));
-    }
+    emitDictionaryUpdated('', 'clear');
   } catch {
     // ignore
   }
@@ -307,7 +439,6 @@ export const ARABIC_PROOFREADING_MAP: Record<
   // 3. أخطاء الألف المقصورة والياء
   'الي': { suggestions: ['إلى'], explanation: 'حرف جر همزته قطع وألف مقصورة (إلى)', type: 'spelling' },
   'إلي': { suggestions: ['إلى'], explanation: 'تكتب بالألف المقصورة (إلى)', type: 'spelling' },
-  'علي': { suggestions: ['على'], explanation: 'حرف جر يكتب بالألف المقصورة (على)', type: 'spelling' },
   'حتي': { suggestions: ['حتى'], explanation: 'تكتب بالألف المقصورة (حتى)', type: 'spelling' },
   'متي': { suggestions: ['متى'], explanation: 'تكتب بالألف المقصورة (متى)', type: 'spelling' },
   'لدي': { suggestions: ['لدى'], explanation: 'تكتب بالألف المقصورة (لدى)', type: 'spelling' },
@@ -401,9 +532,6 @@ export const ARABIC_PROOFREADING_MAP: Record<
   'مداعاة': { suggestions: ['مدعى'], explanation: 'المصطلح القانوني الصحيح هو (مدعى عليه/مدعي)', type: 'legal' },
   'المداعاة': { suggestions: ['المدعى'], explanation: 'المصطلح القانوني الصحيح هو (المدعى عليه)', type: 'legal' },
   'مداعي': { suggestions: ['مدعٍ', 'المدعي'], explanation: 'في حالة الرفع/الجر تكتب (مدعٍ) أو مع التعريف (المدعي)', type: 'legal' },
-  'قاضي': { suggestions: ['قاضٍ', 'القاضي'], explanation: 'اسم منقوص تحذف ياؤه نكرة في الرفع والجر (قاضٍ) أو يثبت مع التعريف (القاضي)', type: 'legal' },
-  'محامي': { suggestions: ['محامٍ', 'المحامي'], explanation: 'اسم منقوص تحذف ياؤه نكرة في الرفع والجر (محامٍ) أو يثبت مع التعريف (المحامي)', type: 'legal' },
-  'مدعي': { suggestions: ['مدعٍ', 'المدعي'], explanation: 'اسم منقوص تحذف ياؤه نكرة (مدعٍ) أو تُعرف (المدعي)', type: 'legal' },
 };
 
 /**
@@ -413,26 +541,29 @@ export function checkTextSpelling(rawWord: string): SpellCheckResult[] {
   if (!rawWord || rawWord.trim().length <= 1) return [];
 
   // Strip non-Arabic/non-alphanumeric punctuation surrounding word
-  const trimmedWord = rawWord.trim().replace(/^[.,/#!$%^&*;:{}=\-_`~()?"'«»[\]<>]+/g, '').replace(/[.,/#!$%^&*;:{}=\-_`~()?"'«»[\]<>]+$/g, '');
+  const trimmedWord = rawWord.trim().replace(SURROUNDING_PUNCT_REGEX, '');
   if (!trimmedWord || trimmedWord.length <= 1) return [];
 
   // تجاهل علامات التطويل/الكشيدة المنفردة أو الحروف الممدودة عند الفحص الإملائي
   if (/^[\u0640]+$/.test(trimmedWord)) return [];
-  const cleanWord = trimmedWord.replace(/\u0640/g, '');
+  const noTatweelWord = trimmedWord.replace(/\u0640/g, '');
+  if (!noTatweelWord || noTatweelWord.length <= 1) return [];
+
+  // Check if word is ignored by user locally or saved in user dictionary
+  const ignored = getIgnoredWords();
+  if (isWordIgnoredOrInDictionary(trimmedWord, ignored)) return [];
+
+  const cleanWord = stripArabicDiacritics(noTatweelWord);
   if (!cleanWord || cleanWord.length <= 1) return [];
 
-  // Check if word is ignored by user locally
-  const ignored = getIgnoredWords();
-  if (ignored.has(cleanWord) || ignored.has(trimmedWord)) return [];
-
-  // 1. Direct lookup in our proofreading dictionary map
-  if (ARABIC_PROOFREADING_MAP[cleanWord]) {
-    const entry = ARABIC_PROOFREADING_MAP[cleanWord];
+  // 1. Direct lookup in our proofreading dictionary map (exact and diacritic-stripped)
+  const directEntry = ARABIC_PROOFREADING_MAP[noTatweelWord] || ARABIC_PROOFREADING_MAP[cleanWord];
+  if (directEntry) {
     return [{
       word: trimmedWord,
-      suggestions: entry.suggestions,
-      explanation: entry.explanation,
-      type: entry.type,
+      suggestions: directEntry.suggestions,
+      explanation: directEntry.explanation,
+      type: directEntry.type,
     }];
   }
 
@@ -500,7 +631,6 @@ export function checkTextSpelling(rawWord: string): SpellCheckResult[] {
   if (cleanWord.endsWith('ي') && cleanWord.length >= 3) {
     const maqsuraKnown: Record<string, string> = {
       'الي': 'إلى',
-      'علي': 'على',
       'حتي': 'حتى',
       'دعوي': 'دعوى',
       'فتوي': 'فتوى',
@@ -555,3 +685,152 @@ export function checkTextSpelling(rawWord: string): SpellCheckResult[] {
 
   return [];
 }
+
+export interface LocalProofreadCorrectionItem {
+  original: string;
+  suggestion: string;
+  type: 'spelling' | 'grammar' | 'punctuation' | 'style';
+  explanation: string;
+}
+
+export interface LocalProofreadAnalysisResult {
+  originalText: string;
+  correctedText: string;
+  corrections: LocalProofreadCorrectionItem[];
+  source: 'rules';
+}
+
+export function runLocalProofreadAnalysis(rawText: string): LocalProofreadAnalysisResult {
+  const originalText = String(rawText || '').trim();
+  if (!originalText) {
+    return {
+      originalText: '',
+      correctedText: '',
+      corrections: [],
+      source: 'rules',
+    };
+  }
+
+  const corrections: LocalProofreadCorrectionItem[] = [];
+  const seenPairs = new Set<string>();
+  let correctedText = originalText;
+
+  const pushCorrection = (
+    original: string,
+    suggestion: string,
+    type: 'spelling' | 'grammar' | 'punctuation' | 'style',
+    explanation: string
+  ) => {
+    const cleanOrig = original.trim();
+    const cleanSugg = suggestion.trim();
+    if (!cleanOrig || !cleanSugg || cleanOrig === cleanSugg) return;
+    const key = `${cleanOrig}=>${cleanSugg}`;
+    if (seenPairs.has(key)) return;
+    seenPairs.add(key);
+    corrections.push({
+      original: cleanOrig,
+      suggestion: cleanSugg,
+      type,
+      explanation,
+    });
+  };
+
+  // 1. Word-by-word Arabic spelling/hamza/taa/legal dictionary inspection
+  const tokens = originalText.split(/\s+/);
+  for (const token of tokens) {
+    const cleanToken = token.replace(SURROUNDING_PUNCT_REGEX, '').trim();
+    if (!cleanToken || cleanToken.length <= 1) continue;
+    const findings = checkTextSpelling(cleanToken);
+    if (findings.length > 0 && findings[0].suggestions.length > 0) {
+      const finding = findings[0];
+      const suggestion = finding.suggestions[0];
+      const mappedType: 'spelling' | 'grammar' | 'punctuation' | 'style' =
+        finding.type === 'grammar'
+          ? 'grammar'
+          : finding.type === 'legal'
+          ? 'style'
+          : 'spelling';
+      pushCorrection(
+        cleanToken,
+        suggestion,
+        mappedType,
+        finding.explanation || 'تصحيح إملائي ولغوي عربي'
+      );
+      const escaped = cleanToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      correctedText = correctedText.replace(
+        new RegExp(`(^|\\s)${escaped}(?=\\s|$|[.,،؛؟!])`, 'g'),
+        `$1${suggestion}`
+      );
+    }
+  }
+
+  // 2. Common Arabic grammar & style patterns
+  const grammarRules: Array<{
+    pattern: RegExp;
+    replacement: string;
+    originalLabel: string;
+    suggestionLabel: string;
+    explanation: string;
+    type: 'grammar' | 'style';
+  }> = [
+    {
+      pattern: /\bحيث أن\b/g,
+      replacement: 'حيث إن',
+      originalLabel: 'حيث أن',
+      suggestionLabel: 'حيث إن',
+      explanation: 'تُكسر همزة (إنّ) وجوباً بعد (حيث)',
+      type: 'grammar',
+    },
+    {
+      pattern: /\bاذ أن\b|\bإذ أن\b/g,
+      replacement: 'إذ إن',
+      originalLabel: 'إذ أن',
+      suggestionLabel: 'إذ إن',
+      explanation: 'تُكسر همزة (إنّ) وجوباً بعد (إذ)',
+      type: 'grammar',
+    },
+    {
+      pattern: /\bإنشاء الله\b/g,
+      replacement: 'إن شاء الله',
+      originalLabel: 'إنشاء الله',
+      suggestionLabel: 'إن شاء الله',
+      explanation: 'تُكتب منفصلة (إن شاء الله) لأنها من المشيئة',
+      type: 'grammar',
+    },
+    {
+      pattern: /\bمدعي عليه\b|\bالمدعي عليه\b/g,
+      replacement: 'المدعى عليه',
+      originalLabel: 'المدعي عليه',
+      suggestionLabel: 'المدعى عليه',
+      explanation: 'اسم مفعول بصيغة المبني للمجهول يكتب بألف مقصورة (المدعى عليه)',
+      type: 'style',
+    },
+  ];
+
+  for (const rule of grammarRules) {
+    if (rule.pattern.test(correctedText)) {
+      pushCorrection(rule.originalLabel, rule.suggestionLabel, rule.type, rule.explanation);
+      correctedText = correctedText.replace(rule.pattern, rule.replacement);
+    }
+  }
+
+  // 3. Punctuation & whitespace cleanup
+  if (/\s+([،؛؟!.])/.test(correctedText)) {
+    pushCorrection('مسافة قبل علامة الترقيم', 'حذف المسافة الزائدة', 'punctuation', 'تلتصق علامات الترقيم بالكلمة التي تسبقها مباشرة دون مسافة');
+    correctedText = correctedText.replace(/\s+([،؛؟!.])/g, '$1');
+  }
+  if (/([،؛؟!])(?=[\u0600-\u06FFa-zA-Z0-9])/.test(correctedText)) {
+    correctedText = correctedText.replace(/([،؛؟!])(?=[\u0600-\u06FFa-zA-Z0-9])/g, '$1 ');
+  }
+  if (/ {2,}/.test(correctedText)) {
+    correctedText = correctedText.replace(/ {2,}/g, ' ');
+  }
+
+  return {
+    originalText,
+    correctedText: correctedText.trim(),
+    corrections,
+    source: 'rules',
+  };
+}
+

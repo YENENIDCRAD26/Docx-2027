@@ -122,7 +122,11 @@ const getEstimatedFloatingDims = (hasPredictionBar: boolean, isTopBarHidden: boo
   const vw = typeof window !== 'undefined' ? window.innerWidth : 400;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 760;
   const width = Math.min(Math.max(296, Math.round(vw * 0.94)), 560);
-  const baseHeight = (hasPredictionBar ? 326 : 292) - (isTopBarHidden ? 38 : 0);
+  const rowsHeight = vw >= 640 ? 150 : 138;
+  const bottomBarHeight = 49;
+  const topBarHeight = isTopBarHidden ? 0 : 38;
+  const predBarHeight = hasPredictionBar ? 32 : 0;
+  const baseHeight = topBarHeight + predBarHeight + rowsHeight + bottomBarHeight + 6;
   const height = Math.min(baseHeight, Math.max(178, vh - 86));
   return { vw, vh, width, height };
 };
@@ -3081,7 +3085,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                 left: `${clampedFloating.x}px`,
                 top: `${clampedFloating.y}px`,
                 width: `${floatingDims.width}px`,
-                height: `${floatingDims.height}px`,
+                height: isClipboardPanelOpen ? `${floatingDims.height}px` : 'auto',
                 maxWidth: 'calc(100vw - 16px)',
                 maxHeight: 'calc(100dvh - 68px)',
                 ...(isTransparentGapsMode ? { backgroundColor: 'transparent' } : {}),
@@ -3243,6 +3247,27 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
               TAB
             </button>
 
+            {/* زر Caps Lock المختصر (CAPL) بجوار زر TAB */}
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                playKeyClickSound('modifier', isSoundEnabled);
+                setIsCapsLock((prev) => !prev);
+              }}
+              aria-label="Caps Lock"
+              aria-pressed={isCapsLock}
+              title="تبديل الأحرف الكبيرة (Caps Lock)"
+              className={`h-[28px] min-w-[46px] px-2 rounded-md border flex items-center justify-center text-[11px] font-extrabold transition active:scale-95 cursor-pointer shrink-0 whitespace-nowrap touch-manipulation select-none ${
+                isCapsLock
+                  ? 'bg-indigo-600 text-white border-indigo-400 ring-2 ring-indigo-300/80 shadow-xs font-black'
+                  : controlBtnBase
+              }`}
+            >
+              CAPL
+            </button>
+
             {/* أيقونة حافظة النسخ بجانب TAB والصوت */}
             <button
               type="button"
@@ -3338,11 +3363,6 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
             {effectiveShift && (
               <span className="px-1.5 h-[22px] inline-flex items-center rounded bg-emerald-500 text-slate-950 text-[9.5px] font-black shrink-0 shadow-2xs">
                 SHIFT
-              </span>
-            )}
-            {isCapsLock && (
-              <span className="px-1.5 h-[22px] inline-flex items-center rounded bg-indigo-600 text-white text-[9.5px] font-black shrink-0 shadow-2xs">
-                CAPS
               </span>
             )}
           </div>
@@ -3697,7 +3717,9 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
           <>
           <div
             data-keyboard-rows-container="true"
-            className="w-full flex-1 min-h-0 flex flex-col m-0 py-0.5 gap-1 scroll-smooth touch-pan-x touch-pan-y overscroll-contain bg-transparent"
+            className={`w-full min-h-0 flex flex-col m-0 scroll-smooth touch-pan-x touch-pan-y overscroll-contain bg-transparent ${
+              isFloating ? 'flex-initial pt-[3px] pb-0 gap-[3px]' : 'flex-1 py-0.5 gap-1'
+            }`}
             style={{
               overflowY: 'auto',
               overflowX: 'auto',
@@ -3711,14 +3733,18 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                 dir={rowSpec.dir}
                 className={
                   isLettersOrArabicLayer
-                    ? `min-w-max w-full flex items-center flex-nowrap shrink-0 m-0 py-0.5 ${isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'} bg-transparent`
-                    : `min-w-max w-full grid items-center shrink-0 m-0 py-0.5 ${isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'} bg-transparent`
+                    ? `min-w-max w-full flex items-center flex-nowrap shrink-0 m-0 ${
+                        isFloating ? 'py-0' : 'py-0.5'
+                      } ${isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'} bg-transparent`
+                    : `min-w-max w-full grid items-center shrink-0 m-0 ${
+                        isFloating ? 'py-0' : 'py-0.5'
+                      } ${isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'} bg-transparent`
                 }
                 style={{
                   ...(isLettersOrArabicLayer
                     ? {}
                     : { gridTemplateColumns: `repeat(${rowSpec.keys.length}, minmax(40px, 1fr))` }),
-                  minHeight: '46px',
+                  ...(isFloating ? {} : { minHeight: '46px' }),
                   boxSizing: 'border-box',
                   backgroundColor: 'transparent',
                 }}
@@ -3847,43 +3873,30 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
 
           </div>
 
-            {/* الشريط السفلي للكيبورد: مرتب من اليسار (1 إلى 8) مع تمرير أفقي سلس وفواصل شفافة عند التفعيل */}
+            {/* الشريط السفلي للكيبورد: ENTER، المسافة، CTRL، SHIFT، ALT، EN/AR، DELETE */}
             <div
               dir="ltr"
               data-keyboard-bottom-bar="true"
-              className={`w-full h-[50px] min-h-[50px] flex items-center justify-start flex-nowrap ${isTransparentGapsMode ? 'gap-2 px-2 bg-transparent border-0' : 'gap-1.5 px-2 border-t'} py-1 shrink-0 overflow-x-auto scroll-smooth touch-pan-x scrollbar-none ${
-                isTransparentGapsMode
-                  ? ''
-                  : isDark
-                  ? 'border-slate-700/80 bg-slate-950/45'
-                  : 'border-sky-200/90 bg-white/55'
-              }`}
+              className={`w-full flex items-center justify-start flex-nowrap ${
+                isFloating
+                  ? `h-[49px] min-h-[49px] pt-[3px] pb-[3px] bg-transparent border-0 ${
+                      isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'
+                    }`
+                  : `h-[50px] min-h-[50px] py-1 ${
+                      isTransparentGapsMode
+                        ? 'gap-2 px-2 bg-transparent border-0'
+                        : isDark
+                        ? 'gap-1.5 px-2 border-t border-slate-700/80 bg-slate-950/45'
+                        : 'gap-1.5 px-2 border-t border-sky-200/90 bg-white/55'
+                    }`
+              } shrink-0 overflow-x-auto scroll-smooth touch-pan-x scrollbar-none`}
               style={{
                 WebkitOverflowScrolling: 'touch',
                 boxSizing: 'border-box',
-                ...(isTransparentGapsMode ? { backgroundColor: 'transparent' } : {}),
+                ...(isTransparentGapsMode || isFloating ? { backgroundColor: 'transparent' } : {}),
               }}
             >
-              {/* 1- المسافة */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={handleInsertSpace}
-                onTouchStart={(e) => {
-                  e.stopPropagation();
-                }}
-                aria-label="مسافة"
-                title="إدراج مسافة (Space)"
-                className={`flex-1 min-w-[96px] sm:min-w-[120px] px-4 h-full flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer rounded-lg text-[13px] font-extrabold border transition-all duration-75 active:scale-95 touch-manipulation select-none shadow-xs ${
-                  isDark
-                    ? 'bg-slate-700 hover:bg-slate-600 active:bg-slate-500 text-white border-slate-500 border-b-2 border-b-black'
-                    : 'bg-white hover:bg-sky-50 active:bg-slate-200 text-slate-900 border-slate-300 border-b-2 border-b-slate-400'
-                }`}
-              >
-                مسافة ␣
-              </button>
-
-              {/* 2- ENTER */}
+              {/* 1- ENTER (في الموضع السابق لزر المسافة) */}
               <button
                 type="button"
                 tabIndex={-1}
@@ -3924,7 +3937,105 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                 </span>
               </button>
 
-              {/* 3- DELETE */}
+              {/* 2- المسافة (في الموضع السابق لزر ENTER) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={handleInsertSpace}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                }}
+                aria-label="مسافة"
+                title="إدراج مسافة (Space)"
+                className={`flex-1 min-w-[96px] sm:min-w-[120px] px-4 h-full flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer rounded-lg text-[13px] font-extrabold border transition-all duration-75 active:scale-95 touch-manipulation select-none shadow-xs ${
+                  isDark
+                    ? 'bg-slate-700 hover:bg-slate-600 active:bg-slate-500 text-white border-slate-500 border-b-2 border-b-black'
+                    : 'bg-white hover:bg-sky-50 active:bg-slate-200 text-slate-900 border-slate-300 border-b-2 border-b-slate-400'
+                }`}
+              >
+                مسافة ␣
+              </button>
+
+              {/* 3- CTRL */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setCtrlActive((prev) => !prev);
+                }}
+                aria-pressed={effectiveCtrl}
+                className={`min-w-[58px] sm:min-w-[64px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
+                  effectiveCtrl
+                    ? 'bg-amber-500 text-slate-950 border-amber-300 ring-2 ring-amber-300/80 shadow-md font-black'
+                    : controlBtnBase
+                }`}
+              >
+                CTRL
+              </button>
+
+              {/* 4- SHIFT */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setShiftActive((prev) => !prev);
+                }}
+                aria-pressed={effectiveShift}
+                className={`min-w-[62px] sm:min-w-[68px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
+                  effectiveShift
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 ring-2 ring-emerald-300/80 shadow-md font-black'
+                    : controlBtnBase
+                }`}
+              >
+                SHIFT
+              </button>
+
+              {/* 5- ALT */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setAltActive((prev) => !prev);
+                }}
+                aria-pressed={effectiveAlt}
+                className={`min-w-[54px] sm:min-w-[60px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
+                  effectiveAlt
+                    ? 'bg-sky-500 text-slate-950 border-sky-300 ring-2 ring-sky-300/80 shadow-md font-black'
+                    : controlBtnBase
+                }`}
+              >
+                ALT
+              </button>
+
+              {/* 6- EN/AR */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setIsClipboardPanelOpen(false);
+                  cycleKeyboardLayer();
+                }}
+                aria-label="EN/AR"
+                className={`min-w-[66px] sm:min-w-[74px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] leading-none transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border shadow-xs touch-manipulation select-none ${
+                  isDark ? activeLayerMeta.badgeClassDark : activeLayerMeta.badgeClassLight
+                }`}
+                title="تبديل اللغة والطبقة (EN / AR / أرقام / رياضيات / رموز)"
+              >
+                <span>
+                  {keyboardLayer === 'letters' || keyboardLayer === 'arabic'
+                    ? 'EN/AR'
+                    : activeLayerMeta.label}
+                </span>
+              </button>
+
+              {/* 7- DELETE (مباشرة بعد زر EN/AR) */}
               <button
                 type="button"
                 tabIndex={-1}
@@ -3957,104 +4068,6 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                 <span>
                   {effectiveCtrl && mode === 'word' ? 'حذف كلمة' : 'DELETE'}
                 </span>
-              </button>
-
-              {/* 4- CTRL */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setCtrlActive((prev) => !prev);
-                }}
-                aria-pressed={effectiveCtrl}
-                className={`min-w-[58px] sm:min-w-[64px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  effectiveCtrl
-                    ? 'bg-amber-500 text-slate-950 border-amber-300 ring-2 ring-amber-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                CTRL
-              </button>
-
-              {/* 5- SHIFT */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setShiftActive((prev) => !prev);
-                }}
-                aria-pressed={effectiveShift}
-                className={`min-w-[62px] sm:min-w-[68px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  effectiveShift
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 ring-2 ring-emerald-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                SHIFT
-              </button>
-
-              {/* 6- ALT */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setAltActive((prev) => !prev);
-                }}
-                aria-pressed={effectiveAlt}
-                className={`min-w-[54px] sm:min-w-[60px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  effectiveAlt
-                    ? 'bg-sky-500 text-slate-950 border-sky-300 ring-2 ring-sky-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                ALT
-              </button>
-
-              {/* 7- EN/AR */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setIsClipboardPanelOpen(false);
-                  cycleKeyboardLayer();
-                }}
-                aria-label="EN/AR"
-                className={`min-w-[66px] sm:min-w-[74px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] leading-none transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border shadow-xs touch-manipulation select-none ${
-                  isDark ? activeLayerMeta.badgeClassDark : activeLayerMeta.badgeClassLight
-                }`}
-                title="تبديل اللغة والطبقة (EN / AR / أرقام / رياضيات / رموز)"
-              >
-                <span>
-                  {keyboardLayer === 'letters' || keyboardLayer === 'arabic'
-                    ? 'EN/AR'
-                    : activeLayerMeta.label}
-                </span>
-              </button>
-
-              {/* 8- Caps Lock */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setIsCapsLock((prev) => !prev);
-                }}
-                aria-pressed={isCapsLock}
-                className={`min-w-[86px] sm:min-w-[92px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[11.5px] sm:text-[12px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  isCapsLock
-                    ? 'bg-indigo-600 text-white border-indigo-400 ring-2 ring-indigo-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                Caps Lock
               </button>
             </div>
           </>

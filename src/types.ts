@@ -86,6 +86,7 @@ export interface WordDocumentState {
   title: string;
   fontFamily: string;
   fontSize: number;
+  fontWeight?: string;
   isBold: boolean;
   isItalic: boolean;
   isUnderline: boolean;
@@ -160,6 +161,16 @@ export interface WordDocumentState {
   paragraphSpacingAfter?: number;
   firstLineIndent?: number;
   wordSpacing?: number;
+  wordSpacingUnit?: 'px' | 'em' | 'pt';
+  letterSpacing?: number;
+  letterSpacingUnit?: 'px' | 'em';
+  spellCheckEnabled?: boolean;
+  proofingLanguage?: string;
+  trackChangesEnabled?: boolean;
+  reviewDisplayMode?: string;
+  isEditingRestricted?: boolean;
+  isReadOnly?: boolean;
+  reviewComments?: any[];
   themeName?: string;
   version?: string;
   theme?: string;
@@ -366,4 +377,5 @@ export interface PdfExportOptions {
   };
   pageRangeMode?: 'all' | 'current' | 'custom';
   customPageRange?: string;
+  onProgress?: (currentPage: number, totalPages: number) => void;
 }

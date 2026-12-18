@@ -145,9 +145,21 @@ export class FileSystemService {
             nativeUri: `/storage/emulated/0/${subFolder}/${fileName}`,
             base64: data,
           };
-          const filtered = existing.filter((e: any) => e.title !== fileName);
+          const filtered = Array.isArray(existing) ? existing.filter((e: any) => e?.title !== fileName) : [];
           filtered.unshift(newEntry);
-          localStorage.setItem('office_saved_device_documents', JSON.stringify(filtered.slice(0, 50)));
+          try {
+            localStorage.setItem('office_saved_device_documents', JSON.stringify(filtered.slice(0, 50)));
+          } catch {
+            const compacted = filtered
+              .slice(0, 20)
+              .map((e: any, idx: number) => (idx > 0 && e?.base64 ? { ...e, base64: undefined } : e));
+            try {
+              localStorage.setItem('office_saved_device_documents', JSON.stringify(compacted));
+            } catch {
+              const metadataOnly = compacted.map((e: any) => ({ ...e, base64: undefined }));
+              localStorage.setItem('office_saved_device_documents', JSON.stringify(metadataOnly));
+            }
+          }
         } catch {}
         return { success: true, uri: `/storage/emulated/0/${subFolder}/${fileName}` };
       }
@@ -155,8 +167,18 @@ export class FileSystemService {
       // Ensure target directory exists first
       await this.initAppDirectories();
 
+      let targetSubFolder = subFolder;
+      if (subFolder === TARGET_FOLDER_NAME) {
+        try {
+          const customActive = localStorage.getItem('office_save_active_folder')?.trim();
+          if (customActive && !customActive.includes('..')) {
+            targetSubFolder = customActive.replace(/^\/+|\/+$/g, '');
+          }
+        } catch {}
+      }
+
       const writeOptions: any = {
-        path: `${subFolder}/${fileName}`,
+        path: `${targetSubFolder}/${fileName}`,
         data,
         recursive: true
       };
@@ -198,7 +220,27 @@ export class FileSystemService {
     encoding: Encoding = Encoding.UTF8
   ): Promise<string | null> {
     try {
-      if (!Capacitor.isNativePlatform()) return null;
+      if (!Capacitor.isNativePlatform()) {
+        try {
+          const rawDev = localStorage.getItem('office_saved_device_documents');
+          if (rawDev) {
+            const list = JSON.parse(rawDev);
+            const found = Array.isArray(list) ? list.find((d: any) => d?.title === fileName) : null;
+            if (found?.base64) return String(found.base64);
+          }
+          const rawLocal = localStorage.getItem('office_local_documents');
+          if (rawLocal) {
+            const list = JSON.parse(rawLocal);
+            const found = Array.isArray(list)
+              ? list.find((d: any) => d?.title === fileName || d?.id === fileName)
+              : null;
+            if (found) {
+              return found.wordState?.contentHtml || found.wordState?.content || found.content || null;
+            }
+          }
+        } catch {}
+        return null;
+      }
 
       try {
         const res = await Filesystem.readFile({
@@ -323,8 +365,9 @@ export class FileSystemService {
         const list = JSON.parse(rawLocal);
         const found = list.find((d: any) => d.title === fileName || d.id === fileName);
         if (found) {
-          if (found.wordState && found.wordState.content) {
-            return new File([found.wordState.content], fileName, { type: 'text/html' });
+          const wordHtml = found.wordState?.contentHtml || found.wordState?.content;
+          if (wordHtml) {
+            return new File([wordHtml], fileName, { type: 'text/html' });
           }
           if (found.content) {
             return new File([found.content], fileName, { type: 'text/html' });

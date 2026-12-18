@@ -51,6 +51,7 @@ import {
   ensureDocumentFontsLoaded,
   extractDocumentFontNames,
   enforcePdfExportRtlAndAlignment,
+  sanitizeWordHtmlForExportAndPreview,
   PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS,
   transformPdfCloneListsToExplicitRtlMarkers
 } from './paperDimensions';
@@ -365,7 +366,10 @@ function reconstructRawPdfParagraphsHtml(rawLines: string[]): string {
       continue;
     }
     const endsSentence = /[.!؟؛:\)\]]$/.test(acc) && acc.length < 72;
-    const startsList = /^(?:\d{1,2}[\.\-\)]\s|[\u0660-\u0669]{1,2}[\.\-\)]\s|[•\-\*○])/.test(line);
+    const startsList =
+      /^(?:[\(\[]\s*[0-9\u0660-\u0669]{1,3}\s*[\)\]]\s*|[0-9\u0660-\u0669]{1,3}\s*[\.\-\)\/:](?![0-9\u0660-\u0669])\s*|[•\-\*○]|(?:أولاً|أولا|أولًا|ثانياً|ثانيا|ثانيًا|ثالثاً|ثالثا|ثالثًا|رابعاً|رابعا|رابعًا|خامساً|خامسا|خامسًا|سادساً|سادسا|سادسًا|سابعاً|سابعا|سابعًا|ثامناً|ثامنا|ثامنًا|تاسعاً|تاسعا|تاسعًا|عاشراً|عاشرا|عاشرًا|المادة|البند|الفقرة)(?:\s|$|[:\-\/\)،.]))/.test(
+        line
+      );
     if (endsSentence || startsList) {
       mergedParagraphs.push(acc);
       acc = line;
@@ -467,6 +471,7 @@ export function buildSerializableWordSnapshot(
     ...(anyDoc?.marginLeftRight !== undefined ? { marginLeftRight: anyDoc.marginLeftRight } : {}),
     fontSize: doc.fontSize,
     fontFamily: doc.fontFamily,
+    fontWeight: doc.fontWeight,
     lineSpacing: doc.lineSpacing,
     linesPerPage: doc.linesPerPage,
     columns: doc.columns,
@@ -526,6 +531,12 @@ export function buildSerializableWordSnapshot(
     pageShadow: doc.pageShadow,
     zoom: doc.zoom,
     showRuler: doc.showRuler,
+    proofingLanguage: doc.proofingLanguage,
+    trackChangesEnabled: doc.trackChangesEnabled,
+    reviewDisplayMode: doc.reviewDisplayMode,
+    isEditingRestricted: doc.isEditingRestricted,
+    isReadOnly: doc.isReadOnly,
+    reviewComments: doc.reviewComments,
     totalPages: totalPages ?? doc.totalPages,
   };
 }
@@ -794,7 +805,7 @@ export async function parsePdfAsExcelSheets(file: File): Promise<{ title: string
     const numPages = pdfDoc?.numPages || 0;
     for (let p = 1; p <= numPages; p++) {
       const page = await pdfDoc.getPage(p);
-      const textContent = await page.getTextContent();
+      const textContent = await page.getTextContent({ disableNormalization: true });
 
       const lineMap = new Map<number, { text: string; x: number }[]>();
       for (const item of textContent.items as any[]) {
@@ -964,49 +975,77 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 
+export async function blobToBase64(blob: Blob): Promise<string> {
+  const buf = await readBlobAsArrayBuffer(blob);
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
+
 async function downloadBlob(
   blob: Blob,
   filename: string,
   options?: { registerLocalDocument?: boolean }
 ): Promise<string | void> {
   try {
-    // 1. If on native Capacitor platform, save to native documents/cache safely without crashing
+    // 1. If on native Capacitor platform, save to native documents/external storage/cache safely
     let nativeUri: string | undefined;
+    let activeFolder = 'Download documents Word excel';
+    try {
+      const savedFolder = localStorage.getItem('office_save_active_folder')?.trim();
+      if (savedFolder && !savedFolder.includes('..')) {
+        activeFolder = savedFolder.replace(/^\/+|\/+$/g, '');
+      }
+    } catch {}
+
     if (Capacitor.isNativePlatform()) {
       try {
-        const reader = new FileReader();
-        const base64Data = await new Promise<string>((resolve, reject) => {
-          reader.onloadend = () => {
-            const res = reader.result as string;
-            const base64 = res.includes(',') ? res.split(',')[1] : res;
-            resolve(base64);
-          };
-          reader.onerror = reject;
-          reader.readAsDataURL(blob);
-        });
+        const base64Data = await blobToBase64(blob);
+        const docTargetPath = `${activeFolder}/${filename}`;
 
-        // Write to native Documents directory
         try {
           const result = await Filesystem.writeFile({
-            path: filename,
+            path: docTargetPath,
             data: base64Data,
             directory: Directory.Documents,
             recursive: true,
           });
           nativeUri = result.uri;
-        } catch (docErr) {
+        } catch {
           try {
-            const result2 = await Filesystem.writeFile({
+            const fallbackDoc = await Filesystem.writeFile({
               path: filename,
               data: base64Data,
-              directory: Directory.Cache,
+              directory: Directory.Documents,
               recursive: true,
             });
-            nativeUri = result2.uri;
-          } catch (cacheErr) {
-            console.warn('Native storage write notice (using browser download):', cacheErr);
+            nativeUri = fallbackDoc.uri;
+          } catch {
+            try {
+              const resultCache = await Filesystem.writeFile({
+                path: filename,
+                data: base64Data,
+                directory: Directory.Cache,
+                recursive: true,
+              });
+              nativeUri = resultCache.uri;
+            } catch (cacheErr) {
+              console.warn('Native storage write notice:', cacheErr);
+            }
           }
         }
+
+        // Also mirror safely to ExternalStorage/Download documents Word excel when accessible
+        Filesystem.writeFile({
+          path: `Download documents Word excel/${filename}`,
+          data: base64Data,
+          directory: Directory.ExternalStorage,
+          recursive: true,
+        }).catch(() => {});
       } catch (nativeErr) {
         console.warn('Capacitor native file write notice:', nativeErr);
       }
@@ -1022,37 +1061,44 @@ async function downloadBlob(
           title: filename,
           name: filename.replace(/\.[^/.]+$/, ''),
           format: ext,
-          folder: 'Download',
+          folder: activeFolder,
           storage: 'internal',
           date: new Date().toISOString(),
           mode: ['xlsx', 'xls', 'csv'].includes(ext) ? 'excel' : 'word',
           size: blob.size,
-          nativeUri: nativeUri || `/storage/emulated/0/Download/${filename}`,
+          nativeUri: nativeUri || `/storage/emulated/0/Documents/${activeFolder}/${filename}`,
         };
-        const filtered = existing.filter((e: any) => e.title !== filename);
+        const filtered = Array.isArray(existing) ? existing.filter((e: any) => e?.title !== filename) : [];
         filtered.unshift(newEntry);
-        localStorage.setItem('office_saved_device_documents', JSON.stringify(filtered.slice(0, 50)));
+        try {
+          localStorage.setItem('office_saved_device_documents', JSON.stringify(filtered.slice(0, 50)));
+        } catch {
+          const trimmed = filtered.slice(0, 20).map((e: any) => (e?.base64 ? { ...e, base64: undefined } : e));
+          localStorage.setItem('office_saved_device_documents', JSON.stringify(trimmed));
+        }
       } catch (e) {
         console.warn('Registry update notice:', e);
       }
     }
 
-    // 3. Standard robust browser download (directly communicates with Android DownloadManager & places file in /storage/emulated/0/Download/)
-    const url = memoryManager.trackObjectUrl(URL.createObjectURL(blob));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    setTimeout(() => {
-      try {
-        if (link.parentNode) {
-          document.body.removeChild(link);
-        }
-        memoryManager.releaseObjectUrl(url);
-      } catch {}
-    }, 2000);
+    // 3. Browser download (skip blob: click inside Capacitor Android WebView where DownloadManager rejects blob: URIs)
+    if (!Capacitor.isNativePlatform()) {
+      const url = memoryManager.trackObjectUrl(URL.createObjectURL(blob));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(() => {
+        try {
+          if (link.parentNode) {
+            document.body.removeChild(link);
+          }
+          memoryManager.releaseObjectUrl(url);
+        } catch {}
+      }, 2000);
+    }
 
     return nativeUri;
   } catch (err) {
@@ -1112,16 +1158,9 @@ export async function shareDocument(
 ): Promise<{ success: boolean; cancelled?: boolean; method: string; error?: string }> {
   try {
     const mimeType = blob.type && blob.type !== 'application/octet-stream' ? blob.type : getMimeType(filename);
-    const typedBlob = new Blob([blob], { type: mimeType });
+    const typedBlob = blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
 
-    // Always ensure the file is saved locally to Android storage first
-    try {
-      await downloadBlob(typedBlob, filename);
-    } catch (saveErr) {
-      console.warn('Auto-save notice:', saveErr);
-    }
-
-    // Prepare File object for Web Share API / Android Share Sheet
+    // Prepare File object upfront so Web Share API retains user activation timing
     let file: File | null = null;
     try {
       file = new File([typedBlob], filename, { type: mimeType, lastModified: Date.now() });
@@ -1129,27 +1168,25 @@ export async function shareDocument(
       file = null;
     }
 
-    // 1. Native Capacitor Share on Android
+    // 1. Native Capacitor Share on Android (encode once & write directly to Cache before Share Sheet)
     if (Capacitor.isNativePlatform()) {
       try {
-        const reader = new FileReader();
-        const base64Data = await new Promise<string>((resolve, reject) => {
-          reader.onloadend = () => {
-            const res = reader.result as string;
-            const base64 = res.includes(',') ? res.split(',')[1] : res;
-            resolve(base64);
-          };
-          reader.onerror = reject;
-          reader.readAsDataURL(typedBlob);
-        });
+        const base64Data = await blobToBase64(typedBlob);
 
-        // Write to Cache directory for share provider
         const writeResult = await Filesystem.writeFile({
           path: filename,
           data: base64Data,
           directory: Directory.Cache,
           recursive: true,
         });
+
+        // Mirror to Documents asynchronously without delaying the native Share Sheet
+        Filesystem.writeFile({
+          path: filename,
+          data: base64Data,
+          directory: Directory.Documents,
+          recursive: true,
+        }).catch(() => {});
 
         const dialogTitle = targetApp === 'whatsapp' 
           ? 'مشاركة المستند عبر تطبيق واتساب (WhatsApp)' 
@@ -1173,7 +1210,7 @@ export async function shareDocument(
       }
     }
 
-    // 2. Android Web Share API with genuine file attachment (Supported on Android Chrome, Samsung Internet, Edge, etc.)
+    // 2. Android/Mobile Web Share API with genuine file attachment (invoked immediately before any download stall)
     if (file && typeof navigator !== 'undefined' && navigator.canShare) {
       try {
         if (navigator.canShare({ files: [file] })) {
@@ -1188,11 +1225,17 @@ export async function shareDocument(
         if (shareErr?.name === 'AbortError') {
           return { success: false, cancelled: true, method: 'user-cancelled' };
         }
-        console.warn('File share aborted, proceeding to direct route:', shareErr);
+        console.warn('File share fallback to direct route:', shareErr);
       }
     }
 
-    // 3. Target-specific fallbacks
+    // 3. Fallback: ensure local file download when OS/Browser file sharing isn't available
+    try {
+      await downloadBlob(typedBlob, filename);
+    } catch (saveErr) {
+      console.warn('Fallback download notice:', saveErr);
+    }
+
     if (targetApp === 'whatsapp') {
       try {
         const waText = encodeURIComponent(`📄 *${title}*\nملف: *${filename}*\nتم تجهيزه وتصديره بنجاح وحفظه في مجلد التنزيلات.`);
@@ -1248,7 +1291,11 @@ export async function generateDocumentBlob(
   wordState: WordDocumentState,
   excelState: { title: string; sheets: ExcelSheet[]; activeSheetId?: string },
   customName?: string,
-  csvOptions?: { delimiter: any; encoding: any }
+  csvOptions?: {
+    delimiter?: any;
+    encoding?: any;
+    onProgress?: (currentPage: number, totalPages: number) => void;
+  }
 ): Promise<{ blob: Blob; filename: string }> {
   const finalName = (customName || (mode === 'word' ? wordState.title : excelState.title)).replace(/\.[^/.]+$/, '');
   
@@ -1288,7 +1335,11 @@ export async function generateDocumentBlob(
         return { blob, filename: `${finalName}.html` };
       }
       case 'pdf': {
-        const blob = await generateWordPdfBlob(wordState, buildUnifiedWordPdfOptions(wordState), finalName);
+        const blob = await generateWordPdfBlob(
+          wordState,
+          buildUnifiedWordPdfOptions(wordState, { onProgress: csvOptions?.onProgress }),
+          finalName
+        );
         return { blob, filename: `${finalName}.pdf` };
       }
       case 'epub': {
@@ -1315,6 +1366,7 @@ export async function generateDocumentBlob(
           excelFitMode: 'fit-columns',
           showGridlines: true,
           repeatHeaderRow: true,
+          onProgress: csvOptions?.onProgress,
         });
         return { blob, filename: `${finalName}.pdf` };
       }
@@ -1845,7 +1897,7 @@ function htmlToDocxElements(html: string, doc: WordDocumentState): (Paragraph | 
 }
 
 export async function buildWordDocxBlob(doc: WordDocumentState, includeEmbeddedState = true): Promise<Blob> {
-  const docxElements = htmlToDocxElements(doc.contentHtml, doc);
+  const docxElements = htmlToDocxElements(sanitizeWordHtmlForExportAndPreview(doc.contentHtml || ''), doc);
   const metrics = resolveWordDocumentMetrics(doc);
   const cmToTwips = (cm: number) => Math.max(200, Math.round(cm * 566.929));
   const mmToTwips = (mm: number) => Math.max(1000, Math.round(mm * 56.6929));
@@ -2188,65 +2240,53 @@ export function printExcelDocument(
   }
 ) {
   try {
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    document.body.appendChild(iframe);
+    const orientation = options?.orientation || 'landscape';
+    const paperSize = options?.paperSize || 'A4';
+    const marginVal = options?.margins || '0.8cm';
+    const showGridlines = options?.showGridlines !== false;
+    const isGrayscale = options?.colorMode === 'grayscale';
+    const includeEmpty = options?.includeEmptyCells === true;
 
-    const doc = iframe.contentWindow?.document;
-    if (doc) {
-      const orientation = options?.orientation || 'landscape';
-      const paperSize = options?.paperSize || 'A4';
-      const marginVal = options?.margins || '0.8cm';
-      const showGridlines = options?.showGridlines !== false;
-      const isGrayscale = options?.colorMode === 'grayscale';
-      const includeEmpty = options?.includeEmptyCells === true;
+    const { maxRow, maxCol } = getExcelPrintBounds(sheet, includeEmpty);
+    const { masterMap, coveredSet } = getExcelMergesLookup(sheet);
+    const colWidthPcts = getExcelColumnWidthsPercent(sheet, maxCol, maxRow);
+    const colStats = computeExcelColNumericStats(sheet);
+    const borderRule = showGridlines ? '1px solid #cbd5e1' : '1px solid transparent';
 
-      const { maxRow, maxCol } = getExcelPrintBounds(sheet, includeEmpty);
-      const { masterMap, coveredSet } = getExcelMergesLookup(sheet);
-      const colWidthPcts = getExcelColumnWidthsPercent(sheet, maxCol, maxRow);
-      const colStats = computeExcelColNumericStats(sheet);
-      const borderRule = showGridlines ? '1px solid #cbd5e1' : '1px solid transparent';
+    const fontSizePt = maxCol > 14 ? 7.5 : maxCol > 10 ? 8.5 : maxCol > 7 ? 9.5 : 10.5;
+    const cellPad = maxCol > 12 ? '3px 4px' : '5px 7px';
 
-      const fontSizePt = maxCol > 14 ? 7.5 : maxCol > 10 ? 8.5 : maxCol > 7 ? 9.5 : 10.5;
-      const cellPad = maxCol > 12 ? '3px 4px' : '5px 7px';
+    let colgroupHtml = `<colgroup>`;
+    for (let c = 0; c < maxCol; c++) {
+      colgroupHtml += `<col style="width: ${colWidthPcts[c]}%;" />`;
+    }
+    colgroupHtml += `</colgroup>`;
 
-      let colgroupHtml = `<colgroup>`;
+    let tableHtml = `<table style="width: 100%; table-layout: fixed; border-collapse: collapse; font-family: ${resolveFontStack(undefined, 'excel')}; font-size: ${fontSizePt}pt; text-align: right; background: #fff;">${colgroupHtml}<tbody>`;
+
+    for (let r = 1; r <= maxRow; r++) {
+      const rowHeightPx = getExcelScaledRowHeightPx(sheet, r);
+      const rowHasWrap = Array.from({ length: maxCol }, (_, ci) => sheet.data[`${colIndexToLetter(ci)}${r}`]).some((c) => Boolean(c?.wrapText));
+      const rowStyle = rowHasWrap
+        ? `min-height: ${rowHeightPx}px; page-break-inside: avoid; break-inside: avoid;`
+        : `height: ${rowHeightPx}px; min-height: ${rowHeightPx}px; page-break-inside: avoid; break-inside: avoid;`;
+      tableHtml += `<tr style="${rowStyle}">`;
       for (let c = 0; c < maxCol; c++) {
-        colgroupHtml += `<col style="width: ${colWidthPcts[c]}%;" />`;
+        const addr = `${colIndexToLetter(c)}${r}`;
+        if (coveredSet.has(addr)) continue;
+        const merge = masterMap.get(addr);
+        const cell = sheet.data[addr];
+        const displayVal = getExcelFormattedCellValue(cell, sheet.data);
+        tableHtml += buildExcelTableCellHtml(sheet, addr, cell, displayVal, merge, colStats, fontSizePt, cellPad, borderRule, r);
       }
-      colgroupHtml += `</colgroup>`;
+      tableHtml += `</tr>`;
+    }
+    tableHtml += `</tbody></table>`;
 
-      let tableHtml = `<table style="width: 100%; table-layout: fixed; border-collapse: collapse; font-family: ${resolveFontStack(undefined, 'excel')}; font-size: ${fontSizePt}pt; text-align: right; background: #fff;">${colgroupHtml}<tbody>`;
+    const headerBlock = '';
+    const footerBlock = '';
 
-      for (let r = 1; r <= maxRow; r++) {
-        const rowHeightPx = getExcelScaledRowHeightPx(sheet, r);
-        const rowHasWrap = Array.from({ length: maxCol }, (_, ci) => sheet.data[`${colIndexToLetter(ci)}${r}`]).some((c) => Boolean(c?.wrapText));
-        const rowStyle = rowHasWrap
-          ? `min-height: ${rowHeightPx}px; page-break-inside: avoid; break-inside: avoid;`
-          : `height: ${rowHeightPx}px; min-height: ${rowHeightPx}px; page-break-inside: avoid; break-inside: avoid;`;
-        tableHtml += `<tr style="${rowStyle}">`;
-        for (let c = 0; c < maxCol; c++) {
-          const addr = `${colIndexToLetter(c)}${r}`;
-          if (coveredSet.has(addr)) continue;
-          const merge = masterMap.get(addr);
-          const cell = sheet.data[addr];
-          const displayVal = getExcelFormattedCellValue(cell, sheet.data);
-          tableHtml += buildExcelTableCellHtml(sheet, addr, cell, displayVal, merge, colStats, fontSizePt, cellPad, borderRule, r);
-        }
-        tableHtml += `</tr>`;
-      }
-      tableHtml += `</tbody></table>`;
-
-      const headerBlock = '';
-      const footerBlock = '';
-
-      doc.open();
-      doc.write(`<!DOCTYPE html>
+    const excelFullHtml = `<!DOCTYPE html>
 <html dir="rtl" lang="ar">
 <head>
 <meta charset="utf-8">
@@ -2296,10 +2336,40 @@ ${headerBlock}
 ${tableHtml}
 ${footerBlock}
 </body>
-</html>`);
+</html>`;
+
+    const androidPrintBridge = (window as unknown as {
+      AndroidPrintBridge?: { printHtml?: (html: string, title: string) => void };
+    }).AndroidPrintBridge;
+
+    if (Capacitor.isNativePlatform() && androidPrintBridge && typeof androidPrintBridge.printHtml === 'function') {
+      try {
+        androidPrintBridge.printHtml(excelFullHtml, sheet.name || 'جدول_إكسل');
+        return;
+      } catch (bridgeErr) {
+        console.warn('AndroidPrintBridge Excel notice (falling back to iframe):', bridgeErr);
+      }
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(excelFullHtml);
       doc.close();
 
+      let printed = false;
       const triggerPrint = () => {
+        if (printed) return;
+        printed = true;
         try {
           iframe.contentWindow?.focus();
           iframe.contentWindow?.print();
@@ -3226,8 +3296,15 @@ function collectTargetFontFamilyNames(rawFontNames: string[]): Set<string> {
   return targets;
 }
 
+const cachedInlineFontCssByKey = new Map<string, string>();
+let cachedSameOriginCss: { signature: string; css: string } | null = null;
+
 async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string> {
   const targetFamilies = collectTargetFontFamilyNames(fontNames);
+  const cacheKey = Array.from(targetFamilies).sort().join('|');
+  if (cachedInlineFontCssByKey.has(cacheKey)) {
+    return cachedInlineFontCssByKey.get(cacheKey)!;
+  }
   const rules: string[] = [];
   const amiriB64 = await getCachedAmiriRegularBase64();
 
@@ -3311,7 +3388,12 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
     }
   }
 
-  return rules.join('\n');
+  const finalCss = rules.join('\n');
+  if (cachedInlineFontCssByKey.size > 16) {
+    cachedInlineFontCssByKey.clear();
+  }
+  cachedInlineFontCssByKey.set(cacheKey, finalCss);
+  return finalCss;
 }
 
 function collectComputedFontNamesFromElement(root: HTMLElement): string[] {
@@ -3343,7 +3425,11 @@ function collectComputedFontNamesFromElement(root: HTMLElement): string[] {
   return Array.from(found);
 }
 
-async function inlineImagesInClonedElement(clone: HTMLElement, sourceRoot: HTMLElement): Promise<void> {
+async function inlineImagesInClonedElement(
+  clone: HTMLElement,
+  sourceRoot: HTMLElement,
+  imageCache?: Map<string, string>
+): Promise<void> {
   const cloneImgs = Array.from(clone.querySelectorAll('img'));
   const sourceImgs = Array.from(sourceRoot.querySelectorAll('img'));
 
@@ -3351,6 +3437,12 @@ async function inlineImagesInClonedElement(clone: HTMLElement, sourceRoot: HTMLE
     cloneImgs.map(async (cImg, idx) => {
       const src = cImg.getAttribute('src') || '';
       if (!src || src.startsWith('data:')) return;
+
+      const cached = imageCache?.get(src);
+      if (cached) {
+        cImg.setAttribute('src', cached);
+        return;
+      }
 
       const sImg = sourceImgs[idx];
       if (sImg && sImg.complete && sImg.naturalWidth > 0) {
@@ -3362,14 +3454,16 @@ async function inlineImagesInClonedElement(clone: HTMLElement, sourceRoot: HTMLE
           if (tCtx) {
             tCtx.drawImage(sImg, 0, 0);
             const dataUrl = tempCanvas.toDataURL('image/png');
+            imageCache?.set(src, dataUrl);
             cImg.setAttribute('src', dataUrl);
             return;
           }
         } catch {}
       }
 
-      const fetchedDataUrl = await fetchAsDataUri(src, 2000);
+      const fetchedDataUrl = await fetchAsDataUri(src, 1500);
       if (fetchedDataUrl) {
+        imageCache?.set(src, fetchedDataUrl);
         cImg.setAttribute('src', fetchedDataUrl);
       } else {
         cImg.setAttribute('src', TRANSPARENT_1PX_DATA_URL);
@@ -3380,6 +3474,13 @@ async function inlineImagesInClonedElement(clone: HTMLElement, sourceRoot: HTMLE
 
 function collectSameOriginDocumentCss(): string {
   if (typeof document === 'undefined') return '';
+  const styleSheetsLen = document.styleSheets?.length || 0;
+  const inlineStylesLen = document.querySelectorAll('style').length;
+  const sig = `${styleSheetsLen}:${inlineStylesLen}`;
+  if (cachedSameOriginCss && cachedSameOriginCss.signature === sig) {
+    return cachedSameOriginCss.css;
+  }
+
   const parts: string[] = [];
   const seen = new Set<string>();
   try {
@@ -3414,32 +3515,36 @@ function collectSameOriginDocumentCss(): string {
       }
     }
   } catch {}
-  return parts.join('\n');
+  const css = parts.join('\n');
+  cachedSameOriginCss = { signature: sig, css };
+  return css;
 }
 
 function isCanvasUniformColor(canvas: HTMLCanvasElement, expectedBgHex: string): boolean {
   try {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return true;
     const w = canvas.width;
     const h = canvas.height;
     if (w < 4 || h < 4) return true;
-    const imgData = ctx.getImageData(0, 0, w, h).data;
-    const stepX = 4;
-    const stepY = 4;
+    // Downsample to a tiny 48x48 probe canvas (~9KB) instead of copying 30MB+ GPU ImageData on every page
+    const probeW = 48;
+    const probeH = 48;
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = probeW;
+    probeCanvas.height = probeH;
+    const probeCtx = probeCanvas.getContext('2d');
+    if (!probeCtx) return false;
+    probeCtx.drawImage(canvas, 0, 0, probeW, probeH);
+    const imgData = probeCtx.getImageData(0, 0, probeW, probeH).data;
     const firstR = imgData[0];
     const firstG = imgData[1];
     const firstB = imgData[2];
-    for (let y = 0; y < h; y += stepY) {
-      for (let x = 0; x < w; x += stepX) {
-        const i = (y * w + x) * 4;
-        if (
-          Math.abs(imgData[i] - firstR) > 6 ||
-          Math.abs(imgData[i + 1] - firstG) > 6 ||
-          Math.abs(imgData[i + 2] - firstB) > 6
-        ) {
-          return false;
-        }
+    for (let i = 4; i < imgData.length; i += 4) {
+      if (
+        Math.abs(imgData[i] - firstR) > 6 ||
+        Math.abs(imgData[i + 1] - firstG) > 6 ||
+        Math.abs(imgData[i + 2] - firstB) > 6
+      ) {
+        return false;
       }
     }
     return Boolean(expectedBgHex);
@@ -3463,6 +3568,9 @@ export async function renderDomElementToCanvas(
     backgroundColor?: string;
     fontNames?: string[];
     copyDocumentStyles?: boolean;
+    precomputedInlineFontCss?: string;
+    precomputedExtraDocCss?: string;
+    imageDataUriCache?: Map<string, string>;
   } = {}
 ): Promise<HTMLCanvasElement> {
   const width = Math.max(1, Math.round(options.width || element.offsetWidth || element.scrollWidth || 794));
@@ -3476,9 +3584,12 @@ export async function renderDomElementToCanvas(
   const elementDir: 'rtl' | 'ltr' =
     (element.getAttribute('dir') || resolvedComputedDir || 'rtl').toLowerCase() === 'ltr' ? 'ltr' : 'rtl';
 
-  const liveComputedFonts = collectComputedFontNamesFromElement(element);
-  const mergedFontNames = Array.from(new Set([...(options.fontNames || []), ...liveComputedFonts]));
-  const inlineFontCss = await buildInlineFontFaceCss(mergedFontNames);
+  const inlineFontCss =
+    options.precomputedInlineFontCss !== undefined
+      ? options.precomputedInlineFontCss
+      : await buildInlineFontFaceCss(
+          Array.from(new Set([...(options.fontNames || []), ...collectComputedFontNamesFromElement(element)]))
+        );
 
   const lockCloneRtlAndAlign = (rootClone: HTMLElement) => {
     const wordContentNodes = Array.from(
@@ -3508,7 +3619,12 @@ export async function renderDomElementToCanvas(
   // Primary Engine: Native SVG <foreignObject> (100% HarfBuzz Arabic Shaping & Zero Letter-Splitting)
   let blobUrlToRevoke: string | null = null;
   try {
-    const extraDocCss = options.copyDocumentStyles !== false ? collectSameOriginDocumentCss() : '';
+    const extraDocCss =
+      options.precomputedExtraDocCss !== undefined
+        ? options.precomputedExtraDocCss
+        : options.copyDocumentStyles !== false
+        ? collectSameOriginDocumentCss()
+        : '';
 
     const clone = element.cloneNode(true) as HTMLElement;
     clone.style.position = 'relative';
@@ -3542,7 +3658,7 @@ export async function renderDomElementToCanvas(
     pdfCloneListFixStyle.textContent = PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS;
     clone.appendChild(pdfCloneListFixStyle);
 
-    await inlineImagesInClonedElement(clone, element);
+    await inlineImagesInClonedElement(clone, element, options.imageDataUriCache);
 
     const xhtmlRoot = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
     xhtmlRoot.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
@@ -3631,8 +3747,8 @@ export async function renderDomElementToCanvas(
       ctx.scale(scale, scale);
       ctx.drawImage(img, 0, 0, width, height);
 
-      // Verify non-tainted canvas export & non-blank output if source has visible content
-      canvas.toDataURL('image/png');
+      // Fast non-tainted check via 1x1 pixel read instead of wasteful full-page PNG encode
+      ctx.getImageData(0, 0, 1, 1);
       const hasVisibleContent =
         (element.textContent || '').trim().length > 0 ||
         Boolean(element.querySelector('table, img, svg'));
@@ -3997,12 +4113,72 @@ async function ensureAmiriFontEmbedded(pdf: jsPDF): Promise<void> {
   await ensureVectorArabicFontsLoaded(pdf);
 }
 
+const recentPdfBlobCache = new Map<string, { blob: Blob; pageCount: number; ts: number }>();
+
+function buildWordPdfCacheKey(doc: WordDocumentState, options?: PdfExportOptions, customName?: string): string {
+  const { onProgress: _ignoredProgress, ...cleanOpts } = options || {};
+  const anyDoc = doc as any;
+  return JSON.stringify({
+    k: 'w',
+    t: customName || doc.title || '',
+    c: (doc.contentHtml || '').length,
+    h: doc.contentHtml || '',
+    ht: doc.headerText || '',
+    ft: doc.footerText || '',
+    ps: anyDoc?.pageSize || doc.paperSize,
+    or: doc.orientation,
+    mg: doc.margins,
+    cm: doc.customMargins,
+    ff: doc.fontFamily,
+    fs: doc.fontSize,
+    fw: doc.fontWeight,
+    ls: doc.lineSpacing,
+    ws: doc.wordSpacing,
+    fi: doc.firstLineIndent,
+    pb: doc.paragraphSpacingBefore,
+    pa: doc.paragraphSpacingAfter,
+    sh: doc.showHeader,
+    sf: doc.showFooter,
+    bg: doc.pageBgColor,
+    pbg: doc.pageBackground,
+    br: [doc.showBorders, doc.pageBorderStyle, doc.pageBorderPreset, doc.pageBorderArt, doc.pageBorderColor, doc.pageBorderWidth],
+    wm: doc.watermarkText,
+    pn: doc.pageNumbering,
+    o: cleanOpts,
+  });
+}
+
+function getCachedPdfBlob(key: string): { blob: Blob; pageCount: number } | null {
+  const hit = recentPdfBlobCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > 30_000) {
+    recentPdfBlobCache.delete(key);
+    return null;
+  }
+  return { blob: hit.blob, pageCount: hit.pageCount };
+}
+
+function storeCachedPdfBlob(key: string, blob: Blob, pageCount: number): void {
+  if (recentPdfBlobCache.size >= 4) {
+    const oldestKey = recentPdfBlobCache.keys().next().value;
+    if (oldestKey) recentPdfBlobCache.delete(oldestKey);
+  }
+  recentPdfBlobCache.set(key, { blob, pageCount, ts: Date.now() });
+}
+
 // Generate Word Document as Lightweight Pure-Vector PDF Blob with 100% DOM parity & lossless re-import support
 export async function generateWordPdfBlob(
   doc: WordDocumentState,
   options?: PdfExportOptions,
   customName?: string
 ): Promise<Blob> {
+  const cacheKey = buildWordPdfCacheKey(doc, options, customName);
+  const cached = getCachedPdfBlob(cacheKey);
+  if (cached) {
+    options?.onProgress?.(cached.pageCount, cached.pageCount);
+    return cached.blob;
+  }
+
   const includeHeaderFooter = options?.includeHeaderFooter;
   const { showHeader, showFooter } = resolveWordEffectiveHeaderFooter(doc, {
     showHeader: includeHeaderFooter === false ? false : options?.showHeader,
@@ -4031,7 +4207,7 @@ export async function generateWordPdfBlob(
   const heightPx = metrics.heightPx;
 
   // Normalize HTML font stacks & wait for Arabic fonts BEFORE paginating so glyph bounding boxes match 1:1
-  const normalizedDocHtml = normalizeHtmlFontFamilies(doc.contentHtml || '');
+  const normalizedDocHtml = normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(doc.contentHtml || ''));
   const docFontNames = extractDocumentFontNames(doc, normalizedDocHtml);
 
   // Initialize jsPDF with Deflate stream compression
@@ -4051,11 +4227,14 @@ export async function generateWordPdfBlob(
     });
   } catch {}
 
-  await Promise.all([
+  const [, , , precomputedInlineFontCss] = await Promise.all([
     ensureVectorArabicFontsLoaded(pdf),
-    ensureDocumentFontsLoaded(docFontNames, 2500),
+    ensureDocumentFontsLoaded(docFontNames, 1600),
     typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
+    typeof document !== 'undefined' ? buildInlineFontFaceCss(docFontNames) : Promise.resolve(''),
   ]);
+  const precomputedExtraDocCss = typeof document !== 'undefined' ? collectSameOriginDocumentCss() : '';
+  const imageDataUriCache = new Map<string, string>();
 
   const { pages: pagesHtml } = calculateUnifiedDocumentPagesWithMeta(normalizedDocHtml, metrics);
   const initialTotalPages = Math.max(1, pagesHtml.length);
@@ -4090,11 +4269,14 @@ export async function generateWordPdfBlob(
     }
   }
 
-  // Priority 2: Build and mount the unified worksheet DOM tree when PrintPreviewModal isn't open
+  // Priority 2: Build and mount the unified worksheet DOM tree when PrintPreviewModal isn't open (reusing pagination & skipping unused HTML)
   if (elementsToRender.length === 0 && typeof document !== 'undefined') {
     const { container } = buildUnifiedPrintWorksheetDomTree(doc, {
       ...options,
       totalPages: initialTotalPages,
+      precomputedPages: pagesHtml,
+      precomputedMetrics: metrics,
+      skipFullHtml: true,
     });
     const mountedStyle = document.createElement('style');
     mountedStyle.textContent = `
@@ -4133,7 +4315,9 @@ export async function generateWordPdfBlob(
 
   if (elementsToRender.length > 0) {
     try {
-      for (let i = 0; i < elementsToRender.length; i++) {
+      const totalExportCount = elementsToRender.length;
+      for (let i = 0; i < totalExportCount; i++) {
+        options?.onProgress?.(i + 1, totalExportCount);
         const { el: sheetEl, pageNumber } = elementsToRender[i];
         if (outputPageIdx > 0) {
           pdf.addPage([widthMm, heightMm], orientation);
@@ -4149,6 +4333,9 @@ export async function generateWordPdfBlob(
             backgroundColor: effectiveBgColor,
             isGrayscale,
             renderCanvas: renderDomElementToCanvas,
+            precomputedInlineFontCss,
+            precomputedExtraDocCss,
+            imageDataUriCache,
           });
         } catch (vectorErr) {
           console.warn('Vector PDF page render fallback to headless vector:', vectorErr);
@@ -4162,6 +4349,10 @@ export async function generateWordPdfBlob(
           );
         }
         outputPageIdx += 1;
+        // Yield cleanly every page so UI/progress stays responsive without stalling the main thread
+        if (i + 1 < totalExportCount) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
       }
     } finally {
       if (cleanupMountedDom) {
@@ -4192,7 +4383,9 @@ export async function generateWordPdfBlob(
       } catch (err) {
         console.warn('PDF encryption notice:', err);
       }
-      return pdf.output('blob');
+      const encBlob = pdf.output('blob');
+      storeCachedPdfBlob(cacheKey, encBlob, Math.max(1, outputPageIdx));
+      return encBlob;
     }
 
     const mergedSnapshotDoc = mergeWordStateWithPdfOptions(
@@ -4206,14 +4399,19 @@ export async function generateWordPdfBlob(
 
     const { marker, payload } = await compressPdfDocStatePayload(rawStateJson);
     const pdfBlob = pdf.output('blob');
-    if (payload.length < 4_000_000) {
-      const markerTag =
-        marker === 'GZ'
-          ? `\n%OFFICE_PRO_DOC_STATE_GZ_START%${payload}%OFFICE_PRO_DOC_STATE_GZ_END%\n`
-          : `\n%OFFICE_PRO_DOC_STATE_START%${payload}%OFFICE_PRO_DOC_STATE_END%\n`;
-      return new Blob([pdfBlob, markerTag], { type: 'application/pdf' });
-    }
-    return pdfBlob;
+    const finalBlob = payload.length < 4_000_000
+      ? new Blob(
+          [
+            pdfBlob,
+            marker === 'GZ'
+              ? `\n%OFFICE_PRO_DOC_STATE_GZ_START%${payload}%OFFICE_PRO_DOC_STATE_GZ_END%\n`
+              : `\n%OFFICE_PRO_DOC_STATE_START%${payload}%OFFICE_PRO_DOC_STATE_END%\n`,
+          ],
+          { type: 'application/pdf' }
+        )
+      : pdfBlob;
+    storeCachedPdfBlob(cacheKey, finalBlob, Math.max(1, outputPageIdx));
+    return finalBlob;
   } catch {
     return pdf.output('blob');
   }
@@ -4364,6 +4562,28 @@ export function paginateExcelRowsByHeight(
   return pages.length > 0 ? pages : [[1]];
 }
 
+function buildExcelPdfCacheKey(
+  title: string,
+  sheet: ExcelSheet,
+  options?: PdfExportOptions,
+  customName?: string
+): string {
+  const { onProgress: _ignoredProgress, ...cleanOpts } = options || {};
+  return JSON.stringify({
+    k: 'x',
+    t: customName || title || sheet?.name || '',
+    s: {
+      id: sheet?.id,
+      name: sheet?.name,
+      data: sheet?.data,
+      colWidths: sheet?.colWidths,
+      rowHeights: sheet?.rowHeights,
+      merges: sheet?.merges,
+    },
+    o: cleanOpts,
+  });
+}
+
 // Generate Excel Sheet as PDF Blob with full layout, colors, and styling
 export async function generateExcelPdfBlob(
   title: string,
@@ -4371,6 +4591,12 @@ export async function generateExcelPdfBlob(
   options?: PdfExportOptions,
   customName?: string
 ): Promise<Blob> {
+  const cacheKey = buildExcelPdfCacheKey(title, sheet, options, customName);
+  const cached = getCachedPdfBlob(cacheKey);
+  if (cached) {
+    options?.onProgress?.(cached.pageCount, cached.pageCount);
+    return cached.blob;
+  }
   const orientation = options?.orientation || 'landscape';
   const rawPaper = (options?.paperSize || 'a4').toLowerCase();
   const fitMode = options?.excelFitMode || 'fit-columns';
@@ -4462,10 +4688,14 @@ export async function generateExcelPdfBlob(
     });
   } catch {}
 
-  await Promise.all([
+  const excelFontNames = extractFontNamesFromSheet(sheet);
+  const [, , precomputedInlineFontCss] = await Promise.all([
     ensureVectorArabicFontsLoaded(pdf),
-    waitForDocumentFontsReady(1500, extractFontNamesFromSheet(sheet)),
+    waitForDocumentFontsReady(1400, excelFontNames),
+    typeof document !== 'undefined' ? buildInlineFontFaceCss(excelFontNames) : Promise.resolve(''),
   ]);
+  const precomputedExtraDocCss = typeof document !== 'undefined' ? collectSameOriginDocumentCss() : '';
+  const imageDataUriCache = new Map<string, string>();
 
   // Unified DOM Excel sheet rendering matching PrintPreviewModal & printExcelDocument 100%
   const livePreviewSheets = typeof document !== 'undefined'
@@ -4606,7 +4836,9 @@ export async function generateExcelPdfBlob(
   let renderedViaDom = false;
   if (elementsToRender.length > 0) {
     try {
-      for (let i = 0; i < elementsToRender.length; i++) {
+      const totalExportCount = elementsToRender.length;
+      for (let i = 0; i < totalExportCount; i++) {
+        options?.onProgress?.(i + 1, totalExportCount);
         const { el: sheetEl, pageNumber } = elementsToRender[i];
         if (i > 0) {
           pdf.addPage([widthMm, heightMm], orientation);
@@ -4620,7 +4852,13 @@ export async function generateExcelPdfBlob(
           backgroundColor: effectiveBgColor,
           isGrayscale,
           renderCanvas: renderDomElementToCanvas,
+          precomputedInlineFontCss,
+          precomputedExtraDocCss,
+          imageDataUriCache,
         });
+        if (i + 1 < totalExportCount) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
       }
       renderedViaDom = true;
     } catch (excelDomErr) {
@@ -4654,7 +4892,9 @@ export async function generateExcelPdfBlob(
     }
   }
 
-  return pdf.output('blob');
+  const outBlob = pdf.output('blob');
+  storeCachedPdfBlob(cacheKey, outBlob, Math.max(1, pagesToExport.length));
+  return outBlob;
 }
 
 // Export Excel Sheet as PDF file download

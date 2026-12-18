@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { 
   Sparkles, 
   Check, 
@@ -13,6 +14,8 @@ import {
   Scissors
 } from 'lucide-react';
 import { ProofreadResult } from '../../types';
+import { isOfflineModeActive } from '../../services/offlineModeManager';
+import { runLocalProofreadAnalysis } from '../../utils/spellChecker';
 
 interface ProofreadAssistantSidebarProps {
   isOpen: boolean;
@@ -65,6 +68,11 @@ export const ProofreadAssistantSidebar: React.FC<ProofreadAssistantSidebarProps>
     setAppliedIndices(new Set());
 
     try {
+      if (isOfflineModeActive() || Capacitor.isNativePlatform()) {
+        setResult(runLocalProofreadAnalysis(targetText));
+        return;
+      }
+
       const res = await fetch('/api/proofread', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -72,14 +80,13 @@ export const ProofreadAssistantSidebar: React.FC<ProofreadAssistantSidebarProps>
       });
 
       if (!res.ok) {
-        throw new Error(`خطأ في خادم التدقيق: ${res.status}`);
+        throw new Error('fallback');
       }
 
       const data: ProofreadResult = await res.json();
       setResult(data);
-    } catch (err: any) {
-      console.error('Proofread assistant error:', err);
-      setErrorMsg('تعذر الاتصال بنقطة النهاية /api/proofread. يرجى التأكد من تشغيل الخادم.');
+    } catch {
+      setResult(runLocalProofreadAnalysis(targetText));
     } finally {
       setLoading(false);
     }
@@ -139,8 +146,8 @@ export const ProofreadAssistantSidebar: React.FC<ProofreadAssistantSidebarProps>
           <div>
             <h2 className="font-bold text-sm flex items-center gap-1.5">
               مساعد التدقيق الذكي
-              <span className="text-[9px] font-normal bg-white/20 text-blue-100 px-1.5 py-0.5 rounded-full font-mono">
-                /api/proofread
+              <span className="text-[9px] font-normal bg-white/20 text-blue-100 px-1.5 py-0.5 rounded-full">
+                مدقق عربي ذكي
               </span>
             </h2>
             <p className="text-[11px] text-blue-200">تدقيق إملائي ونحوي فوري للنص المحدد</p>
@@ -206,7 +213,7 @@ export const ProofreadAssistantSidebar: React.FC<ProofreadAssistantSidebarProps>
         {loading ? (
           <div className="py-16 flex flex-col items-center justify-center text-slate-500 space-y-3">
             <RotateCw className="w-8 h-8 text-blue-600 animate-spin" />
-            <p className="text-xs font-semibold text-slate-700">جاري إرسال النص إلى نقطة النهاية /api/proofread...</p>
+            <p className="text-xs font-semibold text-slate-700">جاري فحص وتدقيق النص...</p>
             <p className="text-[11px] text-slate-400">تحليل الأخطاء الإملائية والنحوية وعلامات الترقيم</p>
           </div>
         ) : errorMsg ? (
@@ -331,8 +338,10 @@ export const ProofreadAssistantSidebar: React.FC<ProofreadAssistantSidebarProps>
 
       {/* Footer */}
       <div className="bg-white px-4 py-3 border-t border-slate-200 flex items-center justify-between shrink-0">
-        <span className="text-[10px] text-slate-500 font-mono">
-          مُتصل بنقطة النهاية: /api/proofread
+        <span className="text-[10px] text-slate-500">
+          {Capacitor.isNativePlatform() || isOfflineModeActive()
+            ? 'محرك التدقيق المحلي نشط بدون إنترنت ✓'
+            : 'محرك التدقيق الذكي متصل ونشط ✓'}
         </span>
         <button
           onClick={onClose}

@@ -63,9 +63,20 @@ export function calculateRulerMetrics(width: number = 794, height: number = 1123
 
 
 export function exportDocumentToPdf(_editorEl: HTMLElement | null, _docTitle: string = 'document') {
-  window.print();
+  import('./printHandler').then(({ customDocumentPrintHandler }) => {
+    void customDocumentPrintHandler({
+      title: _docTitle,
+      contentHtml: _editorEl?.innerHTML || '<p><br></p>',
+    } as WordDocumentState);
+  }).catch(() => {
+    window.print();
+  });
 }
 
-export function triggerPrintPreview(_docState: WordDocumentState) {
-  window.print();
+export function triggerPrintPreview(docState: WordDocumentState) {
+  import('./printHandler').then(({ customDocumentPrintHandler }) => {
+    void customDocumentPrintHandler(docState);
+  }).catch(() => {
+    window.print();
+  });
 }

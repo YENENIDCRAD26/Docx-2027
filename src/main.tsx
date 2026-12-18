@@ -5,6 +5,29 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
+// Bulletproof safeguard against DOM removeChild reconciliation mismatches
+if (typeof window !== 'undefined' && typeof Node !== 'undefined' && Node.prototype.removeChild) {
+  const originalRemoveChild = Node.prototype.removeChild;
+  Node.prototype.removeChild = function <T extends Node>(child: T): T {
+    if (!child) return child;
+    if (child.parentNode !== this) {
+      if (child.parentNode) {
+        try {
+          return child.parentNode.removeChild(child);
+        } catch {
+          return child;
+        }
+      }
+      return child;
+    }
+    try {
+      return originalRemoveChild.call(this, child) as T;
+    } catch {
+      return child;
+    }
+  };
+}
+
 // Automatically register and update the PWA service worker for full offline capability
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({

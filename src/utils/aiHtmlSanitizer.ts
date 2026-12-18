@@ -37,11 +37,13 @@ export function sanitizeAiPrintHtml(rawHtml: string): string {
   // Ensure RTL & print-ready formatting defaults on key structural elements if missing
   html = html
     .replace(/<p(?![^>]*\bdir=)([^>]*)>/gi, '<p dir="rtl"$1>')
-    .replace(/<p\b(?![^>]*\bstyle=)([^>]*)>/gi, '<p style="direction: rtl; text-align: justify; line-height: 1.6; margin-bottom: 6pt;"$1>')
+    .replace(/<p\b(?![^>]*\bstyle=)([^>]*)>/gi, '<p style="direction: rtl; text-align: justify; text-align-last: right; unicode-bidi: isolate; line-height: 1.6; margin-top: 0pt; margin-bottom: 6pt;"$1>')
+    .replace(/<h1(?![^>]*\bdir=)([^>]*)>/gi, '<h1 dir="rtl"$1>')
+    .replace(/<h1\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h1 style="direction: rtl; text-align: right; font-weight: 700; font-size: 16pt; color: #0f172a; margin: 12pt 0 6pt;"$1>')
     .replace(/<h2(?![^>]*\bdir=)([^>]*)>/gi, '<h2 dir="rtl"$1>')
-    .replace(/<h2\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h2 style="direction: rtl; text-align: right; font-weight: bold; font-size: 14pt; margin: 10pt 0 6pt;"$1>')
+    .replace(/<h2\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h2 style="direction: rtl; text-align: right; font-weight: 700; font-size: 14pt; color: #1e3a8a; margin: 10pt 0 5pt;"$1>')
     .replace(/<h3(?![^>]*\bdir=)([^>]*)>/gi, '<h3 dir="rtl"$1>')
-    .replace(/<h3\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h3 style="direction: rtl; text-align: right; font-weight: bold; font-size: 12.5pt; margin: 8pt 0 4pt;"$1>')
+    .replace(/<h3\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h3 style="direction: rtl; text-align: right; font-weight: 700; font-size: 12.5pt; color: #1e293b; margin: 8pt 0 4pt;"$1>')
     .replace(/<ol(?![^>]*\bdir=)([^>]*)>/gi, '<ol dir="rtl"$1>')
     .replace(/<ol\b(?![^>]*\bstyle=)([^>]*)>/gi, '<ol style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"$1>')
     .replace(/<ul(?![^>]*\bdir=)([^>]*)>/gi, '<ul dir="rtl"$1>')
@@ -53,11 +55,11 @@ export function sanitizeAiPrintHtml(rawHtml: string): string {
     )
     .replace(
       /<th\b(?![^>]*\bstyle=)([^>]*)>/gi,
-      '<th style="border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: bold;"$1>'
+      '<th style="border: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: 700; color: #0f172a;"$1>'
     )
     .replace(
       /<td\b(?![^>]*\bstyle=)([^>]*)>/gi,
-      '<td style="border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: right;"$1>'
+      '<td style="border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: right; color: #0f172a;"$1>'
     );
 
   return html.trim();
@@ -76,7 +78,7 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
 
   const isRtl = /[\u0600-\u06FF]/.test(clean) || !/[a-zA-Z]{4,}/.test(clean);
   const dirAttr = isRtl ? 'rtl' : 'ltr';
-  const dirCss = isRtl ? 'direction: rtl; unicode-bidi: embed;' : 'direction: ltr; unicode-bidi: embed;';
+  const dirCss = isRtl ? 'direction: rtl; unicode-bidi: isolate;' : 'direction: ltr; unicode-bidi: isolate;';
 
   const lines = clean.replace(/\r\n/g, '\n').split('\n');
   const htmlParts: string[] = [];
@@ -109,7 +111,7 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
         const headerCells = parsedRows[0]
           .map(
             (c) =>
-              `<th style="border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: ${isRtl ? 'right' : 'left'}; font-weight: bold;">${c}</th>`
+              `<th style="border: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 6pt 8pt; text-align: ${isRtl ? 'right' : 'left'}; font-weight: 700; color: #0f172a;">${c}</th>`
           )
           .join('');
         const bodyRows = parsedRows
@@ -119,7 +121,7 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
               `<tr>${row
                 .map(
                   (c) =>
-                    `<td style="border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: ${isRtl ? 'right' : 'left'};">${c}</td>`
+                    `<td style="border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: ${isRtl ? 'right' : 'left'}; color: #0f172a;">${c}</td>`
                 )
                 .join('')}</tr>`
           )
@@ -131,7 +133,7 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
       }
     }
 
-    // Numbered list block: 1. ...
+    // Numbered list block: 1. ... (excluding hierarchical "1 - " dash clauses which stay isolated paragraphs)
     if (/^\d+[.)]\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
@@ -157,46 +159,41 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
       continue;
     }
 
-    // Heading detection (# / ## or Arabic structural headers)
+    // Separator line
+    if (/^[-=_]{3,}$/.test(line)) {
+      htmlParts.push('<hr style="border: 0; border-top: 1pt solid #cbd5e1; margin: 10pt 0;" />');
+      i++;
+      continue;
+    }
+
+    // Heading detection (# / ## or short Arabic structural headers without period endings)
     if (
       /^#{1,3}\s+/.test(line) ||
-      (line.length < 85 &&
-        /^(?:بسم الله الرحمن الرحيم|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|الموضوع|التاريخ|عريضة|مذكرة|عقد|تقرير|الخلاصة|الطلبات|النتائج)/.test(
+      (line.length < 76 &&
+        !/[.،؛!؟]$/.test(line) &&
+        /^(?:بسم الله الرحمن الرحيم|الموضوع|التاريخ|عريضة|مذكرة|عقد|اتفاقية|تقرير|الخلاصة|الطلبات|النتائج|التوصيات|الخاتمة)\b/.test(
           line
         ))
     ) {
       const cleanHeading = escapeHtml(line.replace(/^#{1,3}\s+/, ''));
       const isBasmalah = /^بسم الله الرحمن الرحيم/.test(cleanHeading);
-      const tag = /^#\s+/.test(line) || isBasmalah ? 'h2' : 'h3';
+      const tag = /^#\s+/.test(line) ? 'h1' : /^##\s+/.test(line) || isBasmalah ? 'h2' : 'h3';
+      const sizePt = tag === 'h1' ? 16 : tag === 'h2' ? 14 : 12.5;
+      const color = tag === 'h1' ? '#0f172a' : tag === 'h2' ? '#1e3a8a' : '#1e293b';
       htmlParts.push(
-        `<${tag} dir="${dirAttr}" style="${dirCss} text-align: ${isBasmalah ? 'center' : isRtl ? 'right' : 'left'}; font-weight: bold; margin: ${tag === 'h2' ? '10pt 0 6pt' : '8pt 0 4pt'};">${cleanHeading}</${tag}>`
+        `<${tag} dir="${dirAttr}" style="${dirCss} text-align: ${isBasmalah ? 'center' : isRtl ? 'right' : 'left'}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; font-weight: 700; font-size: ${sizePt}pt; color: ${color}; margin: 10pt 0 5pt;">${cleanHeading}</${tag}>`
       );
       i++;
       continue;
     }
 
-    // Collect consecutive normal lines in the same paragraph until blank line or structural break
-    const paraLines: string[] = [escapeHtml(line)];
-    i++;
-    while (i < lines.length) {
-      const next = lines[i].trim();
-      if (
-        !next ||
-        next.startsWith('|') ||
-        /^\d+[.)]\s+/.test(next) ||
-        /^(?:•|-|\*|#{1,3})\s+/.test(next) ||
-        (next.length < 85 &&
-          /^(?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|الموضوع|التاريخ)/.test(next))
-      ) {
-        break;
-      }
-      paraLines.push(escapeHtml(next));
-      i++;
-    }
-
+    // عزل كل فقرة ككتلة مستقلة تماماً دون دمج سطرين متتاليين من المستند في فقرة واحدة
+    const escaped = escapeHtml(line);
+    const isCenteredClosing = /والله\s+ولي\s+التوفيق/.test(line);
     htmlParts.push(
-      `<p dir="${dirAttr}" style="${dirCss} text-align: justify; line-height: ${lineSpacingVal}; margin-bottom: 6pt;">${paraLines.join(' ')}</p>`
+      `<p dir="${dirAttr}" style="${dirCss} text-align: ${isCenteredClosing ? 'center' : 'justify'}; text-align-last: ${isRtl ? 'right' : 'left'}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; color: #0f172a; line-height: ${lineSpacingVal}; margin-top: 0pt; margin-bottom: 6pt;">${escaped}</p>`
     );
+    i++;
   }
 
   return htmlParts.join('');

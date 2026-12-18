@@ -1,5 +1,12 @@
 import { useState, useCallback, useEffect } from 'react';
-import { checkTextSpelling, getIgnoredWords, ignoreWordLocally } from '../utils/spellChecker';
+import {
+  checkTextSpelling,
+  getIgnoredWords,
+  getUserDictionaryWords,
+  addWordToDictionary,
+  isWordIgnoredOrInDictionary,
+  stripArabicDiacritics,
+} from '../utils/spellChecker';
 
 // القاموس الأساسي الافتراضي للكلمات العربية والقانونية الشائعة
 const BASE_ARABIC_DICTIONARY: Record<string, string[]> = {
@@ -19,8 +26,6 @@ const BASE_ARABIC_DICTIONARY: Record<string, string[]> = {
   إستلام: ['استلام'],
 };
 
-const STORAGE_KEY = 'custom_arabic_dictionary';
-
 export function useArabicSpellChecker() {
   const [isCheckingActive, setIsCheckingActive] = useState(false);
   const [errorCount, setErrorCount] = useState(0);
@@ -30,11 +35,7 @@ export function useArabicSpellChecker() {
   useEffect(() => {
     const loadDictionary = () => {
       try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        const parsed = saved ? JSON.parse(saved) : [];
-        const baseList = Array.isArray(parsed) ? parsed.filter((w) => typeof w === 'string') : [];
-        const merged = Array.from(new Set([...baseList, ...Array.from(getIgnoredWords())]));
-        setCustomDictionary(merged);
+        setCustomDictionary(getUserDictionaryWords());
       } catch (e) {
         console.error('فشل تحميل القاموس المخصص من التخزين المحلي', e);
       }
@@ -56,33 +57,8 @@ export function useArabicSpellChecker() {
 
   // دالة لإضافة كلمة جديدة إلى القاموس المخصص وحفظها في localStorage
   const addWordToCustomDictionary = useCallback((word: string) => {
-    const cleanWord = word.replace(/[^\u0600-\u06FF]/g, '') || word.trim();
-    if (!cleanWord) return;
-
-    setCustomDictionary((prev) => {
-      if (prev.includes(cleanWord)) return prev;
-      const updated = [...prev, cleanWord];
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      } catch (e) {
-        console.error('فشل حفظ الكلمة في التخزين المحلي', e);
-      }
-      return updated;
-    });
-
-    ignoreWordLocally(cleanWord);
-
-    // إزالة التسطير الأحمر فوراً عن أي تكرار لهذه الكلمة في المحرر
-    document.querySelectorAll('.arabic-spell-error').forEach((el) => {
-      const targetWord = el.getAttribute('data-word') || el.textContent || '';
-      if (targetWord === cleanWord || targetWord.replace(/[^\u0600-\u06FF]/g, '') === cleanWord) {
-        const parent = el.parentNode;
-        if (parent) {
-          parent.replaceChild(document.createTextNode(el.textContent || ''), el);
-          parent.normalize();
-        }
-      }
-    });
+    addWordToDictionary(word);
+    setCustomDictionary(getUserDictionaryWords());
     setErrorCount(document.querySelectorAll('.arabic-spell-error').length);
   }, []);
 
@@ -117,11 +93,14 @@ export function useArabicSpellChecker() {
     const containers = getEditorContainers();
     if (containers.length === 0) return;
 
-    const ignoredSet = new Set([...customDictionary, ...Array.from(getIgnoredWords())]);
+    const ignoredSet = getIgnoredWords();
+    const activeSel = typeof window !== 'undefined' ? window.getSelection() : null;
+    const caretNode = activeSel && activeSel.rangeCount > 0 ? activeSel.anchorNode : null;
 
     // إزالة أي تمييز سابق قبل إعادة الفحص
     containers.forEach((editor) => {
       editor.querySelectorAll('.arabic-spell-error').forEach((el) => {
+        if (caretNode && el.contains(caretNode)) return;
         const parent = el.parentNode;
         if (parent) {
           parent.replaceChild(document.createTextNode(el.textContent || ''), el);
@@ -138,6 +117,9 @@ export function useArabicSpellChecker() {
       const textNodes: Text[] = [];
       let current: Node | null;
       while ((current = walker.nextNode())) {
+        if (caretNode && current === caretNode && document.activeElement === editor) {
+          continue;
+        }
         const parentEl = current.parentElement;
         if (
           parentEl &&
@@ -172,13 +154,16 @@ export function useArabicSpellChecker() {
 
           const [, leadingPunct, cleanWord, trailingPunct] = match;
 
-          // تخطي الكلمات المضافة مسبقاً إلى القاموس المخصص (المتجاهَلة)
-          if (ignoredSet.has(cleanWord)) {
+          // تخطي الكلمات المضافة مسبقاً إلى القاموس المخصص أو المتجاهلة
+          if (isWordIgnoredOrInDictionary(cleanWord, ignoredSet)) {
             fragment.appendChild(document.createTextNode(token));
             return;
           }
 
-          let suggestions = (BASE_ARABIC_DICTIONARY[cleanWord] || []).filter((s) => s !== cleanWord);
+          const strippedKey = stripArabicDiacritics(cleanWord);
+          let suggestions = (BASE_ARABIC_DICTIONARY[cleanWord] || BASE_ARABIC_DICTIONARY[strippedKey] || []).filter(
+            (s) => s !== cleanWord
+          );
           let explanation = 'تنبيه إملائي عربي — انقر لاختيار البديل أو إضافته للقاموس المخصص';
 
           if (suggestions.length === 0 && cleanWord.length > 1) {
@@ -225,7 +210,7 @@ export function useArabicSpellChecker() {
 
     setErrorCount(detectedTotal);
     setIsCheckingActive(true);
-  }, [customDictionary, getEditorContainers]);
+  }, [getEditorContainers]);
 
   return {
     isCheckingActive,

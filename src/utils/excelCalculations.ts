@@ -1039,14 +1039,32 @@ export function isHandwritingFontFamily(fontFamily?: string): boolean {
 }
 
 const FONT_STACK_MAP: Record<string, string> = {
-  'arial': "Arial, 'Cairo', 'Tajawal', sans-serif",
-  'calibri': "'Calibri', 'Cairo', 'Tajawal', sans-serif",
-  'tahoma': "'Tahoma', 'Cairo', 'Tajawal', sans-serif",
-  'segoe ui': "'Segoe UI', 'Cairo', 'Tajawal', sans-serif",
-  'simplified arabic': "'Simplified Arabic', 'Noto Naskh Arabic', 'Cairo', serif",
-  'traditional arabic': "'Traditional Arabic', 'Amiri', 'Noto Naskh Arabic', serif",
-  'times new roman': "'Times New Roman', 'Amiri', 'Noto Naskh Arabic', serif",
+  'arial': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'calibri': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'tahoma': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'segoe ui': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'helvetica': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'helvetica neue': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'noto sans arabic': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'geeza pro': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'al-mohanad': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'almohanad': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'ae_almohanad': "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  'simplified arabic': "'Noto Naskh Arabic', 'Cairo', 'Amiri', serif",
+  'traditional arabic': "'Noto Naskh Arabic', 'Amiri', serif",
+  'times new roman': "'Noto Naskh Arabic', 'Amiri', serif",
+  'arabic typesetting': "'Noto Naskh Arabic', 'Amiri', serif",
+  'sakkal majalla': "'Noto Naskh Arabic', 'Markazi Text', 'Amiri', serif",
+  'andalus': "'Noto Naskh Arabic', 'Amiri', serif",
+  'adobe arabic': "'Noto Naskh Arabic', 'Amiri', serif",
+  'decotype naskh': "'Noto Naskh Arabic', 'Amiri', serif",
+  'lotus': "'Noto Naskh Arabic', 'Amiri', serif",
   'courier new': "'Courier New', 'Cairo', monospace",
+  'ibm plex sans arabic': "'IBM Plex Sans Arabic', 'Cairo', 'Tajawal', sans-serif",
+  'readex pro': "'Readex Pro', 'Cairo', 'Tajawal', sans-serif",
+  'markazi text': "'Markazi Text', 'Noto Naskh Arabic', 'Amiri', serif",
+  'changa': "'Changa', 'Cairo', 'Tajawal', sans-serif",
+  'mada': "'Mada', 'Cairo', 'Tajawal', sans-serif",
   'amiri': "'Amiri', 'Noto Naskh Arabic', serif",
   'amiri quran': "'Amiri Quran', 'Amiri', serif",
   'noto naskh arabic': "'Noto Naskh Arabic', 'Amiri', serif",
@@ -1086,7 +1104,7 @@ const FONT_STACK_MAP: Record<string, string> = {
   'yasmin': "'Yasmin', 'Markazi Text', 'Amiri', serif",
   'uthman': "'Uthman', 'Uthman Taha', 'Amiri Quran', 'Amiri', serif",
   'uthman taha': "'Uthman Taha', 'Uthman', 'Amiri Quran', 'Amiri', serif",
-  'helvetica world': "'Helvetica World', 'IBM Plex Sans Arabic', 'Arial', sans-serif",
+  'helvetica world': "'Helvetica World', 'IBM Plex Sans Arabic', 'Cairo', sans-serif",
   'yadawi': "'Playpen Sans Arabic', 'Aref Ruqaa', 'Vibes', cursive",
   'greta arabic condensed': "'Greta Arabic Condensed', 'Changa', 'Noto Kufi Arabic', sans-serif",
   'adam script': "'Vibes', 'Playpen Sans Arabic', 'Caveat', cursive",
@@ -1121,8 +1139,8 @@ export function resolveFontStack(
 ): string {
   const defaultStack =
     defaultKind === 'excel'
-      ? "Arial, 'Cairo', 'Tajawal', sans-serif"
-      : "'Amiri', 'Cairo', 'Noto Naskh Arabic', serif";
+      ? "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif"
+      : "'Amiri', 'Noto Naskh Arabic', 'Cairo', serif";
 
   if (!fontFamily || !fontFamily.trim()) return defaultStack;
 
@@ -1133,22 +1151,22 @@ export function resolveFontStack(
   }
   if (trimmed.includes(',')) {
     const lower = trimmed.toLowerCase();
-    if (lower.includes('cairo') || lower.includes('amiri') || lower.includes('noto') || lower.includes('playpen') || lower.includes('caveat')) {
+    if (lower.includes('cairo') || lower.includes('amiri') || lower.includes('noto') || lower.includes('ibm plex') || lower.includes('playpen') || lower.includes('caveat')) {
       return trimmed;
     }
-    return `${trimmed}, 'Cairo', 'Amiri', sans-serif`;
+    return `${trimmed}, 'Noto Naskh Arabic', 'Cairo', sans-serif`;
   }
-  return `'${primary.replace(/['"]/g, '')}', 'Cairo', 'Amiri', sans-serif`;
+  return `'${primary.replace(/['"]/g, '')}', 'Noto Naskh Arabic', 'Cairo', sans-serif`;
 }
 
 export function normalizeHtmlFontFamilies(html: string): string {
   if (!html) return '';
   return html
     .replace(
-      /font-family\s*:\s*(['"]?)(Traditional Arabic|Simplified Arabic|Calibri|Tahoma|Segoe UI|Times New Roman|Arial|Courier New)\1([^;"']*)/gi,
+      /font-family\s*:\s*(['"]?)(Traditional Arabic|Simplified Arabic|Sakkal Majalla|Arabic Typesetting|Andalus|Adobe Arabic|Geeza Pro|Calibri|Tahoma|Segoe UI|Times New Roman|Arial|Helvetica|Courier New)\1([^;"']*)/gi,
       (_m, _q, fontName, rest) => {
         const restClean = (rest || '').trim();
-        if (restClean.length > 2 && /cairo|amiri|noto|tajawal/i.test(restClean)) {
+        if (restClean.length > 2 && /cairo|amiri|noto|tajawal|ibm plex/i.test(restClean)) {
           return `font-family: ${resolveFontStack(fontName, 'word')}`;
         }
         return `font-family: ${resolveFontStack(fontName, 'word')}`;

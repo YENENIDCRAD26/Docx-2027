@@ -3,7 +3,13 @@ import { WordDocumentState } from '../../types';
 import { PageBorderDecorator } from './PageBorderDecorator';
 import { resolvePageBackground } from '../../utils/pageBackgroundConfig';
 import { WorkspaceScrollbars } from './WorkspaceScrollbars';
-import { checkTextSpelling, ignoreWordLocally } from '../../utils/spellChecker';
+import {
+  checkTextSpelling,
+  ignoreWordLocally,
+  addWordToDictionary,
+  isWordIgnoredOrInDictionary,
+  unwrapMatchingSpellcheckWordsInDom,
+} from '../../utils/spellChecker';
 import { clearFormattingInParagraphs } from '../../utils/formattingUtils';
 import { memoryManager } from '../../utils/memoryManager';
 import { addClipboardHistoryItem } from '../../utils/clipboardHistory';
@@ -33,8 +39,11 @@ import {
 import {
   unwrapPageFlowContainer,
   isFlowWrapperClass,
-  normalizeEditorListsDirection
+  normalizeEditorListsDirection,
+  unwrapSpellcheckSpansInContainer,
+  stripSpellcheckMarkupFromHtml,
 } from '../../utils/wordHtmlNormalizer';
+import { recalculateActiveKashidaBlocks } from '../../utils/paragraphAlignmentEngine';
 import {
   pdfImportSessionManager,
   PdfRecoverySession
@@ -233,6 +242,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   onSelectImage,
   onActiveImageStateChange,
   onActiveTableStateChange,
+  onUndo,
+  canUndo = false,
   onExecCommand,
   activePdfSessionId,
   onAppendPdfRecoveredHtml,
@@ -528,7 +539,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [activeImageNode, onSelectImage, onActiveImageStateChange, emitActiveImageState]);
 
   // Spell Checker state & handlers
-  const [isSpellCheckActive] = useState<boolean>(true);
+  const isSpellCheckActive = docState.spellCheckEnabled !== false;
+  const [spellCheckTick, setSpellCheckTick] = useState<number>(0);
   const [spellMenu, setSpellMenu] = useState<{
     show: boolean;
     x: number;
@@ -540,6 +552,31 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     targetNode?: HTMLElement;
   }>({ show: false, x: 0, y: 0, word: '', suggestions: [] });
 
+  useEffect(() => {
+    const handleDictUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ word?: string; action?: string }>).detail;
+      if (detail?.word && (detail.action === 'add' || detail.action === 'ignore')) {
+        unwrapMatchingSpellcheckWordsInDom(detail.word);
+      }
+      setSpellCheckTick((v) => v + 1);
+    };
+    window.addEventListener('custom-arabic-dictionary-updated', handleDictUpdate);
+    return () => window.removeEventListener('custom-arabic-dictionary-updated', handleDictUpdate);
+  }, []);
+
+  useEffect(() => {
+    if (isSpellCheckActive) return;
+    setSpellMenu((prev) => (prev.show ? { ...prev, show: false } : prev));
+    const containers = new Set<HTMLElement>();
+    if (editorRef.current) containers.add(editorRef.current);
+    pageRefs.current.forEach((el) => {
+      if (el) containers.add(el);
+    });
+    containers.forEach((el) => {
+      unwrapSpellcheckSpansInContainer(el);
+    });
+  }, [isSpellCheckActive, editorRef]);
+
   const handleApplySpellSuggestion = (suggestion: string) => {
     if (spellMenu.targetNode && spellMenu.targetNode.parentNode) {
       const textNode = document.createTextNode(suggestion);
@@ -549,14 +586,24 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     setSpellMenu({ show: false, x: 0, y: 0, word: '', suggestions: [] });
   };
 
-  const handleIgnoreWord = (wordToIgnore: string) => {
-    ignoreWordLocally(wordToIgnore);
-    if (spellMenu.targetNode && spellMenu.targetNode.parentNode) {
-      const textNode = document.createTextNode(wordToIgnore);
+  const handleAddToDictionary = (wordToAdd: string) => {
+    addWordToDictionary(wordToAdd);
+    if (spellMenu.targetNode && spellMenu.targetNode.parentNode && spellMenu.targetNode.classList.contains('spellcheck-error')) {
+      const textNode = document.createTextNode(spellMenu.targetNode.textContent || wordToAdd);
       spellMenu.targetNode.parentNode.replaceChild(textNode, spellMenu.targetNode);
-      handleInput();
     }
     setSpellMenu({ show: false, x: 0, y: 0, word: '', suggestions: [] });
+    setSpellCheckTick((v) => v + 1);
+  };
+
+  const handleIgnoreWord = (wordToIgnore: string) => {
+    ignoreWordLocally(wordToIgnore);
+    if (spellMenu.targetNode && spellMenu.targetNode.parentNode && spellMenu.targetNode.classList.contains('spellcheck-error')) {
+      const textNode = document.createTextNode(spellMenu.targetNode.textContent || wordToIgnore);
+      spellMenu.targetNode.parentNode.replaceChild(textNode, spellMenu.targetNode);
+    }
+    setSpellMenu({ show: false, x: 0, y: 0, word: '', suggestions: [] });
+    setSpellCheckTick((v) => v + 1);
   };
 
   const handleEditorClick = (e: React.MouseEvent) => {
@@ -589,65 +636,107 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   // Idle-debounced spell check highlight pass (never blocks active typing or mutates the caret text node)
   useEffect(() => {
-    if (!isSpellCheckActive || !editorRef.current || isUpdatingFromState.current) return;
+    if (!isSpellCheckActive || isUpdatingFromState.current) return;
     if ((docState.contentHtml?.length || 0) > 250_000) return;
 
+    let cancelled = false;
     const runSpellPass = () => {
-      if (!editorRef.current || isUpdatingFromState.current) return;
+      if (cancelled || !isSpellCheckActive || isUpdatingFromState.current) return;
       const sel = window.getSelection();
       const activeCaretNode = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null;
-      const walker = document.createTreeWalker(editorRef.current, NodeFilter.SHOW_TEXT, null);
+
+      const containers = new Set<HTMLElement>();
+      if (editorRef.current) containers.add(editorRef.current);
+      pageRefs.current.forEach((el) => {
+        if (el) containers.add(el);
+      });
+      if (containers.size === 0) return;
+
       const textNodes: Text[] = [];
-      let n: Node | null;
-      while ((n = walker.nextNode()) && textNodes.length < 220) {
-        if (n.nodeType === Node.TEXT_NODE && n.textContent?.trim()) {
+      containers.forEach((container) => {
+        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
+        let n: Node | null;
+        while ((n = walker.nextNode()) && textNodes.length < 320) {
+          if (n.nodeType !== Node.TEXT_NODE || !n.nodeValue?.trim()) continue;
           if (n === activeCaretNode) continue;
-          if (n.parentElement && n.parentElement.tagName !== 'A' && !n.parentElement.classList.contains('spellcheck-error')) {
-            textNodes.push(n as Text);
+          const parent = n.parentElement;
+          if (!parent) continue;
+          if (
+            parent.closest(
+              'a, code, pre, svg, .spellcheck-error, .arabic-spell-error, .grammar-error, [data-word-caret], [data-page-break]'
+            )
+          ) {
+            continue;
           }
+          textNodes.push(n as Text);
         }
-      }
+      });
+
+      const tokenRegex = /[\u0600-\u06FF\u064B-\u065F\u0670]+|[A-Za-z]+/g;
 
       for (const textNode of textNodes) {
+        if (cancelled) break;
         const text = textNode.nodeValue || '';
-        const words = text.match(/[\u0600-\u06FFa-zA-Z]+/g) || [];
-        let modified = false;
-        let newHtml = text;
+        if (!text.trim() || !textNode.parentNode) continue;
 
-        for (const w of words) {
-          if (w.length <= 1) continue;
-          const errors = checkTextSpelling(w);
-          if (errors.length > 0) {
-            const suggestions = errors[0].suggestions.join('|');
-            const explanation = errors[0].explanation || '';
-            const type = errors[0].type || 'spelling';
-            const regex = new RegExp(`\\b${w}\\b`, 'g');
-            newHtml = newHtml.replace(
-              regex, 
-              `<span class="spellcheck-error" data-word="${w}" data-suggestions="${suggestions}" data-explanation="${explanation}" data-type="${type}" title="خطأ إملائي/لغوي: انقر للتصحيح والاقتراحات">${w}</span>`
-            );
-            modified = true;
+        tokenRegex.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        let lastIndex = 0;
+        let hasErrors = false;
+        const frag = document.createDocumentFragment();
+
+        while ((match = tokenRegex.exec(text)) !== null) {
+          const token = match[0];
+          const startIdx = match.index;
+          if (token.length <= 1 || isWordIgnoredOrInDictionary(token)) {
+            continue;
           }
+          const errors = checkTextSpelling(token);
+          if (errors.length === 0) continue;
+
+          if (startIdx > lastIndex) {
+            frag.appendChild(document.createTextNode(text.slice(lastIndex, startIdx)));
+          }
+          const errSpan = document.createElement('span');
+          errSpan.className = 'spellcheck-error';
+          errSpan.setAttribute('data-word', token);
+          errSpan.setAttribute('data-suggestions', errors[0].suggestions.join('|'));
+          errSpan.setAttribute('data-explanation', errors[0].explanation || '');
+          errSpan.setAttribute('data-type', errors[0].type || 'spelling');
+          errSpan.title = 'خطأ إملائي/لغوي: انقر للتصحيح والاقتراحات';
+          errSpan.textContent = token;
+          frag.appendChild(errSpan);
+
+          lastIndex = startIdx + token.length;
+          hasErrors = true;
         }
 
-        if (modified && textNode.parentNode) {
-          const span = document.createElement('span');
-          span.innerHTML = newHtml;
-          textNode.parentNode.replaceChild(span, textNode);
+        if (hasErrors && textNode.parentNode) {
+          if (lastIndex < text.length) {
+            frag.appendChild(document.createTextNode(text.slice(lastIndex)));
+          }
+          textNode.parentNode.replaceChild(frag, textNode);
         }
       }
     };
 
+    let idleHandle: number | null = null;
     const timer = setTimeout(() => {
       if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        window.requestIdleCallback(runSpellPass, { timeout: 600 });
+        idleHandle = window.requestIdleCallback(runSpellPass, { timeout: 600 });
       } else {
         runSpellPass();
       }
     }, 900);
 
-    return () => clearTimeout(timer);
-  }, [docState.contentHtml, isSpellCheckActive, editorRef]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      if (idleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+        window.cancelIdleCallback(idleHandle);
+      }
+    };
+  }, [docState.contentHtml, isSpellCheckActive, spellCheckTick, editorRef]);
 
   // Multi-Page Full Document Selection State
   const [isAllPagesSelected, setIsAllPagesSelected] = useState<boolean>(false);
@@ -726,7 +815,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     docState.lineSpacing,
     docState.linesPerPage,
     docState.fontFamily,
+    docState.fontWeight,
     docState.wordSpacing,
+    docState.wordSpacingUnit,
+    docState.letterSpacing,
+    docState.letterSpacingUnit,
     docState.paragraphSpacingBefore,
     docState.paragraphSpacingAfter,
     docState.firstLineIndent,
@@ -744,6 +837,42 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const isWebMode = docState.viewLayoutMode === 'continuous' || docState.showPageBreaks === false;
 
+  // Incremental Pagination Cache for O(1) mid-page typing updates (zero sandbox re-measurement when boundaries don't move)
+  const incrementalPaginationRef = useRef<{
+    contentHtml: string;
+    metricsSig: string;
+    pages: string[];
+    manualBreakAfter: boolean[];
+  } | null>(null);
+  const paperMetricsSig = useMemo(
+    () =>
+      [
+        paperMetrics.paperSize,
+        paperMetrics.isLandscape ? 'L' : 'P',
+        paperMetrics.printableWidthPx,
+        paperMetrics.printableHeightPx,
+        paperMetrics.marginsCm.top,
+        paperMetrics.marginsCm.bottom,
+        paperMetrics.marginsCm.left,
+        paperMetrics.marginsCm.right,
+        paperMetrics.headerHeightCm,
+        paperMetrics.footerHeightCm,
+        paperMetrics.capacity.fontFamily,
+        paperMetrics.capacity.fontWeight,
+        paperMetrics.capacity.fontSizePt,
+        paperMetrics.capacity.lineSpacing,
+        paperMetrics.capacity.wordSpacingCss,
+        paperMetrics.capacity.letterSpacingCss,
+        paperMetrics.capacity.paragraphSpacingBeforePt,
+        paperMetrics.capacity.paragraphSpacingAfterPt,
+        paperMetrics.capacity.firstLineIndentCss,
+        paperMetrics.capacity.textAlign,
+        paperMetrics.capacity.direction,
+        fontsVersion,
+      ].join('|'),
+    [paperMetrics, fontsVersion]
+  );
+
   // Unified Document Pages + Manual Break Metadata
   const paginationMeta = useMemo(() => {
     if (isWebMode) {
@@ -753,8 +882,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         manualBreakAfter: [false],
       };
     }
+    const inc = incrementalPaginationRef.current;
+    if (inc && inc.metricsSig === paperMetricsSig && inc.contentHtml === (docState.contentHtml || '')) {
+      return {
+        pages: inc.pages,
+        manualBreakAfter: inc.manualBreakAfter,
+      };
+    }
     return calculateUnifiedDocumentPagesWithMeta(docState.contentHtml, paperMetrics);
-  }, [docState.contentHtml, paperMetrics, fontsVersion, isWebMode]);
+  }, [docState.contentHtml, paperMetrics, paperMetricsSig, fontsVersion, isWebMode]);
 
   const unifiedPages = paginationMeta.pages;
   const manualBreakAfter = paginationMeta.manualBreakAfter;
@@ -807,6 +943,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const temp = document.createElement('div');
     temp.innerHTML = fullHtml;
     temp.querySelectorAll('[data-word-caret="1"]').forEach((n) => n.remove());
+    unwrapSpellcheckSpansInContainer(temp);
     const text = (temp.innerText || temp.textContent || '').replace(/[\u200B\uFEFF]/g, '');
     return { fullHtml: temp.innerHTML, text };
   }, [unifiedPages, manualBreakAfter, editorRef]);
@@ -980,6 +1117,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           .replace(/<o:p>\s*<\/o:p>/gi, '');
         const host = document.createElement('div');
         host.innerHTML = cleanedHtml;
+        unwrapSpellcheckSpansInContainer(host);
 
         host.querySelectorAll('script, style, meta, link, title, xml, head, noscript, iframe, object, embed, button, input, select, textarea, svg').forEach((n) => {
           if (n.tagName.toLowerCase() === 'svg' && n.closest('[data-editor-shape="true"], [data-word-shape="true"], .word-shape-wrapper')) {
@@ -1022,7 +1160,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           el.removeAttribute('data-page-break');
           el.removeAttribute('data-doc-editor');
           el.removeAttribute('data-word-target');
-          el.classList.remove('page-container', 'word-page-editor', 'word-page-break', 'page-break', 'court-memo-document', 'pdf-content', 'docx-content', 'html-imported-content', 'spellcheck-error');
+          el.classList.remove('page-container', 'word-page-editor', 'word-page-break', 'page-break', 'court-memo-document', 'pdf-content', 'docx-content', 'html-imported-content', 'spellcheck-error', 'arabic-spell-error', 'grammar-error');
 
           if (isInsideShape) {
             return;
@@ -1055,7 +1193,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               el.style.borderCollapse = 'collapse';
             }
             if (tag === 'p' || tag === 'li' || tag === 'div' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6' || tag === 'blockquote' || tag === 'pre') {
-              el.style.lineHeight = '';
+              const keepKashida =
+                el.hasAttribute('data-canva-kashida') ||
+                el.hasAttribute('data-kashida') ||
+                (el.style?.getPropertyValue?.('text-justify') || '').toLowerCase() === 'kashida';
+              if (!keepKashida) {
+                el.style.lineHeight = '';
+              }
               el.style.marginLeft = '';
               el.style.marginRight = '';
               el.style.paddingLeft = '';
@@ -1065,10 +1209,23 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               el.style.boxSizing = 'border-box';
               el.style.wordBreak = 'normal';
               el.style.overflowWrap = 'break-word';
-              if (el.style.marginTop && parseFloat(el.style.marginTop) > 10) {
+              if (keepKashida && tag === 'p') {
+                el.setAttribute('data-canva-kashida', 'true');
+                el.setAttribute('data-kashida-isolated', 'true');
+                el.style.display = 'block';
+                el.style.clear = 'both';
+                el.style.unicodeBidi = 'isolate';
+                el.style.textAlign = 'justify';
+                el.style.setProperty('text-justify', 'kashida');
+                el.style.setProperty('text-align-last', 'right');
+              } else {
+                el.style.wordSpacing = '';
+                el.style.letterSpacing = '';
+              }
+              if (el.style.marginTop && parseFloat(el.style.marginTop) > 12) {
                 el.style.marginTop = '';
               }
-              if (el.style.marginBottom && parseFloat(el.style.marginBottom) > 10) {
+              if (el.style.marginBottom && parseFloat(el.style.marginBottom) > 12) {
                 el.style.marginBottom = '';
               }
               if (['flex', 'grid', 'inline-block', 'inline-flex', 'inline-grid'].includes(el.style.display)) {
@@ -1341,13 +1498,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const executeDeletePage = (targetIdx: number) => {
     if (unifiedPages.length <= 1) {
-      if (typeof window !== 'undefined' && window.confirm ? confirm('المستند يحتوي على صفحة واحدة فقط. هل تريد إفراغ محتوى هذه الصفحة بالكامل؟') : true) {
-        handleDeselectAll();
-        lastSyncedHtmlRef.current = '<p><br></p>';
-        onUpdateContent('<p><br></p>');
-        if (editorRef.current) {
-          editorRef.current.innerHTML = '<p><br></p>';
-        }
+      handleDeselectAll();
+      lastSyncedHtmlRef.current = '<p><br></p>';
+      onUpdateContent('<p><br></p>');
+      if (editorRef.current) {
+        editorRef.current.innerHTML = '<p><br></p>';
       }
       setPageToDelete(null);
       return;
@@ -1569,6 +1724,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   const savedSelectionRef = useRef<Range | null>(null);
 
   const saveExactRange = useCallback(() => {
+    if (isComposingRef.current) return;
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0) {
       try {
@@ -1589,6 +1745,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   useEffect(() => {
     if (typeof document === 'undefined' || isReadMode) return;
     const onSelectionChange = () => {
+      if (isComposingRef.current) return;
       saveExactRange();
     };
     document.addEventListener('selectionchange', onSelectionChange);
@@ -2018,6 +2175,22 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       isUpdatingFromState.current = false;
       lastSyncedHtmlRef.current = normalizedIncoming;
       cleanedPageCacheRef.current.clear();
+    } else if (
+      incrementalPaginationRef.current &&
+      incrementalPaginationRef.current.contentHtml === normalizedIncoming
+    ) {
+      // Incremental mid-page typing sync: active DOM already matches state, skip full multi-page DOM inspection
+      if (pendingFocusClickRef.current) {
+        const pending = pendingFocusClickRef.current;
+        const targetEl = pageRefs.current[pending.pageIdx] || (pending.pageIdx === 0 ? editorRef.current : null);
+        if (targetEl) {
+          pendingFocusClickRef.current = null;
+          requestAnimationFrame(() => {
+            placeCaretInEditableBody(targetEl, pending.clientX, pending.clientY);
+          });
+        }
+      }
+      return;
     }
 
     let fallbackSavedPosition: ReturnType<typeof saveCaretPosition> = null;
@@ -2046,7 +2219,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         hasSavedRangeInEl;
 
       if (forceReflowSync || isExternalChange || !isCurrentActive) {
-        if (el.innerHTML.trim() !== sanitizedSlice.trim()) {
+        if (stripSpellcheckMarkupFromHtml(el.innerHTML).trim() !== stripSpellcheckMarkupFromHtml(sanitizedSlice).trim()) {
           let savedPosition: ReturnType<typeof saveCaretPosition> = null;
           if (!pendingCaret && isCurrentActive) {
             if (hasSelectionInEl) {
@@ -2178,9 +2351,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, []);
 
   const getPageFlowSignature = useCallback((html: string): string => {
-    return (html || '')
+    return stripSpellcheckMarkupFromHtml(html || '')
       .replace(/<span[^>]*data-word-caret="1"[^>]*>[\s\S]*?<\/span>/gi, '')
-      .replace(/<span[^>]*class="[^"]*spellcheck-error[^"]*"[^>]*>([\s\S]*?)<\/span>/gi, '$1')
       .replace(/<(p|div|li|h[1-6]|tr)[^>]*>/gi, '|$1:')
       .replace(/<br\s*\/?>/gi, '<br>')
       .replace(/<[^>]*>/g, '')
@@ -2392,7 +2564,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         continue;
       }
       const normalized = cleanIntraPageDuplicateFlowAttrs(
-        stripCaretMarkerFromHtml(inner).replace(/<(p|div)([^>]*)>\s*<\/\1>/gi, '<$1$2><br></$1>')
+        stripSpellcheckMarkupFromHtml(stripCaretMarkerFromHtml(inner)).replace(/<(p|div)([^>]*)>\s*<\/\1>/gi, '<$1$2><br></$1>')
       );
       pageCache.set(i, { raw: inner, cleaned: normalized });
       cleanChunks.push(normalized);
@@ -2587,7 +2759,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             const rawChunk = el ? el.innerHTML : (currentPages[i] || '');
             markedChunks.push(
               cleanIntraPageDuplicateFlowAttrs(
-                rawChunk.replace(/<(p|div)([^>]*)>\s*<\/\1>/gi, '<$1$2><br></$1>')
+                stripSpellcheckMarkupFromHtml(rawChunk).replace(/<(p|div)([^>]*)>\s*<\/\1>/gi, '<$1$2><br></$1>')
               )
             );
           }
@@ -2609,6 +2781,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           }
         }
 
+        incrementalPaginationRef.current = null;
         forceDomReflowSyncRef.current = true;
         cleanedPageCacheRef.current.clear();
         lastSyncedByTypingRef.current = false;
@@ -2629,6 +2802,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       return;
     }
 
+    incrementalPaginationRef.current = {
+      contentHtml: cleanCombined,
+      metricsSig: paperMetricsSig,
+      pages: cleanChunks.map((c) => (c && c.trim() ? c : '<p><br></p>')),
+      manualBreakAfter: workingManualBreaks,
+    };
     lastSyncedByTypingRef.current = !forceRepaginate;
     lastSyncedHtmlRef.current = cleanCombined;
     onUpdateContent(cleanCombined);
@@ -2640,6 +2819,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     manualBreakAfter,
     showPageBreaks,
     paperMetrics,
+    paperMetricsSig,
     measureUnscaledContentHeightPx,
     stripCaretMarkerFromHtml,
     getPageFlowSignature,
@@ -2656,7 +2836,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       lastSyncedByTypingRef.current = false;
       return;
     }
-    const sig = `${paperMetrics.heightCm}|${paperMetrics.printableWidthPx}|${paperMetrics.printableHeightPx}|${paperMetrics.marginsCm.top}|${paperMetrics.marginsCm.bottom}|${paperMetrics.marginsCm.left}|${paperMetrics.marginsCm.right}|${paperMetrics.headerHeightCm}|${paperMetrics.footerHeightCm}|${paperMetrics.capacity.fontSizePt}|${paperMetrics.capacity.lineSpacing}|${fontsVersion}|${unifiedPages.length}`;
+    const sig = `${paperMetrics.heightCm}|${paperMetrics.printableWidthPx}|${paperMetrics.printableHeightPx}|${paperMetrics.marginsCm.top}|${paperMetrics.marginsCm.bottom}|${paperMetrics.marginsCm.left}|${paperMetrics.marginsCm.right}|${paperMetrics.headerHeightCm}|${paperMetrics.footerHeightCm}|${paperMetrics.capacity.fontSizePt}|${paperMetrics.capacity.lineSpacing}|${paperMetrics.capacity.fontWeight}|${paperMetrics.capacity.wordSpacingCss}|${paperMetrics.capacity.letterSpacingCss}|${fontsVersion}|${unifiedPages.length}`;
     if (autoOverflowGuardRef.current.sig !== sig) {
       autoOverflowGuardRef.current = { sig, count: 0 };
     }
@@ -3351,7 +3531,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     };
   }, []);
 
-  const handleInput = useCallback((activePageIndex?: number, forceRepaginate = false) => {
+  const handleInput = useCallback((activePageIndex?: number, forceRepaginate = false, checkOverflowSoon = false) => {
     const curInput = lastInputTypeRef.current || '';
     if (Date.now() < suppressInputAfterPasteUntilRef.current && (!forceRepaginate || curInput === 'insertFromPaste')) {
       return;
@@ -3390,10 +3570,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       typingSyncRafRef.current = null;
     }
 
-    // Coalesce page overflow measurement into requestAnimationFrame (throttled ~120ms) so fast typing never hits synchronous reflow per keystroke
-    if (!isWebMode && activeEl && !isComposingRef.current && overflowCheckRafRef.current === null) {
+    // Coalesce page overflow measurement into requestAnimationFrame (throttled ~240ms during rapid bursts, immediate next-frame on Enter/IME commit)
+    if (!isWebMode && activeEl && !isComposingRef.current) {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (now - lastOverflowCheckAtRef.current >= 120) {
+      if ((checkOverflowSoon || now - lastOverflowCheckAtRef.current >= 240) && overflowCheckRafRef.current === null) {
         overflowCheckRafRef.current = requestAnimationFrame(() => {
           overflowCheckRafRef.current = null;
           lastOverflowCheckAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -3438,7 +3618,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           pendingTypingPageIdxRef.current = undefined;
           syncLinkedDocumentFlow(idx, false);
         });
-      }, 280);
+      }, 360);
     };
     scheduleTypingFlush();
   }, [editorRef, isWebMode, measureUnscaledContentHeightPx, paperMetrics, syncLinkedDocumentFlow]);
@@ -4062,7 +4242,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
       lastInputTypeRef.current = 'insertParagraph';
       saveExactRange();
-      syncLinkedDocumentFlow(pageIdx, true);
+      handleInput(pageIdx, false, true);
       requestAnimationFrame(() => alignCaretToViewportCenter(false));
       return true;
     }
@@ -4139,8 +4319,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
         const p = document.createElement('p');
         const currentBlockDir = currentBlock?.getAttribute('dir');
-        p.setAttribute('dir', currentBlockDir && currentBlockDir !== 'auto' ? currentBlockDir : defaultDocDir);
-        p.style.direction = currentBlockDir && currentBlockDir !== 'auto' ? currentBlockDir : defaultDocDir;
+        const resolvedBlockDir = currentBlockDir && currentBlockDir !== 'auto' ? currentBlockDir : defaultDocDir;
+        p.setAttribute('dir', resolvedBlockDir);
+        p.style.direction = resolvedBlockDir;
+        const blockHadAutoKashida =
+          currentBlock instanceof HTMLElement &&
+          (currentBlock.getAttribute('data-kashida-auto') === 'true' ||
+            currentBlock.getAttribute('data-canva-kashida') === 'true' ||
+            currentBlock.hasAttribute('data-kashida'));
         if (currentBlock instanceof HTMLElement) {
           if (currentBlock.style?.textAlign) p.style.textAlign = currentBlock.style.textAlign;
           if (currentBlock.tagName === 'P') {
@@ -4151,6 +4337,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         }
         p.innerHTML = '<br>';
 
+        let shouldRecalcSplitKashida = false;
         if (canSplitBlock && currentBlock) {
           const flowId = currentBlock.getAttribute('data-flow-id');
           const flowPart = currentBlock.getAttribute('data-flow-part');
@@ -4172,6 +4359,31 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           }
           if (!hasExtractedContent) {
             p.setAttribute('data-enter-line', '1');
+            // عزل الفقرة الجديدة الفارغة عن كشيدة الفقرة السابقة ومنع تمددها التلقائي
+            if (blockHadAutoKashida && currentBlock instanceof HTMLElement) {
+              const prevAlign = currentBlock.getAttribute('data-prev-align') || (resolvedBlockDir === 'ltr' ? 'left' : 'right');
+              p.style.textAlign = prevAlign;
+              p.style.display = 'block';
+              p.style.clear = 'both';
+              p.style.unicodeBidi = 'isolate';
+              p.setAttribute('data-kashida-isolated', 'true');
+            }
+          } else if (blockHadAutoKashida && currentBlock instanceof HTMLElement) {
+            // عند تقسيم فقرة مفعّل عليها الكشيدة في المنتصف: عزل كلا الفقرتين وإعادة حساب الكشيدة التكيفية
+            const prevKashidaLevel = currentBlock.getAttribute('data-kashida') || 'medium';
+            const prevAlignAttr = currentBlock.getAttribute('data-prev-align');
+            currentBlock.style.display = 'block';
+            currentBlock.style.clear = 'both';
+            currentBlock.style.unicodeBidi = 'isolate';
+            currentBlock.setAttribute('data-kashida-isolated', 'true');
+            p.style.display = 'block';
+            p.style.clear = 'both';
+            p.style.unicodeBidi = 'isolate';
+            p.setAttribute('data-kashida-isolated', 'true');
+            p.setAttribute('data-kashida', prevKashidaLevel);
+            p.setAttribute('data-kashida-auto', 'true');
+            if (prevAlignAttr) p.setAttribute('data-prev-align', prevAlignAttr);
+            shouldRecalcSplitKashida = true;
           }
           if (!(currentBlock.textContent || '').length && !currentBlock.querySelector('img, table, br, svg, [data-word-shape]')) {
             currentBlock.innerHTML = '<br>';
@@ -4222,17 +4434,23 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           range.insertNode(p);
           placeCaretAtLogicalOffset(p, 0, selection);
         }
+
+        if (shouldRecalcSplitKashida) {
+          requestAnimationFrame(() => {
+            recalculateActiveKashidaBlocks();
+          });
+        }
       }
     }
 
     lastInputTypeRef.current = 'insertParagraph';
     saveExactRange();
-    syncLinkedDocumentFlow(pageIdx, true);
+    handleInput(pageIdx, false, true);
     requestAnimationFrame(() => {
       alignCaretToViewportCenter(false);
     });
     return true;
-  }, [alignCaretToViewportCenter, placeCaretAtLogicalOffset, saveExactRange, syncLinkedDocumentFlow]);
+  }, [alignCaretToViewportCenter, handleInput, placeCaretAtLogicalOffset, saveExactRange]);
 
   const performIntraPageBackspace = useCallback((pageIdx: number): boolean => {
     const sel = window.getSelection();
@@ -4360,12 +4578,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     saveExactRange();
     pendingIsDeleteOpRef.current = true;
     lastInputTypeRef.current = 'deleteContentBackward';
-    syncLinkedDocumentFlow(pageIdx, true);
+    handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
     requestAnimationFrame(() => {
       alignCaretToViewportCenter(false);
     });
     return true;
-  }, [alignCaretToViewportCenter, editorRef, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, syncLinkedDocumentFlow]);
+  }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, unifiedPages.length]);
 
   const performIntraPageForwardDelete = useCallback((pageIdx: number): boolean => {
     const sel = window.getSelection();
@@ -4443,10 +4661,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     saveExactRange();
     pendingIsDeleteOpRef.current = true;
     lastInputTypeRef.current = 'deleteContentForward';
-    syncLinkedDocumentFlow(pageIdx, true);
+    handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
     requestAnimationFrame(() => alignCaretToViewportCenter(false));
     return true;
-  }, [alignCaretToViewportCenter, editorRef, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, syncLinkedDocumentFlow]);
+  }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, unifiedPages.length]);
 
   const virtualActionHandlerRef = useRef<
     (pageIdx: number, detail: { action: 'enter' | 'delete'; shift?: boolean }) => boolean
@@ -7325,11 +7543,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               ? (candidateRange.startContainer as HTMLElement)
               : candidateRange.startContainer.parentElement
             : null;
-          const activePara = anchorEl?.closest('p, h1, h2, h3, h4, h5, h6, blockquote') as HTMLElement | null;
+          const activePara =
+            (anchorEl?.closest('p, h1, h2, h3, h4, h5, h6, blockquote, li') as HTMLElement | null) ||
+            (action === 'replaceParagraph'
+              ? (targetPage.querySelector('p, h1, h2, h3, h4, h5, h6, blockquote, li') as HTMLElement | null)
+              : null);
 
           if (
-            action === 'replace' &&
-            isCollapsedRange &&
+            (action === 'replaceParagraph' || (action === 'replace' && isCollapsedRange)) &&
             activePara &&
             targetPage.contains(activePara) &&
             activePara !== targetPage &&
@@ -7417,6 +7638,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   const mouseMoveRafRef = useRef<number | null>(null);
 
   const updateRulerAlignment = useCallback((scrollOnly = false) => {
+    if (!docState.showRuler) return;
     const pageEl = document.getElementById('word-document-page');
     const ws = workspaceRef.current;
     const rulerEl = horizontalRulerRef.current;
@@ -7484,9 +7706,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
       return nextBoxes;
     });
-  }, [unifiedPages.length, pageHeightCm, docState.zoom, showPageBreaks]);
+  }, [docState.showRuler, unifiedPages.length, pageHeightCm, docState.zoom, showPageBreaks]);
 
   useEffect(() => {
+    if (!docState.showRuler) return;
     updateRulerAlignment(false);
     let id2 = 0;
     const id1 = requestAnimationFrame(() => {
@@ -7495,11 +7718,24 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         updateRulerAlignment(false);
       });
     });
-    const handleResize = () => updateRulerAlignment(false);
+    let lastWinW = typeof window !== 'undefined' ? window.innerWidth : 0;
+    let resizeRaf: number | null = null;
+    const handleResize = () => {
+      // Ignore vertical-only viewport shrinks (e.g. mobile/virtual keyboard open/close) so rulers & margins never remeasure during typing
+      const nextWinW = window.innerWidth;
+      if (Math.abs(nextWinW - lastWinW) < 2) return;
+      lastWinW = nextWinW;
+      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = null;
+        updateRulerAlignment(false);
+      });
+    };
     window.addEventListener('resize', handleResize);
     return () => {
       cancelAnimationFrame(id1);
       if (id2) cancelAnimationFrame(id2);
+      if (resizeRaf !== null) cancelAnimationFrame(resizeRaf);
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
       if (mouseMoveRafRef.current !== null) cancelAnimationFrame(mouseMoveRafRef.current);
       window.removeEventListener('resize', handleResize);
@@ -7528,19 +7764,42 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   ]);
 
   useEffect(() => {
+    if (!docState.showRuler) return;
     const ws = workspaceRef.current;
     const pageEl = document.getElementById('word-document-page');
     const pagesWrapperEl = document.getElementById('pages-wrapper');
     if (!ws || !pageEl || typeof ResizeObserver === 'undefined') return;
 
+    let lastWsWidth = Math.round(ws.clientWidth);
+    let lastPageW = Math.round(pageEl.clientWidth);
+    let lastPageH = Math.round(pageEl.clientHeight);
+    let roRaf: number | null = null;
+
     const ro = new ResizeObserver(() => {
-      updateRulerAlignment(false);
+      const curWsW = Math.round(ws.clientWidth);
+      const curPageW = Math.round(pageEl.clientWidth);
+      const curPageH = Math.round(pageEl.clientHeight);
+      // Ignore pure vertical height shifts of workspace (virtual keyboard open/close) when horizontal width & page dimensions are unchanged
+      if (curWsW === lastWsWidth && curPageW === lastPageW && curPageH === lastPageH) {
+        return;
+      }
+      lastWsWidth = curWsW;
+      lastPageW = curPageW;
+      lastPageH = curPageH;
+      if (roRaf !== null) cancelAnimationFrame(roRaf);
+      roRaf = requestAnimationFrame(() => {
+        roRaf = null;
+        updateRulerAlignment(false);
+      });
     });
     ro.observe(ws);
     ro.observe(pageEl);
     if (pagesWrapperEl) ro.observe(pagesWrapperEl);
-    return () => ro.disconnect();
-  }, [updateRulerAlignment, unifiedPages.length]);
+    return () => {
+      if (roRaf !== null) cancelAnimationFrame(roRaf);
+      ro.disconnect();
+    };
+  }, [docState.showRuler, updateRulerAlignment, unifiedPages.length]);
 
   useEffect(() => {
     const onForceReflow = (ev: Event) => {
@@ -8000,6 +8259,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             documentText={plainAiDocumentText}
             documentTitle={docState.title}
             hasActiveSelectionOrParagraph={hasActiveSelectionOrParagraph}
+            activePageIndex={activeFocusedPageIdx}
+            totalPagesCount={unifiedPages.length}
+            paperSize={docState.paperSize}
+            lineSpacing={docState.lineSpacing}
+            getScopedEditorData={getScopedEditorData}
+            onUndo={onUndo}
+            canUndo={canUndo}
             onApplyText={onApplyAiText}
             onNewDocumentWithContent={onNewDocumentWithContent}
             onSyncExternalStatus={onSyncExternalAiStatus}
@@ -8040,8 +8306,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             hasActiveSelectionOrParagraph={hasActiveSelectionOrParagraph}
             activePageIndex={activeFocusedPageIdx}
             totalPagesCount={unifiedPages.length}
+            paperSize={docState.paperSize}
+            orientation={docState.orientation}
+            margins={docState.margins}
+            customMargins={docState.customMargins}
+            fontSize={docState.fontSize}
+            fontFamily={docState.fontFamily}
+            lineSpacing={docState.lineSpacing}
             getScopedEditorData={getScopedEditorData}
             onApplyText={onApplyAiText}
+            onUndo={onUndo}
+            canUndo={canUndo}
             onRestoreCaret={onRestoreWordCaret}
             onSyncStatus={onSyncExternalAiStatus}
             resultText={studioResults?.[plat] ?? (platformMiniWindowId === plat ? sharedExternalAiResult : '')}
@@ -8551,6 +8826,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         } ${
           isDarkMode ? 'bg-[#0f172a]' : 'bg-[#5d6d7e]'
         }`}
+        style={{ touchAction: 'pan-x pan-y' }}
         data-view-mode={isWebMode ? 'web' : 'document'}
         data-show-page-breaks={!isWebMode && showPageBreaks ? "true" : "false"}
         onScroll={() => {
@@ -8591,6 +8867,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             '--line-spacing': paperMetrics.capacity.lineSpacing,
             '--font-size': `${paperMetrics.capacity.fontSizePt}pt`,
             '--font-family': paperMetrics.capacity.fontFamily,
+            '--font-weight': paperMetrics.capacity.fontWeight,
+            '--word-spacing': paperMetrics.capacity.wordSpacingCss,
+            '--letter-spacing': paperMetrics.capacity.letterSpacingCss,
             transform: `scale(${docState.zoom / 100})`,
             transformOrigin: 'top center',
             marginTop: '20px',
@@ -8716,6 +8995,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       color: isDarkMode ? '#f8fafc' : (docState.textColor || '#0f172a'),
                       borderColor: docState.themeColor || '#2563eb',
                       fontFamily: 'var(--font-family, inherit)',
+                      fontWeight: 'var(--font-weight, 400)' as any,
                       fontSize: 'var(--font-size, 14pt)',
                       lineHeight: 'var(--line-spacing, 1.6)',
                       textAlign: docState.textAlign,
@@ -8954,7 +9234,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                     }}
                     onCompositionEnd={() => {
                       isComposingRef.current = false;
-                      handleInput(pageIdx, true);
+                      handleInput(pageIdx, false, true);
                       alignCaretToViewportCenter(false);
                     }}
                     onBeforeInput={(e) => {
@@ -9070,17 +9350,18 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       const nativeEvt = e.nativeEvent as InputEvent;
                       const inputType = nativeEvt?.inputType || lastInputTypeRef.current || '';
                       lastInputTypeRef.current = inputType;
-                      const isStructuralInput =
+                      const isImmediateBatchInput =
+                        inputType === 'deleteByCut' ||
+                        inputType === 'insertFromPaste' ||
+                        inputType === 'historyUndo' ||
+                        inputType === 'historyRedo';
+                      const isStructuralTypingInput =
                         inputType === 'insertParagraph' ||
                         inputType === 'insertLineBreak' ||
                         inputType === 'deleteWordBackward' ||
                         inputType === 'deleteWordForward' ||
                         inputType === 'deleteSoftLineBackward' ||
-                        inputType === 'deleteHardLineBackward' ||
-                        inputType === 'deleteByCut' ||
-                        inputType === 'insertFromPaste' ||
-                        inputType === 'historyUndo' ||
-                        inputType === 'historyRedo';
+                        inputType === 'deleteHardLineBackward';
                       const isDiscreteDeleteInput =
                         inputType === 'deleteContentBackward' ||
                         inputType === 'deleteContentForward';
@@ -9091,7 +9372,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       const isInsideShapeInput = Boolean(
                         selAfterEl?.closest('[data-editor-shape="true"], [data-word-shape="true"], .word-shape-wrapper')
                       );
-                      if (isDiscreteDeleteInput && !isComposingRef.current) {
+                      if (isImmediateBatchInput && !isInsideShapeInput) {
+                        handleInput(pageIdx, true);
+                      } else if (isDiscreteDeleteInput && !isComposingRef.current) {
                         pendingIsDeleteOpRef.current = !isInsideShapeInput;
                         const forceUp = !isInsideShapeInput && pageIdx > 0 && isCaretOnFirstVisualLine(bodyEl);
                         if (forceUp) {
@@ -9100,12 +9383,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                             typingSyncTimerRef.current = null;
                           }
                           pendingTypingPageIdxRef.current = undefined;
-                          syncLinkedDocumentFlow(pageIdx, true);
+                          requestAnimationFrame(() => syncLinkedDocumentFlow(pageIdx, true));
                         } else {
-                          handleInput(pageIdx, false);
+                          handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
                         }
+                      } else if (isStructuralTypingInput && !isInsideShapeInput) {
+                        if (inputType.startsWith('delete')) {
+                          pendingIsDeleteOpRef.current = true;
+                        }
+                        handleInput(pageIdx, false, true);
                       } else {
-                        handleInput(pageIdx, isStructuralInput && !isInsideShapeInput);
+                        handleInput(pageIdx, false);
                       }
                       alignCaretToViewportCenter(false);
                     }}
@@ -9177,13 +9465,16 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                     }`}
                     style={{
                       fontFamily: 'var(--font-family, inherit)',
+                      fontWeight: 'var(--font-weight, 400)' as any,
+                      fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(paperMetrics.capacity.fontWeight || '400', 10) || 400))}`,
                       color: docState.textColor,
                       fontSize: 'var(--font-size, 14pt)',
                       lineHeight: 'var(--line-spacing, 1.6)',
                       direction: docState.direction || 'rtl',
                       unicodeBidi: 'isolate',
                       textAlign: docState.textAlign || (docState.direction === 'ltr' ? 'left' : 'right'),
-                      letterSpacing: 0,
+                      wordSpacing: 'var(--word-spacing, 0px)',
+                      letterSpacing: 'var(--letter-spacing, 0px)',
                       fontVariantLigatures: 'normal common-ligatures contextual',
                       fontFeatureSettings: '"kern" 1, "liga" 1, "calt" 1',
                       width: '100%',
@@ -9202,6 +9493,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       zIndex: 10,
                       boxSizing: 'border-box',
                       flexShrink: 0,
+                      touchAction: 'manipulation',
                     }}
                   />
 
@@ -9415,6 +9707,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               --line-spacing: ${paperMetrics.capacity.lineSpacing};
               --font-size: ${paperMetrics.capacity.fontSizePt}pt;
               --font-family: ${paperMetrics.capacity.fontFamily};
+              --font-weight: ${paperMetrics.capacity.fontWeight};
+              --word-spacing: ${paperMetrics.capacity.wordSpacingCss};
+              --letter-spacing: ${paperMetrics.capacity.letterSpacingCss};
             }
             .page-container.word-page-editor {
               width: var(--page-width, ${pageWidthCm}cm) !important;
@@ -10087,14 +10382,22 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             ))}
           </div>
 
-          <div className="pt-1.5 border-t border-slate-100 flex items-center gap-1">
+          <div className="pt-1.5 border-t border-slate-100 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleAddToDictionary(spellMenu.word)}
+              className="flex-1 py-1.5 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-md text-[10.5px] font-bold transition text-center cursor-pointer flex items-center justify-center gap-1"
+              title="حفظ الكلمة في القاموس الشخصي الدائم وعدم تمييزها كخطأ مستقبلاً"
+            >
+              <span>إضافة إلى القاموس</span>
+            </button>
             <button
               type="button"
               onClick={() => handleIgnoreWord(spellMenu.word)}
-              className="w-full py-1 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-[10.5px] font-bold transition text-center cursor-pointer flex items-center justify-center gap-1"
-              title="إضافة هذه الكلمة إلى القاموس المحلي وتجاهل التنبيهات مستقبلاً"
+              className="flex-1 py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-md text-[10.5px] font-bold transition text-center cursor-pointer flex items-center justify-center gap-1"
+              title="تجاهل التنبيه في جلسة العمل الحالية فقط"
             >
-              <span>إضافة للمجم (تجاهل)</span>
+              <span>تجاهل</span>
             </button>
           </div>
         </div>

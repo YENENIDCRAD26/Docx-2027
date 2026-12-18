@@ -16,7 +16,12 @@ import {
   Lock,
   Sparkles
 } from 'lucide-react';
-import { getNativeDirectoryList, createNativDirectory } from '../utils/capacitorStorage';
+import {
+  getNativeDirectoryList,
+  createNativDirectory,
+  deleteNativeDirectory,
+  renameNativeDirectory,
+} from '../utils/capacitorStorage';
 
 export interface FolderItem {
   id: string;
@@ -50,6 +55,7 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
   const [isCreating, setIsCreating] = useState(false);
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [folders, setFolders] = useState<FolderItem[]>(() => {
     try {
@@ -70,29 +76,35 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
   useEffect(() => {
     setSelectedFolder(currentFolder);
     setStorageType(currentStorage);
+    setConfirmDeleteId(null);
     if (isOpen) {
       // Sync with Capacitor filesystem
       getNativeDirectoryList().then((items) => {
         if (items && items.length > 0) {
           const nativeFolders: FolderItem[] = items
-            .filter(i => i.type === 'directory')
+            .filter((i) => !i.type || i.type === 'directory')
             .map((f, idx) => ({
-              id: `native_${idx}_${f.name}`,
+              id: f.id || `native_${idx}_${f.name}`,
               name: f.name,
-              storage: 'internal',
-              path: `/storage/emulated/0/Documents/${f.name}`,
-              fileCount: 0,
-              createdAt: 'عبر Capacitor'
+              storage: f.storage || 'internal',
+              path: f.path || `/storage/emulated/0/Documents/${f.name}`,
+              fileCount: f.fileCount ?? 0,
+              createdAt: f.createdAt || 'على الجهاز',
+              permission: f.permission || 'read-write',
+              type: 'directory',
             }));
           if (nativeFolders.length > 0) {
-            setFolders(prev => {
-              const existingNames = new Set(prev.map(p => p.name));
-              const merged = [...nativeFolders.filter(nf => !existingNames.has(nf.name)), ...prev];
+            setFolders((prev) => {
+              const existingNames = new Set(prev.map((p) => `${p.storage}::${p.name}`));
+              const merged = [
+                ...nativeFolders.filter((nf) => !existingNames.has(`${nf.storage}::${nf.name}`)),
+                ...prev,
+              ];
               return merged;
             });
           }
         }
-      }).catch(err => console.warn('Native dir read error:', err));
+      }).catch((err) => console.warn('Native dir read error:', err));
     }
   }, [isOpen, currentFolder, currentStorage]);
 
@@ -106,7 +118,7 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
   const handleCreateFolder = async () => {
     if (!newFolderName.trim()) return;
     const folderName = newFolderName.trim();
-    await createNativDirectory(folderName);
+    await createNativDirectory(folderName, storageType);
 
     const item: FolderItem = {
       id: Date.now().toString(),
@@ -114,7 +126,8 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
       storage: storageType,
       path: storageType === 'internal' ? `/storage/emulated/0/Documents/${folderName}` : `/storage/sdcard1/${folderName}`,
       fileCount: 0,
-      createdAt: 'الآن'
+      createdAt: 'الآن',
+      type: 'directory',
     };
     saveFolders([item, ...folders]);
     setSelectedFolder(item.name);
@@ -122,26 +135,42 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
     setIsCreating(false);
   };
 
-
-  const handleDeleteFolder = (id: string, e: React.MouseEvent) => {
+  const handleRequestDeleteFolder = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm('هل أنت متأكد من حذف هذا المجلد؟')) {
-      const updated = folders.filter((f) => f.id !== id);
-      saveFolders(updated);
+    setConfirmDeleteId((prev) => (prev === id ? null : id));
+  };
+
+  const handleConfirmDeleteFolder = async (folder: FolderItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    await deleteNativeDirectory(folder.name, folder.storage);
+    const updated = folders.filter((f) => f.id !== folder.id);
+    saveFolders(updated);
+    if (selectedFolder === folder.name && updated.length > 0) {
+      setSelectedFolder(updated[0].name);
     }
+    setConfirmDeleteId(null);
   };
 
   const handleStartRename = (folder: FolderItem, e: React.MouseEvent) => {
     e.stopPropagation();
+    setConfirmDeleteId(null);
     setEditingFolderId(folder.id);
     setEditingName(folder.name);
   };
 
-  const handleSaveRename = (id: string, e: React.MouseEvent) => {
+  const handleSaveRename = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!editingName.trim()) return;
-    const updated = folders.map((f) => f.id === id ? { ...f, name: editingName.trim() } : f);
+    const newName = editingName.trim();
+    if (!newName) return;
+    const targetFolder = folders.find((f) => f.id === id);
+    if (targetFolder) {
+      await renameNativeDirectory(targetFolder.name, newName, targetFolder.storage);
+    }
+    const updated = folders.map((f) => (f.id === id ? { ...f, name: newName } : f));
     saveFolders(updated);
+    if (targetFolder && selectedFolder === targetFolder.name) {
+      setSelectedFolder(newName);
+    }
     setEditingFolderId(null);
   };
 
@@ -317,13 +346,33 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    onClick={(e) => handleDeleteFolder(f.id, e)}
-                    className="p-1.5 text-rose-400 hover:text-rose-300 rounded hover:bg-rose-950/50"
-                    title="حذف المجلد"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteId === f.id ? (
+                    <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={(e) => handleConfirmDeleteFolder(f, e)}
+                        className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold"
+                      >
+                        تأكيد
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(null);
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 text-[10px]"
+                      >
+                        إلغاء
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={(e) => handleRequestDeleteFolder(f.id, e)}
+                      className="p-1.5 text-rose-400 hover:text-rose-300 rounded hover:bg-rose-950/50"
+                      title="حذف المجلد"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -345,6 +394,10 @@ export const FolderManagerModal: React.FC<FolderManagerModalProps> = ({
             </button>
             <button
               onClick={() => {
+                try {
+                  localStorage.setItem('office_save_active_folder', selectedFolder);
+                  localStorage.setItem('office_save_active_storage', storageType);
+                } catch {}
                 onSelectFolder(selectedFolder, storageType);
                 onClose();
               }}

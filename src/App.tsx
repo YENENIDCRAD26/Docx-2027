@@ -60,6 +60,7 @@ import { WordExcelSyncModal } from './components/WordExcelSyncModal';
 import { OfflineModeBanner } from './components/OfflineModeBanner';
 import { OfflineModeModal } from './components/OfflineModeModal';
 import type { WordAiPanelTab, WordAiApplyMode } from './components/WordEditor/WordAiDockedPanel';
+import { PlatformMiniWindow } from './components/WordEditor/PlatformMiniWindow';
 import {
   looksLikeHtmlContent,
   plainTextToPrintHtml,
@@ -72,6 +73,7 @@ import {
 } from './utils/externalAiPlatforms';
 import { normalizeCanvaImportedHtml } from './utils/paperDimensions';
 import { App as CapacitorApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { memoryManager } from './utils/memoryManager';
 import {
   computeDocumentFingerprint,
@@ -310,6 +312,21 @@ export default function App() {
     mode: 'word',
   });
 
+  const [pendingConfirmDialog, setPendingConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+
+  const [linkPromptState, setLinkPromptState] = useState<{
+    isOpen: boolean;
+    url: string;
+  }>({
+    isOpen: false,
+    url: 'https://',
+  });
+
   // Handle opening Android external documents via "Open With" intent or PWA launchQueue
   useAndroidFileOpenHandler(useCallback(async (fileUriOrFile: string | File) => {
     try {
@@ -371,7 +388,12 @@ export default function App() {
           file = fileFromDevice;
           fileName = fileFromDevice.name;
         } else {
-          const response = await fetch(fileUriOrFile);
+          const fetchTarget =
+            Capacitor.isNativePlatform() &&
+            (fileUriOrFile.startsWith('file://') || fileUriOrFile.startsWith('/'))
+              ? Capacitor.convertFileSrc(fileUriOrFile)
+              : fileUriOrFile;
+          const response = await fetch(fetchTarget);
           const blob = await response.blob();
           let raw = fileUriOrFile.split('/').pop() || 'مستند_مستورد.docx';
           try {
@@ -528,6 +550,10 @@ export default function App() {
       textColor: '#0f172a',
       lineSpacing: 1.15,
       wordSpacing: 0,
+      wordSpacingUnit: 'px',
+      letterSpacing: 0,
+      letterSpacingUnit: 'px',
+      spellCheckEnabled: true,
     });
 
     setActivePdfSessionId(null);
@@ -596,12 +622,17 @@ export default function App() {
   };
 
   const handleResetTo5Pages = () => {
-    if (window.confirm("هل تريد إعادة ضبط المستند إلى 5 صفحات افتراضية؟")) {
-      const fivePagesHtml = generateBlank5PagesDocumentHtml(wordState.title.replace(/\.(docx|doc)$/i, ''));
-      handleUpdateWordState({ contentHtml: fivePagesHtml });
-      setLastSavedText('تم إعادة ضبط المستند إلى 5 صفحات افتراضية بنجاح 📄5️⃣');
-      setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2500);
-    }
+    setPendingConfirmDialog({
+      title: 'إعادة ضبط الصفحات',
+      message: 'هل تريد إعادة ضبط المستند إلى 5 صفحات افتراضية؟',
+      confirmLabel: 'إعادة الضبط',
+      onConfirm: () => {
+        const fivePagesHtml = generateBlank5PagesDocumentHtml(wordState.title.replace(/\.(docx|doc)$/i, ''));
+        handleUpdateWordState({ contentHtml: fivePagesHtml });
+        setLastSavedText('تم إعادة ضبط المستند إلى 5 صفحات افتراضية بنجاح 📄5️⃣');
+        setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2500);
+      },
+    });
   };
 
   const handleCreateWordDocFromModal = (config: {
@@ -668,6 +699,10 @@ export default function App() {
       textColor: '#0f172a',
       lineSpacing: config.lineSpacing ?? 1.15,
       wordSpacing: 0,
+      wordSpacingUnit: 'px',
+      letterSpacing: 0,
+      letterSpacingUnit: 'px',
+      spellCheckEnabled: true,
       showBorders: config.showBorders ?? false,
       borderStyle: config.borderStyle || 'none',
       pageBorderStyle: config.pageBorderStyle || 'none',
@@ -875,7 +910,14 @@ export default function App() {
   };
 
   const handleToggleFloatingWindow = () => {
-    window.open(window.location.href, '_blank', 'width=950,height=750,top=50,left=50,resizable=yes,scrollbars=yes');
+    setIsFocusMode((prev) => {
+      const next = !prev;
+      showToast(
+        next ? 'تم تفعيل وضع العرض الموسّع والتركيز الكامل للمستند' : 'تمت استعادة وضع العرض القياسي',
+        'local'
+      );
+      return next;
+    });
   };
 
   // تثبيت إصدار Word 2026 772492559 بشكل دائم ومنع أي ترقية تلقائية للإصدارات الأحدث
@@ -2728,6 +2770,7 @@ export default function App() {
     [platformMiniWindowId]
   );
   const latestAiEnhancementRef = useRef<string>('');
+  const excelWorkspaceContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Saved Word Caret / Selection / Paragraph Snapshot (survives Mini-Window & Panel interactions)
   interface SavedWordCaretSnapshot {
@@ -3358,7 +3401,10 @@ export default function App() {
           });
         } else {
           handleUpdateWordState({
-            contentHtml: applyMode === 'replace' || applyMode === 'replacePage' ? formattedHtml : (wordStateRef.current.contentHtml || '') + formattedHtml,
+            contentHtml:
+              applyMode === 'replace' || applyMode === 'replaceParagraph' || applyMode === 'replacePage'
+                ? formattedHtml
+                : (wordStateRef.current.contentHtml || '') + formattedHtml,
           });
         }
       }
@@ -4941,12 +4987,16 @@ export default function App() {
       }
 
       if (chunks.length <= 1) {
-        const confirmClear = window.confirm('المستند يحتوي على صفحة واحدة فقط. هل تريد إفراغ محتوى الصفحة والبدء من جديد؟');
-        if (confirmClear) {
-          handleUpdateWordState({ contentHtml: '<p><br></p>' });
-          setLastSavedText('تم إفراغ الصفحة الوحيدة بنجاح 📄');
-          setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2000);
-        }
+        setPendingConfirmDialog({
+          title: 'إفراغ الصفحة الوحيدة',
+          message: 'المستند يحتوي على صفحة واحدة فقط. هل تريد إفراغ محتوى الصفحة والبدء من جديد؟',
+          confirmLabel: 'إفراغ الصفحة',
+          onConfirm: () => {
+            handleUpdateWordState({ contentHtml: '<p><br></p>' });
+            setLastSavedText('تم إفراغ الصفحة الوحيدة بنجاح 📄');
+            setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2000);
+          },
+        });
         return;
       }
 
@@ -5009,38 +5059,48 @@ export default function App() {
 
   const handleDeleteCurrentSheet = () => {
     if (excelState.sheets.length <= 1) {
-      if (window.confirm('المصنف يحتوي على ورقة واحدة فقط. هل تريد إفراغ محتوى ورقة العمل الحالية؟')) {
-        commitExcelUpdate((prev) => ({
-          ...prev,
-          sheets: [{
-            ...prev.sheets[0],
-            data: {},
-            merges: [],
-            images: [],
-            charts: [],
-          }]
-        }));
-        setLastSavedText('تم إفراغ بيانات الورقة 📊');
-        setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2000);
-      }
+      setPendingConfirmDialog({
+        title: 'إفراغ ورقة العمل',
+        message: 'المصنف يحتوي على ورقة واحدة فقط. هل تريد إفراغ محتوى ورقة العمل الحالية؟',
+        confirmLabel: 'إفراغ الورقة',
+        onConfirm: () => {
+          commitExcelUpdate((prev) => ({
+            ...prev,
+            sheets: [{
+              ...prev.sheets[0],
+              data: {},
+              merges: [],
+              images: [],
+              charts: [],
+            }]
+          }));
+          setLastSavedText('تم إفراغ بيانات الورقة 📊');
+          setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2000);
+        },
+      });
       return;
     }
 
     const currentSheetIndex = excelState.sheets.findIndex(s => s.id === excelState.activeSheetId);
     const sheetName = excelState.sheets[currentSheetIndex]?.name || 'الورقة';
-    if (window.confirm(`هل أنت متأكد من حذف ورقة العمل "${sheetName}"؟`)) {
-      commitExcelUpdate((prev) => {
-        const remainingSheets = prev.sheets.filter((_, idx) => idx !== currentSheetIndex);
-        const nextActiveId = remainingSheets[Math.max(0, currentSheetIndex - 1)].id;
-        return {
-          ...prev,
-          sheets: remainingSheets,
-          activeSheetId: nextActiveId,
-        };
-      });
-      setLastSavedText(`تم حذف ورقة العمل (${sheetName}) بنجاح 🗑️`);
-      setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2000);
-    }
+    setPendingConfirmDialog({
+      title: 'حذف ورقة العمل',
+      message: `هل أنت متأكد من حذف ورقة العمل "${sheetName}"؟`,
+      confirmLabel: 'حذف الورقة',
+      onConfirm: () => {
+        commitExcelUpdate((prev) => {
+          const remainingSheets = prev.sheets.filter((_, idx) => idx !== currentSheetIndex);
+          const nextActiveId = remainingSheets[Math.max(0, currentSheetIndex - 1)].id;
+          return {
+            ...prev,
+            sheets: remainingSheets,
+            activeSheetId: nextActiveId,
+          };
+        });
+        setLastSavedText(`تم حذف ورقة العمل (${sheetName}) بنجاح 🗑️`);
+        setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2000);
+      },
+    });
   };
 
   // Insert Horizontal Rule Line adhering to page margins
@@ -5051,10 +5111,7 @@ export default function App() {
 
   // Insert Link
   const handleInsertLink = () => {
-    const url = prompt('أدخل رابط الموقع الإلكتروني (URL):', 'https://');
-    if (url) {
-      handleExecCommand('createLink', url);
-    }
+    setLinkPromptState({ isOpen: true, url: 'https://' });
   };
 
   // Keyboard shortcut command executor linked to Word and Excel editors
@@ -5794,7 +5851,7 @@ export default function App() {
     if (mode !== 'word') return;
     const timer = setTimeout(() => {
       setDebouncedWordStatsHtml(wordState.contentHtml);
-    }, 350);
+    }, 450);
     return () => clearTimeout(timer);
   }, [wordState.contentHtml, mode]);
 
@@ -5832,9 +5889,12 @@ export default function App() {
   ]);
 
   const unifiedWordPagesCount = useMemo(() => {
+    if (mode === 'word' && typeof wordState.totalPages === 'number' && wordState.totalPages > 0) {
+      return wordState.totalPages;
+    }
     const pages = calculateUnifiedDocumentPages(debouncedWordStatsHtml || '', unifiedWordMetrics);
     return Math.max(1, pages.length);
-  }, [debouncedWordStatsHtml, unifiedWordMetrics]);
+  }, [mode, wordState.totalPages, debouncedWordStatsHtml, unifiedWordMetrics]);
 
   // Reference-stable callbacks so React.memo on WordRibbon and WordEditor skips re-renders on unrelated UI or typing updates
   const wordActionsRef = useRef({
@@ -5997,6 +6057,51 @@ export default function App() {
   const handleLatestAiEnhancementChangeCb = useCallback((txt: string) => {
     latestAiEnhancementRef.current = txt;
   }, []);
+
+  const handleApplyExcelStudioResult = useCallback(
+    (payload: {
+      cellUpdates?: Record<string, Partial<CellData>>;
+      suggestedChart?: { type: 'column' | 'pie' | 'line'; range: string; title: string };
+      mode: 'cell' | 'batch' | 'chart';
+    }) => {
+      if (payload.mode === 'chart' && payload.suggestedChart) {
+        const chartCfg = payload.suggestedChart;
+        const data = extractChartDataFromRange(currentSheet, chartCfg.range);
+        if (data.length === 0) {
+          showToast('حدّد نطاق بيانات رقمية واضحة ثم أدرج الرسم البياني 📊', 'local');
+          setIsChartModalOpen(true);
+          return;
+        }
+        const newChart: SheetChart = {
+          id: `chart_${Date.now()}`,
+          type: chartCfg.type,
+          title: chartCfg.title || 'مخطط بياني للبيانات',
+          range: chartCfg.range,
+          x: 70 + ((currentSheet.charts?.length || 0) % 4) * 35,
+          y: 80 + ((currentSheet.charts?.length || 0) % 4) * 30,
+          width: chartCfg.type === 'pie' ? 440 : 460,
+          height: 290,
+          data,
+          color: chartCfg.type === 'pie' ? 'amber' : 'emerald',
+        };
+        handleInsertSheetChart(newChart);
+        showToast('تم إدراج الرسم البياني المقترح في ورقة Excel ✓', 'local');
+        return;
+      }
+
+      if (payload.cellUpdates && Object.keys(payload.cellUpdates).length > 0) {
+        handleUpdateCellsBatch(payload.cellUpdates);
+        const activePatch = payload.cellUpdates[selectedCell];
+        if (activePatch) {
+          setFormulaInput(String(activePatch.formula || activePatch.value || ''));
+        }
+        const count = Object.keys(payload.cellUpdates).length;
+        setLastSavedText(`تم تطبيق تعديلات الذكاء الاصطناعي (${count} خلية) ✓`);
+        showToast(`تم تطبيق تعديلات الذكاء الاصطناعي على (${count}) خلية مع حفظ نقطة التراجع ✓`, 'local');
+      }
+    },
+    [currentSheet, handleInsertSheetChart, handleUpdateCellsBatch, selectedCell, showToast]
+  );
 
   return (
     <div className={`flex flex-col h-screen w-screen overflow-hidden font-sans transition-colors ${isDarkMode ? 'bg-[#0f172a] text-slate-100 dark' : 'bg-slate-100 text-slate-900'}`} dir="rtl">
@@ -6272,6 +6377,11 @@ export default function App() {
             suppressSystemKeyboard={suppressSystemKeyboard}
             keyboardHeight={viewportKeyboardHeight}
             onBottomHeightChange={setExcelBottomRibbonHeight}
+            onOpenPlatformMiniWindow={handleOpenPlatformMiniWindowCb}
+            onClosePlatformMiniWindow={handleClosePlatformMiniWindowCb}
+            openPlatformStudios={openPlatformStudios}
+            isPlatformMiniWindowOpen={isPlatformMiniWindowOpen}
+            platformMiniWindowId={platformMiniWindowId}
           />
         )}
       </div>
@@ -6330,52 +6440,89 @@ export default function App() {
             onLatestAiEnhancementChange={handleLatestAiEnhancementChangeCb}
           />
         ) : (
-          <ExcelGrid
-            sheet={currentSheet}
-            sheets={excelState.sheets}
-            activeSheetId={excelState.activeSheetId}
-            onSelectSheet={(id) => commitExcelUpdate((prev) => ({ ...prev, activeSheetId: id }), { recordHistory: false })}
-            onAddSheet={handleAddSheet}
-            onRenameSheet={handleRenameSheet}
-            selectedCell={selectedCell}
-            onSelectCell={setSelectedCell}
-            selectedRange={selectedRange}
-            onSelectRange={setSelectedRange}
-            onMergeCells={handleMergeCells}
-            onUnmergeCells={handleUnmergeCells}
-            isCurrentMerged={isCurrentMerged}
-            isDarkMode={isDarkMode}
-            onUpdateCell={handleUpdateCell}
-            onUpdateCellsBatch={handleUpdateCellsBatch}
-            onCellDoubleClick={(cellAddr) => {
-              setSelectedCell(cellAddr);
-              const cell = currentSheet.data[cellAddr];
-              setInlineCellValue(cell?.formula || cell?.value || '');
-              setIsCellEditing(true);
-            }}
-            isEditing={isCellEditing}
-            setIsEditing={setIsCellEditing}
-            inlineValue={inlineCellValue}
-            setInlineValue={setInlineCellValue}
-            onCommitInlineEdit={handleCommitInlineEdit}
-            zoom={excelState.zoom ?? 100}
-            onZoomChange={(newZoom) => commitExcelUpdate((prev) => ({ ...prev, zoom: newZoom }), { recordHistory: false })}
-            onUpdateColWidth={handleUpdateColWidth}
-            onUpdateRowHeight={handleUpdateRowHeight}
-            onUpdateSheetImages={handleUpdateSheetImages}
-            onUpdateSheetCharts={handleUpdateSheetCharts}
-            onOpenChartModal={() => setIsChartModalOpen(true)}
-            onInsertChart={handleQuickInsertChart}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            copiedFormat={copiedExcelFormat}
-            onCopyFormat={handleCopyExcelFormat}
-            onPasteFormat={handlePasteExcelFormat}
-            onOpenImageModal={() => setIsImageModalOpen(true)}
-            suppressSystemKeyboard={suppressSystemKeyboard}
-          />
+          <div
+            ref={excelWorkspaceContainerRef}
+            className="flex-1 flex flex-col overflow-hidden relative min-w-0 min-h-0"
+            dir="rtl"
+          >
+            {(['gemini', 'chatgpt', 'canva'] as ExternalAiPlatformId[])
+              .filter((plat) => Boolean(openPlatformStudios[plat]))
+              .map((plat) => (
+                <PlatformMiniWindow
+                  key={`excel-studio-${plat}`}
+                  isOpen={true}
+                  platform={plat}
+                  editorMode="excel"
+                  isFocused={
+                    focusedPlatformStudio === plat ||
+                    (!focusedPlatformStudio && platformMiniWindowId === plat)
+                  }
+                  onFocus={() => handleFocusPlatformStudioCb(plat)}
+                  onClose={() => handleClosePlatformMiniWindowCb(plat)}
+                  sourceText=""
+                  documentText=""
+                  documentTitle={excelState.title}
+                  onApplyText={() => {}}
+                  excelSheet={currentSheet}
+                  selectedCell={selectedCell}
+                  selectedRange={selectedRange}
+                  onApplyExcelResult={handleApplyExcelStudioResult}
+                  onUndo={handleUndo}
+                  canUndo={canUndo}
+                  onSyncStatus={handleSyncExternalAiStatusCb}
+                  resultText={studioResults[plat] || ''}
+                  onResultTextChange={(val) => handleStudioResultChangeCb(plat, val)}
+                  containerRef={excelWorkspaceContainerRef}
+                  isDark={isDarkMode}
+                />
+              ))}
+            <ExcelGrid
+              sheet={currentSheet}
+              sheets={excelState.sheets}
+              activeSheetId={excelState.activeSheetId}
+              onSelectSheet={(id) => commitExcelUpdate((prev) => ({ ...prev, activeSheetId: id }), { recordHistory: false })}
+              onAddSheet={handleAddSheet}
+              onRenameSheet={handleRenameSheet}
+              selectedCell={selectedCell}
+              onSelectCell={setSelectedCell}
+              selectedRange={selectedRange}
+              onSelectRange={setSelectedRange}
+              onMergeCells={handleMergeCells}
+              onUnmergeCells={handleUnmergeCells}
+              isCurrentMerged={isCurrentMerged}
+              isDarkMode={isDarkMode}
+              onUpdateCell={handleUpdateCell}
+              onUpdateCellsBatch={handleUpdateCellsBatch}
+              onCellDoubleClick={(cellAddr) => {
+                setSelectedCell(cellAddr);
+                const cell = currentSheet.data[cellAddr];
+                setInlineCellValue(cell?.formula || cell?.value || '');
+                setIsCellEditing(true);
+              }}
+              isEditing={isCellEditing}
+              setIsEditing={setIsCellEditing}
+              inlineValue={inlineCellValue}
+              setInlineValue={setInlineCellValue}
+              onCommitInlineEdit={handleCommitInlineEdit}
+              zoom={excelState.zoom ?? 100}
+              onZoomChange={(newZoom) => commitExcelUpdate((prev) => ({ ...prev, zoom: newZoom }), { recordHistory: false })}
+              onUpdateColWidth={handleUpdateColWidth}
+              onUpdateRowHeight={handleUpdateRowHeight}
+              onUpdateSheetImages={handleUpdateSheetImages}
+              onUpdateSheetCharts={handleUpdateSheetCharts}
+              onOpenChartModal={() => setIsChartModalOpen(true)}
+              onInsertChart={handleQuickInsertChart}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              copiedFormat={copiedExcelFormat}
+              onCopyFormat={handleCopyExcelFormat}
+              onPasteFormat={handlePasteExcelFormat}
+              onOpenImageModal={() => setIsImageModalOpen(true)}
+              suppressSystemKeyboard={suppressSystemKeyboard}
+            />
+          </div>
         )}
       </main>
 
@@ -6892,6 +7039,85 @@ export default function App() {
         onClose={() => setIsOfflineModalOpen(false)}
         onSyncNow={() => setIsCloudStorageOpen(true)}
       />
+
+      {/* In-App Confirmation Modal (Replaces window.confirm cleanly for Web/APK) */}
+      {pendingConfirmDialog && (
+        <div className="fixed inset-0 z-[270] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-2">
+              {pendingConfirmDialog.title}
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-4">
+              {pendingConfirmDialog.message}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = pendingConfirmDialog.onConfirm;
+                  setPendingConfirmDialog(null);
+                  fn();
+                }}
+                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer"
+              >
+                {pendingConfirmDialog.confirmLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingConfirmDialog(null)}
+                className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Hyperlink Prompt Modal (Replaces window.prompt cleanly for Web/APK) */}
+      {linkPromptState.isOpen && (
+        <div className="fixed inset-0 z-[270] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cleanUrl = linkPromptState.url.trim();
+              setLinkPromptState({ isOpen: false, url: 'https://' });
+              if (cleanUrl && cleanUrl !== 'https://') {
+                handleExecCommand('createLink', cleanUrl);
+              }
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-3"
+          >
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              إدراج رابط إلكتروني
+            </h3>
+            <input
+              type="url"
+              autoFocus
+              dir="ltr"
+              value={linkPromptState.url}
+              onChange={(e) => setLinkPromptState((prev) => ({ ...prev, url: e.target.value }))}
+              placeholder="https://example.com"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition cursor-pointer"
+              >
+                إدراج الرابط
+              </button>
+              <button
+                type="button"
+                onClick={() => setLinkPromptState({ isOpen: false, url: 'https://' })}
+                className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
+              >
+                إلغاء
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
     </div>
   );

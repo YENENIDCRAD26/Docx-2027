@@ -1,17 +1,26 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PaperSize, WordDocumentState } from '../types';
+import { resolveFontStack } from './excelCalculations';
 
 /**
  * High-precision PDF text & structure extractor tuned for Arabic (RTL), Presentation Forms,
  * PUA ligature glyphs, combining diacritics, mirrored parentheses, explicit narrow spaces,
  * visual-ligature inversion repair, tabular column reconstruction, list/heading hierarchy,
- * and document geometry/margin preservation.
+ * exact font/size/indentation preservation, and document geometry preservation.
  */
 
 export interface PdfLineSegment {
   text: string;
   minX: number;
   maxX: number;
+}
+
+export interface PdfStyledRun {
+  text: string;
+  isBold: boolean;
+  isItalic: boolean;
+  fontSize: number;
+  fontFamily: string;
 }
 
 export interface PdfLinkAnnotation {
@@ -27,6 +36,7 @@ export interface PdfExtractedLine {
   minX: number;
   maxX: number;
   fontSize: number;
+  fontFamily: string;
   isBold: boolean;
   isItalic?: boolean;
   hasArabic: boolean;
@@ -35,6 +45,7 @@ export interface PdfExtractedLine {
   isCentered: boolean;
   align: 'right' | 'center' | 'left' | 'justify';
   text: string;
+  runs?: PdfStyledRun[];
   segments?: PdfLineSegment[];
   links?: Array<{ url: string; fullSpan?: boolean }>;
 }
@@ -154,16 +165,23 @@ function canonicalizeArabicDiacriticsOrder(str: string): string {
     .replace(/\u064B[\u064E-\u0650\u0652]/g, '\u064B');
 }
 
+export const LAM_ALEF_SWAP_EVIDENCE_REGEX =
+  /األ|اإل|اآل|اال[\u0621-\u064A\u064B-\u0652]|[\u0621-\u064A]ال[\u064B-\u0652]+(?=\s|$|[،؛.!؟:\)\]»"'])|(^|[\s(\[«"'])(?:إال|لئال|أوالً|مثالً|فضالً|أصالً|عقالً|بدالً|حاالً|خالل|عالقة|ثالثة|اسالم|إسالم|مالحظ|إعالم|استعالم|صالحية|استقالل|احتالل|إخالل|انحالل|استدالل|أوالد|تالوة|تالميذ|الالزم|الالئح|الالفت|هؤالء|ألن|ألجل|ألحد|ألسباب|إلدارة|إلجراء|إلعادة|إلثبات|إلصدار|إللغاء)(?=\s|$|[\u0621-\u064A،؛.!؟:\)\]»"'])/;
+
 /**
  * Repairs Microsoft Word / Windows PDF / ToUnicode CMap Arabic ligature inversions where
- * two-character ligatures (مح, لح, لا, لم, لإ, ين) are emitted in visual LTR order (حم, حل, ال, مل, إل, ني).
+ * two-character ligatures (مح, لح, لا, لأ, لإ, لآ, لم, ين) are emitted in visual LTR order (حم, حل, ال, أل, إل, آل, مل, ني).
  */
-export function repairArabicVisualLigatureSwaps(text: string): string {
+export function repairArabicVisualLigatureSwaps(
+  text: string,
+  forceLamAlefContext: boolean = false
+): string {
   if (!text) return text;
   const hasSwapMarker =
     /حمكم|احملكم|عبدالسالم|اإلسالم|االسالم|الإلبتدائي|احلنظل|أمني\s+السر|املدع|املوضوع|املذكور|املحكم|احلكم|احلقوق/.test(
       text
     );
+  const hasLamAlefSwap = forceLamAlefContext || LAM_ALEF_SWAP_EVIDENCE_REGEX.test(text);
 
   let out = text
     .replace(/حمكم/g, 'محكم')
@@ -175,7 +193,46 @@ export function repairArabicVisualLigatureSwaps(text: string): string {
     .replace(/االسالم/g, 'الاسلام')
     .replace(/أمني\s+السر/g, 'أمين السر')
     .replace(/أميني\s+السر/g, 'أمين السر')
-    .replace(/احلنظل/g, 'الحنظل');
+    .replace(/احلنظل/g, 'الحنظل')
+    // 100%-unambiguous visual Lam-Alef inversions (impossible sequences in standard Arabic orthography)
+    .replace(/األ/g, 'الأ')
+    .replace(/اإل/g, 'الإ')
+    .replace(/اآل/g, 'الآ')
+    .replace(/اال(?=[\u0621-\u064A\u064B-\u0652])/g, 'الا')
+    .replace(/([\u0621-\u064A])ال([\u064B-\u0652]+)(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1لا$2')
+    .replace(/(^|[\s(\[«"'])إال(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1إلا')
+    .replace(/(^|[\s(\[«"'])لئال(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1لئلا')
+    .replace(/هؤالء/g, 'هؤلاء')
+    .replace(/(^|[\s(\[«"'])(و|ف|ب|ك)?ال(?=\s+(?:بد|سيما|شك|ريب|حول|قوة|إله|أحد|شيء|يحق|يجوز|يمكن|يوجد|يزال|يزول|يقل|يزيد|يقبل|يصح|ينبغي|يخفى|يعدو|يتجاوز|تتجاوز|تقل|تزيد|تقبل|تزال|مانع|ضرر|بأس|مفر|غنى|أساس|علاقة|صحة|خلاف|أقل|أكثر|مناص|جدوى|محالة))(?=\s)/g, '$1$2لا')
+    .replace(/خالل/g, 'خلال')
+    .replace(/عالقة/g, 'علاقة')
+    .replace(/عالقات/g, 'علاقات')
+    .replace(/ثالثة/g, 'ثلاثة')
+    .replace(/ثالثين/g, 'ثلاثين')
+    .replace(/ثالثون/g, 'ثلاثون')
+    .replace(/مالحظ/g, 'ملاحظ')
+    .replace(/(^|[\s(\[وبلكف])إعالم/g, '$1إعلام')
+    .replace(/(^|[\s(\[وبلكف])استعالم/g, '$1استعلام')
+    .replace(/صالحية/g, 'صلاحية')
+    .replace(/صالحيات/g, 'صلاحيات')
+    .replace(/استقالل/g, 'استقلال')
+    .replace(/احتالل/g, 'احتلال')
+    .replace(/إخالل/g, 'إخلال')
+    .replace(/انحالل/g, 'انحلال')
+    .replace(/استدالل/g, 'استدلال')
+    .replace(/أوالد/g, 'أولاد')
+    .replace(/تالوة/g, 'تلاوة')
+    .replace(/تالفي/g, 'تلافي')
+    .replace(/تالميذ/g, 'تلاميذ')
+    .replace(/الالزم/g, 'اللازم')
+    .replace(/الالئح/g, 'اللائح')
+    .replace(/الالفت/g, 'اللافت')
+    .replace(/الالحق/g, 'اللاحق')
+    .replace(/ماليين/g, 'ملايين')
+    .replace(/مالبس/g, 'ملابس')
+    .replace(/(^|[\s(\[وبلكف])ألن(ه|ها|هم|هما|هن|ني|نا|ك|كم)?(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1لأن$2')
+    .replace(/(^|[\s(\[وبكف])أل(جل|حد|سباب|وراق|نواع|صحاب|حكام|فراد|عمال|غراض|مور)(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1لأ$2')
+    .replace(/(^|[\s(\[وبكف])إل(دارة|جراء|جراءات|عادة|ثبات|صدار|لغاء|تمام|شعار|نشاء|نهاء|عداد|قامة|حالة|زالة|ضافة|بالغ|رفاق|يضاح|دخال|نجاز|سقاط|يقاف|عفاء|خلاء|مضاء|عالن|عالم)(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1لإ$2');
 
   if (hasSwapMarker) {
     out = out
@@ -184,7 +241,58 @@ export function repairArabicVisualLigatureSwaps(text: string): string {
       .replace(/(^|[\s(\[وبلكف])السالم(?=\s|$|[،.:\)])/g, '$1السلام');
   }
 
+  if (hasLamAlefSwap) {
+    out = out
+      .replace(/(^|[\s(\[«"'])(و|ف|ب|ك)?ال(?=\s+[يتنأ][\u0621-\u064A]{2,})/g, '$1$2لا')
+      .replace(/(^|[\s(\[«"'])أال(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1ألا')
+      .replace(/(^|[\s(\[«"'])ولال(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1وللا')
+      .replace(/(^|[\s(\[وبلكف])(محاو|تحوي|تعدي|تسهي|معام|مراس|احتما|اتصا|تساؤ|مشغو|مدخو|توصي|بطو|مؤه|تشكي|مداو|مقو)الت(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1$2لات')
+      .replace(/(^|[\s(\[وبلكف])(الحق|الفت|الئق|الزم|كالم|بالغ|عالج|سالح)(?=اً|ا|\s|$|[،؛.!؟:\)\]»"'])/g, (_m, p1, word) => {
+        const rep = word.replace(/ال/g, 'لا');
+        return `${p1}${rep}`;
+      })
+      .replace(/(^|[\s(\[وبلكف])سالمة(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1سلامة')
+      .replace(/(^|[\s(\[وبلكف])السالمة(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1السلامة')
+      .replace(/(^|[\s(\[وبلكف])السالم(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1السلام');
+  }
+
   return out;
+}
+
+export function repairSplitArabicWordFragments(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/(^|[\s(\[«"'])([اأإآبتثجحخدذرزسشصضطظعغفقكلمنهيئ][\u064B-\u065F\u0670]*)\s+([\u0621-\u064A][\u064B-\u065F\u0670\u0640]*[\u0621-\u064A][\u064B-\u065F\u0670\u0640\u0621-\u064A]*)/g, (full, prefix, lead, rest, offset) => {
+      const beforeContext = text.slice(Math.max(0, offset - 32), offset + prefix.length);
+      if (/[0-9\u0660-\u0669]\s*$/.test(beforeContext)) return full;
+      return `${prefix}${lead}${rest}`;
+    })
+    .replace(/(^|[\s(\[«"'])([\u0621-\u064A][\u064B-\u065F\u0670\u0640\u0621-\u064A]*[\u0621-\u064A][\u064B-\u065F\u0670]*)\s+([ةىئؤء][\u064B-\u065F\u0670]*)(?=$|[\s،؛.!؟:\)\]»"'])/g, '$1$2$3');
+}
+
+function repairVisualLtrArabicLineIfReversed(text: string): string {
+  if (!text || !ARABIC_CHAR_REGEX.test(text)) return text;
+  const logicalHits = (text.match(/(?:^|\s)(?:في|من|على|إلى|عن|أن|إن|التي|الذي|هذا|هذه|المادة|البند|رقم|بتاريخ|لا|ولا)(?=\s|$)/g) || []).length;
+  const visualReversedHits = (text.match(/(?:^|\s)(?:يف|نم|ىلع|ىلإ|نع|نأ|نإ|يتلا|يذلا|اذه|ذهه|ةداملا|دنبلا|مقر|خيراتب|ملاسلا|ةيبرعلا|ةمكحملا)(?=\s|$)/g) || []).length;
+  if (visualReversedHits < 2 || visualReversedHits <= logicalHits * 2) {
+    return text;
+  }
+
+  // Flip visual-LTR Arabic segments back to logical RTL while keeping Latin/number runs intact
+  const tokens = text.split(/(\s+)/);
+  const flipped = tokens
+    .reverse()
+    .map((tok) => {
+      if (!tok || /^\s+$/.test(tok)) return tok;
+      if (ARABIC_CHAR_REGEX.test(tok) && !/[A-Za-z]/.test(tok)) {
+        const chars = Array.from(tok).reverse().join('');
+        return swapMirroredBrackets(chars);
+      }
+      return swapMirroredBrackets(tok);
+    })
+    .join('');
+
+  return flipped;
 }
 
 /**
@@ -192,12 +300,12 @@ export function repairArabicVisualLigatureSwaps(text: string): string {
  * (notably Amiri PDF TJ spacing before 'ي') and restores RTL conjunction prefixes attached visually
  * to the right side of numeric dates (e.g. "2026/10/4و" -> "و2026/10/4").
  */
-function repairRtlTokenArtifacts(text: string): string {
-  let out = text
+function repairRtlTokenArtifacts(text: string, forceLamAlefContext: boolean = false): string {
+  let out = repairVisualLtrArabicLineIfReversed(text)
     // Collapse giant decorative Kashida / tatweel lines (> 8) so mobile editors don't overflow
     .replace(/\u0640{9,}/g, 'ــــــــ')
-    // Collapse stray spaces around numeric date slashes/hyphens (e.g. "1445 / 08 / 15" -> "1445/08/15")
-    .replace(/([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
+    // Collapse stray spaces around numeric date slashes/hyphens inside multi-segment dates/refs, NOT leading list item "1 - 2026"
+    .replace(/(?!^\s*[0-9\u0660-\u0669]{1,3}\s*[\-\/]\s+)([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
     // Fix conjunction "و" serialized at right end of date/number inside a single PDF token
     .replace(/(^|[\s(\[])(\d{1,4}(?:[\/\-\.]\d{1,4})+)(و)(?=\s|$|[مهمـ،.:\)])/g, '$1$3$2')
     // Tighten spaces before Arabic punctuation and inside parenthesis pairs
@@ -218,7 +326,7 @@ function repairRtlTokenArtifacts(text: string): string {
     .replace(/(^|[\s(\[وبلكف])تغر\s+(يم(?:ه|هم|ها)?)(?=\s|$|[،.:\)])/g, '$1تغر$2')
     .replace(/(^|[\s(\[وبلكف])(ال)?جر\s+(ياني)(?=\s|$|[،.:\)])/g, '$1$2جر$3');
 
-  out = repairArabicVisualLigatureSwaps(out);
+  out = repairArabicVisualLigatureSwaps(out, forceLamAlefContext);
   return out;
 }
 
@@ -295,15 +403,117 @@ function fixArabicParenthesisBalance(lines: PdfExtractedLine[]): void {
 
   for (const line of lines) {
     if (!line.hasArabic) continue;
-    if (mirrorEntirePage) {
-      line.text = swapMirroredBrackets(line.text);
-      continue;
-    }
     const stats = measureLineBracketStats(line.text);
-    if (!stats.isListMarkerOnly && (stats.invertedPairs > stats.normalPairs || (stats.normalPairs === 0 && stats.negBalance > 0))) {
+    if (stats.isListMarkerOnly) continue;
+    if (mirrorEntirePage || stats.invertedPairs > stats.normalPairs || (stats.normalPairs === 0 && stats.negBalance > 0)) {
       line.text = swapMirroredBrackets(line.text);
+      if (line.runs) {
+        line.runs.forEach((r) => {
+          r.text = swapMirroredBrackets(r.text);
+        });
+      }
     }
   }
+}
+
+interface PdfResolvedFontInfo {
+  fontFamily: string;
+  isBold: boolean;
+  isItalic: boolean;
+}
+
+const KNOWN_PDF_ARABIC_WEB_FONTS: Array<{ test: RegExp; stack: string }> = [
+  { test: /\bamiri\s*quran\b/i, stack: "'Amiri Quran', 'Amiri', serif" },
+  { test: /\bamiri\b/i, stack: "'Amiri', 'Noto Naskh Arabic', serif" },
+  { test: /\bcairo\b/i, stack: "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif" },
+  { test: /\btajawal\b/i, stack: "'Tajawal', 'Cairo', sans-serif" },
+  { test: /\bibm\s*plex\s*sans\s*arabic\b/i, stack: "'IBM Plex Sans Arabic', 'Cairo', 'Tajawal', sans-serif" },
+  { test: /\bnoto\s*naskh\s*arabic\b/i, stack: "'Noto Naskh Arabic', 'Amiri', serif" },
+  { test: /\bnoto\s*kufi\s*arabic\b/i, stack: "'Noto Kufi Arabic', 'Cairo', sans-serif" },
+  { test: /\bnoto\s*sans\s*arabic\b/i, stack: "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif" },
+  { test: /\bnoto\s*nastaliq\b/i, stack: "'Noto Nastaliq Urdu', 'Amiri', serif" },
+  { test: /\balmarai\b/i, stack: "'Almarai', 'Cairo', sans-serif" },
+  { test: /\bel\s*messiri\b/i, stack: "'El Messiri', 'Cairo', sans-serif" },
+  { test: /\bmarkazi\s*text\b/i, stack: "'Markazi Text', 'Noto Naskh Arabic', 'Amiri', serif" },
+  { test: /\breadex\s*pro\b/i, stack: "'Readex Pro', 'Cairo', 'Tajawal', sans-serif" },
+  { test: /\bchanga\b/i, stack: "'Changa', 'Cairo', 'Tajawal', sans-serif" },
+  { test: /\bmada\b/i, stack: "'Mada', 'Cairo', 'Tajawal', sans-serif" },
+  { test: /\bscheherazade\b/i, stack: "'Scheherazade New', 'Noto Naskh Arabic', 'Amiri', serif" },
+  { test: /\bharmattan\b/i, stack: "'Harmattan', 'Noto Naskh Arabic', serif" },
+  { test: /\blateef\b/i, stack: "'Lateef', 'Noto Naskh Arabic', serif" },
+  { test: /\baref\s*ruqaa\s*ink\b/i, stack: "'Aref Ruqaa Ink', 'Aref Ruqaa', cursive, serif" },
+  { test: /\baref\s*ruqaa\b/i, stack: "'Aref Ruqaa', 'Noto Naskh Arabic', cursive, serif" },
+  { test: /\breem\s*kufi\b/i, stack: "'Reem Kufi', 'Noto Kufi Arabic', sans-serif" },
+  { test: /\bkufam\b/i, stack: "'Kufam', 'Cairo', sans-serif" },
+  { test: /\blalezar\b/i, stack: "'Lalezar', 'Cairo', sans-serif" },
+  { test: /\bvazirmatn|vazir\b/i, stack: "'Vazirmatn', 'Cairo', sans-serif" },
+  { test: /\bplaypen\s*sans\s*arabic\b/i, stack: "'Playpen Sans Arabic', 'Cairo', cursive" },
+  // Classical/Office Arabic Naskh & Serif fonts -> map to sturdy Noto Naskh Arabic (never thin/shrunken)
+  {
+    test: /\b(?:traditional\s*arabic|simplified\s*arabic|arabic\s*typesetting|sakkal\s*majalla|andalus|adobe\s*arabic|decotype|lotus|badr|sultan|xb\s*yas|xb\s*zar|axt|times\s*new\s*roman|times|georgia|cambria|garamond|palatino)\b/i,
+    stack: "'Noto Naskh Arabic', 'Amiri', serif",
+  },
+  // Office / System Sans-serif Arabic & Latin fonts -> map to crisp cohesive Cairo + IBM Plex Sans Arabic
+  {
+    test: /\b(?:arial|tahoma|calibri|segoe\s*ui|helvetica|verdana|roboto|dejavu\s*sans|geeza\s*pro|al\s*mohanad|almohanad|ae_almohanad|yakout|droid\s*arabic\s*kufi|kufi)\b/i,
+    stack: "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif",
+  },
+  { test: /\bcourier\b/i, stack: "'Courier New', 'Cairo', monospace" },
+];
+
+function cleanPdfFontDescriptorName(raw: string): string {
+  return raw
+    .replace(/^[A-Za-z]{6}\+/, '')
+    .replace(/[,_]/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/-(?:Regular|Roman|Normal|Medium|Medi|SemiBold|DemiBold|Demi|Bold|ExtraBold|UltraBold|Black|Heavy|Light|Thin|Italic|Oblique|Slanted|BoldItalic|BI|BD|IT|MT|PSMT|PS|Std|Pro|W\d+)\b/gi, '')
+    .replace(/\b(?:MT|PSMT|PS|Std|Pro)\b/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface PdfFontObjMeta {
+  name?: string;
+  bold?: boolean;
+  black?: boolean;
+  italic?: boolean;
+}
+
+function resolvePdfItemFont(
+  rawFontId: string,
+  styles?: Record<string, any>,
+  extraFontMeta?: Record<string, PdfFontObjMeta>
+): PdfResolvedFontInfo {
+  const styleFamily = String(styles?.[rawFontId]?.fontFamily || '');
+  const meta = extraFontMeta?.[rawFontId];
+  const objName = String(meta?.name || '');
+  const combined = `${objName} ${styleFamily} ${rawFontId}`.trim();
+
+  const isBold =
+    Boolean(meta?.bold || meta?.black) ||
+    /(?:bold|black|heavy|semibold|demibold|demi|medi|medium|extrab|ultrab|-bd\b|\bw[6-9]\b|\b[6-9]00\b)/i.test(combined);
+  const isItalic =
+    Boolean(meta?.italic) || /(?:italic|oblique|slanted|-it\b)/i.test(combined);
+
+  const candidates = [objName, styleFamily, rawFontId]
+    .map(cleanPdfFontDescriptorName)
+    .filter(Boolean);
+
+  for (const cand of candidates) {
+    for (const entry of KNOWN_PDF_ARABIC_WEB_FONTS) {
+      if (entry.test.test(cand)) {
+        return { fontFamily: entry.stack, isBold, isItalic };
+      }
+    }
+  }
+
+  const lowerStyle = styleFamily.toLowerCase();
+  if (lowerStyle === 'monospace' || /\bmonospace\b/.test(lowerStyle)) {
+    return { fontFamily: "'Courier New', 'Cairo', monospace", isBold, isItalic };
+  }
+
+  // Formal cohesive Arabic Naskh default (clean weight steps 400/600/700, crisp diacritics & symbols)
+  return { fontFamily: "'Noto Naskh Arabic', 'Amiri', 'Cairo', serif", isBold, isItalic };
 }
 
 interface RawGlyphItem {
@@ -311,7 +521,9 @@ interface RawGlyphItem {
   x: number;
   y: number;
   w: number;
+  streamIndex: number;
   fontSize: number;
+  fontFamily: string;
   isBold: boolean;
   isItalic?: boolean;
   isDiacriticOnly: boolean;
@@ -354,7 +566,9 @@ function classifyGlyphScript(text: string): 'rtl' | 'ltr' | 'neutral' {
 interface OrderedRunUnit {
   x: number;
   w: number;
+  streamIndex: number;
   fontSize: number;
+  fontFamily: string;
   isBold: boolean;
   isItalic?: boolean;
   text: string;
@@ -364,7 +578,11 @@ interface OrderedRunUnit {
 function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUnit[] {
   // Sort left-to-right first so contiguous visual LTR glyph tokens (Latin words, numbers, Hijri/Gregorian dates)
   // are fused left-to-right before arranging all units Right-to-Left on the Arabic line.
-  const ltrSorted = visibleOrSpaceItems.map((it) => ({ ...it })).sort((a, b) => a.x - b.x);
+  const ltrSorted = visibleOrSpaceItems.map((it) => ({ ...it })).sort((a, b) => {
+    const d = a.x - b.x;
+    if (Math.abs(d) > 0.35) return d;
+    return a.streamIndex - b.streamIndex;
+  });
   const units: OrderedRunUnit[] = [];
 
   let i = 0;
@@ -374,8 +592,11 @@ function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUni
       units.push({
         x: cur.x,
         w: cur.w,
+        streamIndex: cur.streamIndex,
         fontSize: cur.fontSize,
+        fontFamily: cur.fontFamily,
         isBold: cur.isBold,
+        isItalic: cur.isItalic,
         text: cur.text,
         isSpaceOnly: true,
       });
@@ -388,8 +609,11 @@ function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUni
       units.push({
         x: cur.x,
         w: cur.w,
+        streamIndex: cur.streamIndex,
         fontSize: cur.fontSize,
+        fontFamily: cur.fontFamily,
         isBold: cur.isBold,
+        isItalic: cur.isItalic,
         text: cur.text,
         isSpaceOnly: false,
       });
@@ -398,25 +622,34 @@ function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUni
     }
 
     // Group contiguous visual LTR tokens + small numeric bridge separators (/ - . : , %)
+    // when they share compatible style
     let combinedText = cur.text;
     let groupMinX = cur.x;
     let groupMaxX = cur.x + cur.w;
     let maxFont = cur.fontSize;
+    const baseFamily = cur.fontFamily;
+    const baseStreamIdx = cur.streamIndex;
     let allBold = cur.isBold;
+    let allItalic = Boolean(cur.isItalic);
     let j = i + 1;
 
     while (j < ltrSorted.length) {
       const next = ltrSorted[j];
       if (next.isSpaceOnly) {
-        // Peek ahead past space to see if another strong LTR token continues an English phrase/date
         const peek = ltrSorted[j + 1];
-        if (peek && !peek.isSpaceOnly && classifyGlyphScript(peek.text) === 'ltr') {
+        if (
+          peek &&
+          !peek.isSpaceOnly &&
+          classifyGlyphScript(peek.text) === 'ltr' &&
+          peek.isBold === allBold &&
+          Math.abs(peek.fontSize - maxFont) < 0.8
+        ) {
           const gapAcrossSpace = peek.x - groupMaxX;
           if (gapAcrossSpace <= Math.max(maxFont, peek.fontSize) * 1.45) {
             combinedText += ' ' + peek.text;
             groupMaxX = Math.max(groupMaxX, peek.x + peek.w);
             maxFont = Math.max(maxFont, peek.fontSize);
-            allBold = allBold && peek.isBold;
+            allItalic = allItalic && Boolean(peek.isItalic);
             j += 2;
             continue;
           }
@@ -430,24 +663,32 @@ function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUni
         break;
       }
 
-      if (nextScript === 'ltr') {
+      if (nextScript === 'ltr' && next.isBold === allBold && Math.abs(next.fontSize - maxFont) < 0.8) {
         const needsSpace =
           shouldInsertGapSpace(combinedText, next.text, gap, Math.max(maxFont, next.fontSize));
         combinedText += (needsSpace ? ' ' : '') + next.text;
         groupMaxX = Math.max(groupMaxX, next.x + next.w);
         maxFont = Math.max(maxFont, next.fontSize);
-        allBold = allBold && next.isBold;
+        allItalic = allItalic && Boolean(next.isItalic);
         j++;
         continue;
       }
 
       if (nextScript === 'neutral' && DATE_OR_NUM_BRIDGE_REGEX.test(next.text.trim())) {
         const after = ltrSorted[j + 1];
-        if (after && !after.isSpaceOnly && classifyGlyphScript(after.text) === 'ltr' && after.x - (next.x + next.w) <= Math.max(maxFont, after.fontSize) * 1.1) {
+        // Only bridge tight intra-number/date punctuation (e.g. 2026/10/25), NOT list separators like "1- 2026"
+        if (
+          after &&
+          !after.isSpaceOnly &&
+          classifyGlyphScript(after.text) === 'ltr' &&
+          next.x - groupMaxX <= maxFont * 0.4 &&
+          after.x - (next.x + next.w) <= Math.max(maxFont, after.fontSize) * 0.45
+        ) {
           combinedText += next.text.trim() + after.text;
           groupMaxX = Math.max(groupMaxX, after.x + after.w);
           maxFont = Math.max(maxFont, after.fontSize);
           allBold = allBold && after.isBold;
+          allItalic = allItalic && Boolean(after.isItalic);
           j += 2;
           continue;
         }
@@ -459,8 +700,11 @@ function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUni
     units.push({
       x: groupMinX,
       w: Math.max(0, groupMaxX - groupMinX),
+      streamIndex: baseStreamIdx,
       fontSize: maxFont,
+      fontFamily: baseFamily,
       isBold: allBold,
+      isItalic: allItalic,
       text: combinedText,
       isSpaceOnly: false,
     });
@@ -468,10 +712,11 @@ function groupRtlVisualUnits(visibleOrSpaceItems: RawGlyphItem[]): OrderedRunUni
   }
 
   // Sort units strictly Right-to-Left by descending X coordinate for Arabic lines
+  // If two glyphs share virtually the same origin X (e.g. split Lam-Alef glyphs), preserve stream order
   units.sort((a, b) => {
     const xDiff = b.x - a.x;
-    if (Math.abs(xDiff) > 0.5) return xDiff;
-    return (b.x + b.w) - (a.x + a.w);
+    if (Math.abs(xDiff) > 0.45) return xDiff;
+    return a.streamIndex - b.streamIndex;
   });
   return units;
 }
@@ -561,13 +806,19 @@ function assembleLineItems(cluster: LineCluster, pageWidth: number, medianSize: 
         .map((it) => ({
           x: it.x,
           w: it.w,
+          streamIndex: it.streamIndex,
           fontSize: it.fontSize,
+          fontFamily: it.fontFamily,
           isBold: it.isBold,
           isItalic: it.isItalic,
           text: it.text,
           isSpaceOnly: it.isSpaceOnly,
         }))
-        .sort((a, b) => a.x - b.x);
+        .sort((a, b) => {
+          const d = a.x - b.x;
+          if (Math.abs(d) > 0.35) return d;
+          return a.streamIndex - b.streamIndex;
+        });
 
   const nonSpaceUnits = orderedUnits.filter((it) => !it.isSpaceOnly);
   if (nonSpaceUnits.length === 0) return null;
@@ -578,11 +829,37 @@ function assembleLineItems(cluster: LineCluster, pageWidth: number, medianSize: 
   let lastGlyph: OrderedRunUnit | null = null;
   let pendingExplicitSpace = false;
 
+  // Track styled inline runs to preserve bold lead-ins, mixed sizes, and mixed fonts within lines
+  const rawRuns: PdfStyledRun[] = [];
+  const pushToRuns = (txt: string, unit: OrderedRunUnit) => {
+    if (!txt) return;
+    const prev = rawRuns[rawRuns.length - 1];
+    if (
+      prev &&
+      prev.isBold === unit.isBold &&
+      prev.isItalic === Boolean(unit.isItalic) &&
+      Math.abs(prev.fontSize - unit.fontSize) < 0.5 &&
+      prev.fontFamily === unit.fontFamily
+    ) {
+      prev.text += txt;
+    } else {
+      rawRuns.push({
+        text: txt,
+        isBold: unit.isBold,
+        isItalic: Boolean(unit.isItalic),
+        fontSize: unit.fontSize,
+        fontFamily: unit.fontFamily,
+      });
+    }
+  };
+
   // Track horizontal column segments for PDF table reconstruction
   const segments: PdfLineSegment[] = [];
   let segText = '';
   let segMinX = Infinity;
   let segMaxX = -Infinity;
+  const LEADING_LIST_MARKER_ONLY_REGEX =
+    /^(?:[0-9\u0660-\u0669]{1,3}[\.\-\)\/:]?|\([0-9\u0660-\u0669]{1,3}\)|[\[\(]?[أ-يa-zA-Z][\.\-\)\/:]?|[\u2022\u25CF\u25CB\u25AA\u25AB\u25A0\u25A1\u2756\u25C4\u2713•○●▪▫■□❖►\-*])$/;
 
   for (const item of orderedUnits) {
     if (item.isSpaceOnly) {
@@ -597,6 +874,7 @@ function assembleLineItems(cluster: LineCluster, pageWidth: number, medianSize: 
 
     if (!lastGlyph) {
       assembled = item.text;
+      pushToRuns(item.text, item);
       segText = item.text;
       segMinX = item.x;
       segMaxX = item.x + item.w;
@@ -610,14 +888,20 @@ function assembleLineItems(cluster: LineCluster, pageWidth: number, medianSize: 
       : item.x - (lastGlyph.x + lastGlyph.w);
 
     const maxItemFont = Math.max(lastGlyph.fontSize, item.fontSize);
-    const isWideColumnGap = gap > Math.max(maxItemFont * 4.2, 42);
+    const trimmedLeadingSeg = segText.trim();
+    const isLeadingMarkerTabGap =
+      segments.length === 0 &&
+      trimmedLeadingSeg.length <= 10 &&
+      LEADING_LIST_MARKER_ONLY_REGEX.test(trimmedLeadingSeg);
+    const isWideColumnGap = !isLeadingMarkerTabGap && gap > Math.max(maxItemFont * 4.2, 42);
     const needsSpace =
       pendingExplicitSpace ||
+      isLeadingMarkerTabGap ||
       shouldInsertGapSpace(assembled, item.text, gap, maxItemFont);
 
     if (isWideColumnGap) {
-      if (segText.trim()) {
-        segments.push({ text: segText.trim(), minX: segMinX, maxX: segMaxX });
+      if (trimmedLeadingSeg) {
+        segments.push({ text: trimmedLeadingSeg, minX: segMinX, maxX: segMaxX });
       }
       segText = item.text;
       segMinX = item.x;
@@ -630,8 +914,10 @@ function assembleLineItems(cluster: LineCluster, pageWidth: number, medianSize: 
 
     if ((isWideColumnGap || needsSpace) && !/\s$/.test(assembled) && !/^\s/.test(item.text)) {
       assembled += ' ' + item.text;
+      pushToRuns(' ' + item.text, item);
     } else {
       assembled += item.text;
+      pushToRuns(item.text, item);
     }
 
     lastGlyph = item;
@@ -642,117 +928,304 @@ function assembleLineItems(cluster: LineCluster, pageWidth: number, medianSize: 
     segments.push({ text: segText.trim(), minX: segMinX, maxX: segMaxX });
   }
 
-  let cleaned = canonicalizeArabicDiacriticsOrder(assembled)
-    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u2060\u180E\uFEFF\u00AD]/g, '')
-    .replace(/\s+([\u064B-\u065F\u0670])/g, '$1')
-    .replace(/\s{2,}/g, ' ')
-    .normalize('NFC')
-    .trim();
+  const normalizeRunText = (t: string): string => {
+    let r = canonicalizeArabicDiacriticsOrder(t)
+      .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u2060\u180E\uFEFF\u00AD]/g, '')
+      .replace(/\s+([\u064B-\u065F\u0670])/g, '$1')
+      .replace(/ {2,}/g, ' ')
+      .normalize('NFC');
+    if (hasArabic) r = repairRtlTokenArtifacts(r);
+    return r;
+  };
 
+  let cleaned = normalizeRunText(assembled).trim();
   if (hasArabic) {
-    cleaned = repairRtlTokenArtifacts(cleaned);
     for (const s of segments) {
-      s.text = repairRtlTokenArtifacts(
-        canonicalizeArabicDiacriticsOrder(s.text)
-          .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-          .replace(/\s{2,}/g, ' ')
-          .normalize('NFC')
-      ).trim();
+      s.text = normalizeRunText(s.text).trim();
     }
   }
 
   if (!cleaned) return null;
 
-  const maxItemSize = Math.max(...nonSpaceUnits.map((it) => it.fontSize));
-  const boldWeightChars = nonSpaceUnits.reduce((sum, it) => sum + (it.isBold ? it.text.trim().length : 0), 0);
-  const italicWeightChars = nonSpaceUnits.reduce((sum, it) => sum + (it.isItalic ? it.text.trim().length : 0), 0);
-  const totalTextChars = nonSpaceUnits.reduce((sum, it) => sum + it.text.trim().length, 0);
+  // Compute character-weighted dominant fontSize and fontFamily for the line
+  const sizeCharWeights = new Map<number, number>();
+  const familyCharWeights = new Map<string, number>();
+  let boldWeightChars = 0;
+  let italicWeightChars = 0;
+  let totalTextChars = 0;
+
+  for (const it of nonSpaceUnits) {
+    const len = Math.max(1, it.text.trim().length);
+    totalTextChars += len;
+    if (it.isBold) boldWeightChars += len;
+    if (it.isItalic) italicWeightChars += len;
+    const roundedSize = Math.round(it.fontSize * 2) / 2;
+    sizeCharWeights.set(roundedSize, (sizeCharWeights.get(roundedSize) || 0) + len);
+    familyCharWeights.set(it.fontFamily, (familyCharWeights.get(it.fontFamily) || 0) + len);
+  }
+
+  let dominantLineSize = nonSpaceUnits[0].fontSize;
+  let bestSizeWeight = -1;
+  sizeCharWeights.forEach((w, sz) => {
+    if (w > bestSizeWeight) {
+      bestSizeWeight = w;
+      dominantLineSize = sz;
+    }
+  });
+
+  let dominantLineFamily = nonSpaceUnits[0].fontFamily;
+  let bestFamWeight = -1;
+  familyCharWeights.forEach((w, fam) => {
+    if (w > bestFamWeight) {
+      bestFamWeight = w;
+      dominantLineFamily = fam;
+    }
+  });
+
   const allBold = totalTextChars > 0 && boldWeightChars / totalTextChars >= 0.72;
   const allItalic = totalTextChars > 0 && italicWeightChars / totalTextChars >= 0.72;
 
+  const cleanedRuns: PdfStyledRun[] = [];
+  for (const r of rawRuns) {
+    const txt = normalizeRunText(r.text);
+    if (!txt) continue;
+    const prev = cleanedRuns[cleanedRuns.length - 1];
+    if (
+      prev &&
+      prev.isBold === r.isBold &&
+      prev.isItalic === r.isItalic &&
+      Math.abs(prev.fontSize - r.fontSize) < 0.5 &&
+      prev.fontFamily === r.fontFamily
+    ) {
+      prev.text += txt;
+    } else {
+      cleanedRuns.push({ ...r, text: txt });
+    }
+  }
+  const hasRichRuns =
+    cleanedRuns.length > 1 &&
+    cleanedRuns.some(
+      (r) =>
+        r.isBold !== allBold ||
+        r.isItalic !== allItalic ||
+        Math.abs(r.fontSize - dominantLineSize) >= 0.5 ||
+        r.fontFamily !== dominantLineFamily
+    );
+
+  // Provisional alignment (refined with full page column bounds in refinePageLinesLayout)
   const lineCenterX = (minX + maxX) / 2;
   const lineWidth = Math.max(0, maxX - minX);
   const isCentered =
     pageWidth > 0 &&
-    lineWidth < pageWidth * 0.72 &&
-    minX > pageWidth * 0.12 &&
-    maxX < pageWidth * 0.88 &&
-    Math.abs(lineCenterX - pageWidth / 2) <= pageWidth * 0.08;
+    lineWidth < pageWidth * 0.65 &&
+    minX > pageWidth * 0.18 &&
+    maxX < pageWidth * 0.82 &&
+    Math.abs(lineCenterX - pageWidth / 2) <= pageWidth * 0.06;
 
   let align: 'right' | 'center' | 'left' | 'justify' = hasArabic ? 'right' : 'left';
-  if (isCentered) {
-    align = 'center';
-  } else if (hasArabic && pageWidth > 0 && lineWidth < pageWidth * 0.48 && maxX < pageWidth * 0.54) {
-    align = 'left';
-  } else if (!hasArabic && pageWidth > 0 && lineWidth < pageWidth * 0.48 && minX > pageWidth * 0.46) {
-    align = 'right';
-  }
+  if (isCentered) align = 'center';
 
   let headingLevel: 0 | 1 | 2 | 3 = 0;
-  if (maxItemSize >= medianSize + 5.2 && cleaned.length <= 150) {
+  if (dominantLineSize >= medianSize + 4.5 && cleaned.length <= 150) {
     headingLevel = 1;
-  } else if (maxItemSize >= medianSize + 2.6 && cleaned.length <= 150) {
+  } else if (dominantLineSize >= medianSize + 2.0 && cleaned.length <= 150) {
     headingLevel = 2;
-  } else if (allBold && (isCentered || lineWidth < pageWidth * 0.62 || /:\s*$/.test(cleaned)) && cleaned.length <= 95 && segments.length <= 1) {
+  } else if (allBold && (isCentered || lineWidth < pageWidth * 0.58 || /:\s*$/.test(cleaned)) && cleaned.length <= 95 && segments.length <= 1) {
     headingLevel = 3;
   }
-
-  const isHeading = headingLevel > 0;
 
   return {
     y: cluster.y,
     minX: Number.isFinite(minX) ? minX : 0,
     maxX: Number.isFinite(maxX) ? maxX : 0,
-    fontSize: maxItemSize,
+    fontSize: dominantLineSize,
+    fontFamily: dominantLineFamily,
     isBold: allBold,
     isItalic: allItalic,
     hasArabic,
-    isHeading,
+    isHeading: headingLevel > 0,
     headingLevel,
     isCentered,
     align,
     text: cleaned,
+    runs: hasRichRuns ? cleanedRuns : undefined,
     segments: segments.length > 1 ? segments : undefined,
   };
 }
 
-function shouldStartNewParagraph(prev: PdfExtractedLine, curr: PdfExtractedLine, contentMaxWidth: number): boolean {
-  if (prev.hasArabic !== curr.hasArabic) return true;
+interface PageLayoutMetricsCtx {
+  colLeftX: number;
+  colRightX: number;
+  colSpan: number;
+  medianLineStep: number;
+}
+
+function computePageLayoutMetrics(lines: PdfExtractedLine[], pageWidth: number, medianSize: number): PageLayoutMetricsCtx {
+  const validLines = lines.filter((l) => l.maxX > l.minX && (!l.segments || l.segments.length <= 1));
+  if (validLines.length === 0) {
+    return {
+      colLeftX: Math.max(24, pageWidth * 0.08),
+      colRightX: Math.max(120, pageWidth * 0.92),
+      colSpan: Math.max(100, pageWidth * 0.84),
+      medianLineStep: medianSize * 1.45,
+    };
+  }
+
+  const sortedMinX = validLines.map((l) => l.minX).sort((a, b) => a - b);
+  const sortedMaxX = validLines.map((l) => l.maxX).sort((a, b) => a - b);
+  const colLeftX = sortedMinX[Math.floor(sortedMinX.length * 0.08)] ?? sortedMinX[0];
+  const colRightX = sortedMaxX[Math.min(sortedMaxX.length - 1, Math.floor(sortedMaxX.length * 0.92))] ?? sortedMaxX[sortedMaxX.length - 1];
+  const colSpan = Math.max(100, colRightX - colLeftX);
+
+  const stepSamples: number[] = [];
+  for (let i = 1; i < lines.length; i++) {
+    const dy = lines[i - 1].y - lines[i].y;
+    const baseSz = Math.max(lines[i - 1].fontSize, lines[i].fontSize);
+    if (dy >= baseSz * 0.85 && dy <= baseSz * 2.2) {
+      stepSamples.push(dy);
+    }
+  }
+  stepSamples.sort((a, b) => a - b);
+  const medianLineStep = stepSamples.length > 0 ? stepSamples[Math.floor(stepSamples.length / 2)] : medianSize * 1.45;
+
+  return { colLeftX, colRightX, colSpan, medianLineStep };
+}
+
+function refinePageLinesLayout(lines: PdfExtractedLine[], pageWidth: number, medianSize: number): PageLayoutMetricsCtx {
+  const ctx = computePageLayoutMetrics(lines, pageWidth, medianSize);
+  const { colLeftX, colRightX, colSpan } = ctx;
+  const colCenterX = (colLeftX + colRightX) / 2;
+
+  for (const line of lines) {
+    const lineWidth = Math.max(0, line.maxX - line.minX);
+    const rightGap = colRightX - line.maxX;
+    const leftGap = line.minX - colLeftX;
+    const startGap = line.hasArabic ? Math.abs(rightGap) : Math.abs(leftGap);
+    const startTolerance = Math.max(18, line.fontSize * 1.45);
+    const isFlushAtStart = startGap <= startTolerance;
+
+    const minCenterInset = Math.max(22, line.fontSize * 1.7);
+    const lineCenterX = (line.minX + line.maxX) / 2;
+    const isCentered =
+      !isFlushAtStart &&
+      rightGap > minCenterInset &&
+      leftGap > minCenterInset &&
+      lineWidth < colSpan * 0.86 &&
+      Math.abs(lineCenterX - colCenterX) <= Math.max(20, colSpan * 0.08);
+
+    let align: 'right' | 'center' | 'left' | 'justify' = line.hasArabic ? 'right' : 'left';
+    if (isCentered) {
+      align = 'center';
+    } else if (
+      line.hasArabic &&
+      !isFlushAtStart &&
+      rightGap > colSpan * 0.36 &&
+      Math.abs(leftGap) <= Math.max(24, line.fontSize * 1.8)
+    ) {
+      align = 'left';
+    } else if (
+      !line.hasArabic &&
+      !isFlushAtStart &&
+      leftGap > colSpan * 0.36 &&
+      Math.abs(rightGap) <= Math.max(24, line.fontSize * 1.8)
+    ) {
+      align = 'right';
+    }
+
+    line.isCentered = isCentered;
+    line.align = align;
+
+    let headingLevel: 0 | 1 | 2 | 3 = 0;
+    if (line.fontSize >= medianSize + 4.5 && line.text.length <= 150) {
+      headingLevel = 1;
+    } else if (line.fontSize >= medianSize + 2.0 && line.text.length <= 150) {
+      headingLevel = 2;
+    } else if (
+      line.isBold &&
+      (isCentered || lineWidth < colSpan * 0.62 || /:\s*$/.test(line.text)) &&
+      line.text.length <= 95 &&
+      (!line.segments || line.segments.length <= 1)
+    ) {
+      headingLevel = 3;
+    }
+    line.headingLevel = headingLevel;
+    line.isHeading = headingLevel > 0;
+  }
+
+  return ctx;
+}
+
+const CLAUSE_OR_LIST_STARTER_REGEX =
+  /^(?:(?:\d{1,3}|[\u0660-\u0669]{1,3})\s*[\.\-\)\/:–—](?:\s|$)|[\(\[]\s*(?:\d{1,3}|[\u0660-\u0669]{1,3}|[أ-يa-zA-Z])\s*[\)\]](?:\s|$)|[أبجدهوزحطيكلمنسعفصقرشتثخذضظغ]\s*[\.\-\)\/:](?:\s|$)|[\u2022\u25CF\u25CB\u25AA\u25AB\u25A0\u25A1\u2756\u25C4\u2713•○●▪▫■□❖►]|[-*]\s|(?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|سابعاً|ثامناً|تاسعاً|عاشراً|حادي\s+عشر|ثاني\s+عشر|المادة|البند|الفقرة|الموضوع|الخلاصة|الطلبات|بناءً\s+على|حيث\s+إن|وحيث\s+إن|لذلك|وعليه)\b\s*[:\-]?)/i;
+
+function shouldStartNewParagraph(
+  prev: PdfExtractedLine,
+  curr: PdfExtractedLine,
+  layoutCtx: PageLayoutMetricsCtx
+): boolean {
+  const { colLeftX, colRightX, colSpan, medianLineStep } = layoutCtx;
   if (prev.isHeading || curr.isHeading) return true;
-  if (prev.isCentered || curr.isCentered) return true;
+  if (prev.isCentered !== curr.isCentered) return true;
   if (prev.align !== curr.align) return true;
-  if (Math.abs(prev.fontSize - curr.fontSize) >= 2.2) return true;
-
-  const prevWidth = Math.max(0, prev.maxX - prev.minX);
-  if (prev.isBold !== curr.isBold && prevWidth < contentMaxWidth * 0.72) {
-    return true;
-  }
-
-  // Keep standalone page footer/header lines isolated so they never merge into adjacent paragraphs
-  if (/^(?:الصفحة|صفحة|Page)\s+\d+/i.test(curr.text.trim()) || /^(?:الصفحة|صفحة|Page)\s+\d+/i.test(prev.text.trim())) {
-    return true;
-  }
-
-  const dy = prev.y - curr.y;
-  const expectedLineStep = Math.max(prev.fontSize, curr.fontSize) * 2.1;
-  if (dy > expectedLineStep) return true;
+  if (Math.abs(prev.fontSize - curr.fontSize) >= 1.8) return true;
 
   const prevTrim = prev.text.trim();
   const currTrim = curr.text.trim();
 
-  if (
-    /^(?:\d{1,2}[\.\-\)](?:\s|$)|[\u0660-\u0669]{1,2}[\.\-\)](?:\s|$)|[\u2022\u25CF\u25CB\u25AA\u25AB\u25A0\u25A1\u2756\u25C4\u2713\-\*•○■□]|(?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|سابعاً|ثامناً|تاسعاً|عاشراً|المادة|البند|الموضوع|الخلاصة|الطلبات|بناءً\s+على)\s*[:\-]?)/i.test(
-      currTrim
-    )
-  ) {
+  // Keep standalone page footer/header lines isolated so they never merge into adjacent paragraphs
+  if (/^(?:الصفحة|صفحة|Page)\s+\d+/i.test(currTrim) || /^(?:الصفحة|صفحة|Page)\s+\d+/i.test(prevTrim)) {
+    return true;
+  }
+
+  // Always start a new paragraph/item on explicit clause/number/bullet starters
+  if (CLAUSE_OR_LIST_STARTER_REGEX.test(currTrim)) {
     return true;
   }
 
   if (/:\s*$/.test(prevTrim)) return true;
 
-  const looksVisuallyShort = contentMaxWidth > 0 && prevWidth < contentMaxWidth * 0.64;
-  if (looksVisuallyShort && /[.!؟؛:]$/.test(prevTrim)) {
+  // Detect true PDF paragraph spacing gap (tightened so 4pt-8pt spaceAfter splits paragraphs cleanly)
+  const dy = prev.y - curr.y;
+  const maxParagraphStep = Math.max(medianLineStep * 1.18, medianLineStep + 3.2);
+  if (dy > maxParagraphStep) return true;
+
+  if (prev.isCentered && curr.isCentered) {
+    return dy > Math.max(prev.fontSize, curr.fontSize) * 1.75 || /[.!؟؛:]$/.test(prevTrim);
+  }
+
+  // First-line indentation on curr unconditionally starts a new paragraph
+  const prevStartX = prev.hasArabic ? prev.maxX : prev.minX;
+  const currStartX = curr.hasArabic ? curr.maxX : curr.minX;
+  const currInsetDelta = prev.hasArabic ? prevStartX - currStartX : currStartX - prevStartX;
+  if (currInsetDelta >= Math.max(10, curr.fontSize * 0.75)) {
+    return true;
+  }
+
+  // Estimate whether the first token of curr could have fit on prev (hard break vs natural line wrap)
+  const firstTok = currTrim.split(/\s+/)[0] || '';
+  const estFirstTokenWidth = Math.max(16, firstTok.length * curr.fontSize * 0.48);
+  const availableEndGap = prev.hasArabic
+    ? Math.max(0, prev.minX - colLeftX)
+    : Math.max(0, colRightX - prev.maxX);
+  const clearlyHadRoomOnPrev = availableEndGap > Math.max(estFirstTokenWidth + 14, curr.fontSize * 2.2);
+
+  if (prev.hasArabic !== curr.hasArabic) {
+    if (dy > medianLineStep * 1.12 || clearlyHadRoomOnPrev || /[.!؟؛:]$/.test(prevTrim)) {
+      return true;
+    }
+  }
+
+  const prevWidth = Math.max(0, prev.maxX - prev.minX);
+  if (prev.isBold !== curr.isBold && clearlyHadRoomOnPrev && prevWidth < colSpan * 0.78) {
+    return true;
+  }
+
+  if (clearlyHadRoomOnPrev && /[.!؟؛:»"\)\]]$/.test(prevTrim)) {
+    return true;
+  }
+
+  if (availableEndGap > colSpan * 0.22 && dy >= medianLineStep * 1.06) {
     return true;
   }
 
@@ -760,16 +1233,28 @@ function shouldStartNewParagraph(prev: PdfExtractedLine, curr: PdfExtractedLine,
 }
 
 export function extractLinesFromPdfTextContent(
-  textContent: { items: any[] },
-  pageWidth: number = 595
-): { lines: PdfExtractedLine[]; totalChars: number; medianSize: number; rawCombined: string } {
+  textContent: { items: any[]; styles?: Record<string, any> },
+  pageWidth: number = 595,
+  extraFontMeta?: Record<string, PdfFontObjMeta>
+): {
+  lines: PdfExtractedLine[];
+  totalChars: number;
+  medianSize: number;
+  dominantFontFamily: string;
+  medianLineStep: number;
+  colLeftX: number;
+  colRightX: number;
+  rawCombined: string;
+} {
   const rawGlyphs: RawGlyphItem[] = [];
-  const fontSizes: number[] = [];
+  const weightedSizes: Array<{ size: number; weight: number; family: string }> = [];
   let totalChars = 0;
   let rawCombined = '';
+  let streamIdx = 0;
 
   for (const item of textContent.items || []) {
     if (!item || typeof item.str !== 'string') continue;
+    const currentStreamIdx = streamIdx++;
     const normalized = normalizePdfGlyphText(item.str);
     const rawW = Number(item.width) || 0;
     const w = Math.abs(rawW);
@@ -780,16 +1265,23 @@ export function extractLinesFromPdfTextContent(
     const rawX = Number(item.transform?.[4]) || 0;
     const x = rawW < 0 ? rawX - w : rawX;
     const y = Number(item.transform?.[5]) || 0;
-    const fontSize = Math.max(7, Math.round(Math.abs(item.transform?.[0] || item.height || 12) * 10) / 10);
-    const fontName = String(item.fontName || '').toLowerCase();
-    const isBold = /bold|black|heavy|semibold|medi|demi/.test(fontName);
-    const isItalic = /italic|oblique|slanted/.test(fontName);
+    const t = item.transform;
+    const scaleX = t ? Math.hypot(Number(t[0]) || 0, Number(t[1]) || 0) : 0;
+    const scaleY = t ? Math.hypot(Number(t[2]) || 0, Number(t[3]) || 0) : 0;
+    const rawPt = scaleY > 0.5 ? scaleY : scaleX > 0.5 ? scaleX : (Number(item.height) || 12);
+    const fontSize = Math.max(7, Math.round(rawPt * 2) / 2);
+
+    const fontInfo = resolvePdfItemFont(String(item.fontName || ''), textContent.styles, extraFontMeta);
     const trimmed = normalized.trim();
     const isDiacriticOnly = !isSpaceOnly && ARABIC_DIACRITIC_ONLY_REGEX.test(trimmed);
 
-    if (!isSpaceOnly) {
+    if (!isSpaceOnly && !isDiacriticOnly) {
+      const charWeight = Math.max(1, trimmed.length);
       totalChars += trimmed.length;
-      fontSizes.push(fontSize);
+      weightedSizes.push({ size: fontSize, weight: charWeight, family: fontInfo.fontFamily });
+      rawCombined += trimmed + ' ';
+    } else if (!isSpaceOnly) {
+      totalChars += trimmed.length;
       rawCombined += trimmed + ' ';
     }
 
@@ -798,28 +1290,67 @@ export function extractLinesFromPdfTextContent(
       x,
       y,
       w,
+      streamIndex: currentStreamIdx,
       fontSize,
-      isBold,
-      isItalic,
+      fontFamily: fontInfo.fontFamily,
+      isBold: fontInfo.isBold,
+      isItalic: fontInfo.isItalic,
       isDiacriticOnly,
       isSpaceOnly,
     });
   }
 
   if (rawGlyphs.length === 0) {
-    return { lines: [], totalChars: 0, medianSize: 12, rawCombined: '' };
+    return {
+      lines: [],
+      totalChars: 0,
+      medianSize: 12,
+      dominantFontFamily: "'Noto Naskh Arabic', 'Amiri', 'Cairo', serif",
+      medianLineStep: 17,
+      colLeftX: Math.max(24, pageWidth * 0.08),
+      colRightX: Math.max(120, pageWidth * 0.92),
+      rawCombined: '',
+    };
   }
 
-  fontSizes.sort((a, b) => a - b);
-  const medianSize = fontSizes[Math.floor(fontSizes.length / 2)] || 12;
+  // Character-weighted dominant font size & font family
+  const sizeBuckets = new Map<number, number>();
+  const familyBuckets = new Map<string, number>();
+  for (const entry of weightedSizes) {
+    sizeBuckets.set(entry.size, (sizeBuckets.get(entry.size) || 0) + entry.weight);
+    familyBuckets.set(entry.family, (familyBuckets.get(entry.family) || 0) + entry.weight);
+  }
+  let medianSize = 12;
+  let maxSizeWeight = -1;
+  sizeBuckets.forEach((wt, sz) => {
+    if (wt > maxSizeWeight) {
+      maxSizeWeight = wt;
+      medianSize = sz;
+    }
+  });
+  let dominantFontFamily = "'Noto Naskh Arabic', 'Amiri', 'Cairo', serif";
+  let maxFamWeight = -1;
+  familyBuckets.forEach((wt, fam) => {
+    if (wt > maxFamWeight) {
+      maxFamWeight = wt;
+      dominantFontFamily = fam;
+    }
+  });
 
   rawGlyphs.sort((a, b) => b.y - a.y);
   const clusters: LineCluster[] = [];
 
   for (const glyph of rawGlyphs) {
-    // Merge horizontally adjacent tokens on the same baseline within +-3px vertical tolerance
+    const trimmedG = glyph.text.trim();
+    const isShortMarkerToken =
+      !glyph.isSpaceOnly &&
+      !glyph.isDiacriticOnly &&
+      trimmedG.length <= 4 &&
+      /^[0-9\u0660-\u0669.\-\)\/\(\[\]]+$/.test(trimmedG);
     const tol = glyph.isDiacriticOnly
       ? Math.max(3.6, glyph.fontSize * 0.45)
+      : isShortMarkerToken
+      ? Math.max(4.2, glyph.fontSize * 0.36)
       : Math.max(3.0, glyph.fontSize * 0.28);
 
     let matchedCluster: LineCluster | null = null;
@@ -856,8 +1387,38 @@ export function extractLinesFromPdfTextContent(
     }
   }
 
+  // Page-wide visual Lam-Alef CMap swap propagation (fixes lines with standalone "ال يوجد" etc.)
+  const pageHasLamAlefSwap = lines.some((l) => l.hasArabic && LAM_ALEF_SWAP_EVIDENCE_REGEX.test(l.text));
+  if (pageHasLamAlefSwap) {
+    for (const l of lines) {
+      if (!l.hasArabic) continue;
+      l.text = repairArabicVisualLigatureSwaps(l.text, true);
+      if (l.runs) {
+        l.runs.forEach((r) => {
+          r.text = repairArabicVisualLigatureSwaps(r.text, true);
+        });
+      }
+      if (l.segments) {
+        l.segments.forEach((s) => {
+          s.text = repairArabicVisualLigatureSwaps(s.text, true);
+        });
+      }
+    }
+  }
+
+  const layoutCtx = refinePageLinesLayout(lines, pageWidth, medianSize);
   fixArabicParenthesisBalance(lines);
-  return { lines, totalChars, medianSize, rawCombined };
+
+  return {
+    lines,
+    totalChars,
+    medianSize,
+    dominantFontFamily,
+    medianLineStep: layoutCtx.medianLineStep,
+    colLeftX: layoutCtx.colLeftX,
+    colRightX: layoutCtx.colRightX,
+    rawCombined,
+  };
 }
 
 /**
@@ -946,6 +1507,19 @@ function parseArabicOrWesternInt(numStr: string): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
+function getBulletListStyleType(marker: string): string {
+  if (marker === '○' || marker === '\u25CB') return 'circle';
+  if (marker === '▪' || marker === '▫' || marker === '■' || marker === '□' || marker === '\u25AA' || marker === '\u25AB' || marker === '\u25A0' || marker === '\u25A1') {
+    return 'square';
+  }
+  return 'disc';
+}
+
+function ptOffsetToIndentCm(pt: number, maxCm = 4.2): string {
+  const cm = Math.round(Math.min(maxCm, Math.max(0, (pt * 2.54) / 72)) * 100) / 100;
+  return cm >= 0.2 ? `${cm}cm` : '';
+}
+
 function formatLineHtmlWithLinks(
   rawText: string,
   links?: Array<{ url: string; fullSpan?: boolean }>
@@ -970,11 +1544,102 @@ function formatLineHtmlWithLinks(
   return result;
 }
 
-export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string {
+function renderRunsHtml(
+  runs: PdfStyledRun[],
+  blockBold: boolean,
+  blockItalic: boolean,
+  blockFontSize: number,
+  blockFontFamily: string,
+  links?: Array<{ url: string; fullSpan?: boolean }>
+): string {
+  const htmlParts = runs.map((r) => {
+    const cleanTxt = r.text
+      .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+      .replace(/ {2,}/g, ' ')
+      .replace(/([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
+      .normalize('NFC');
+    let seg = formatLineHtmlWithLinks(cleanTxt, undefined);
+    const spanStyles: string[] = [];
+    if (Math.abs(r.fontSize - blockFontSize) >= 0.5) {
+      spanStyles.push(`font-size: ${r.fontSize}pt`);
+    }
+    if (r.fontFamily && r.fontFamily !== blockFontFamily) {
+      spanStyles.push(`font-family: ${r.fontFamily}`);
+    }
+    if (spanStyles.length > 0) {
+      seg = `<span style="${spanStyles.join('; ')};">${seg}</span>`;
+    }
+    if (r.isItalic && !blockItalic) seg = `<em>${seg}</em>`;
+    if (r.isBold && !blockBold) seg = `<strong>${seg}</strong>`;
+    return seg;
+  });
+  let joined = htmlParts.join('');
+  if (links && links.length === 1 && links[0]?.fullSpan && !/<a\b/i.test(joined)) {
+    const safeHref = escapePdfHtmlText(links[0].url);
+    joined = `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; text-decoration: underline;">${joined}</a>`;
+  }
+  return joined;
+}
+
+export interface PdfHtmlBuildOptions {
+  colLeftX?: number;
+  colRightX?: number;
+  docFontSize?: number;
+  docFontFamily?: string;
+}
+
+export function buildEditableHtmlFromPdfLines(
+  lines: PdfExtractedLine[],
+  options?: PdfHtmlBuildOptions
+): string {
   if (lines.length === 0) return '';
 
-  const lineWidths = lines.map((l) => Math.max(0, l.maxX - l.minX)).sort((a, b) => a - b);
-  const contentMaxWidth = lineWidths.length > 0 ? lineWidths[Math.floor(lineWidths.length * 0.9)] : 450;
+  const fallbackCtx = computePageLayoutMetrics(lines, 595, options?.docFontSize || 14);
+  const colLeftX = options?.colLeftX ?? fallbackCtx.colLeftX;
+  const colRightX = options?.colRightX ?? fallbackCtx.colRightX;
+  const colSpan = Math.max(100, colRightX - colLeftX);
+  const layoutCtx: PageLayoutMetricsCtx = {
+    colLeftX,
+    colRightX,
+    colSpan,
+    medianLineStep: fallbackCtx.medianLineStep,
+  };
+
+  // Determine dominant docFontSize & docFontFamily fallback if not passed
+  let docFontSize = options?.docFontSize;
+  let docFontFamily = options?.docFontFamily;
+  if (!docFontSize || !docFontFamily) {
+    const szWeights = new Map<number, number>();
+    const famWeights = new Map<string, number>();
+    for (const l of lines) {
+      const wt = Math.max(1, l.text.length);
+      szWeights.set(l.fontSize, (szWeights.get(l.fontSize) || 0) + wt);
+      famWeights.set(l.fontFamily, (famWeights.get(l.fontFamily) || 0) + wt);
+    }
+    if (!docFontSize) {
+      let best = -1;
+      szWeights.forEach((w, sz) => {
+        if (w > best) {
+          best = w;
+          docFontSize = sz;
+        }
+      });
+      docFontSize = docFontSize || 12;
+    }
+    if (!docFontFamily) {
+      let best = -1;
+      famWeights.forEach((w, fam) => {
+        if (w > best) {
+          best = w;
+          docFontFamily = fam;
+        }
+      });
+      docFontFamily = docFontFamily || "'Cairo', 'IBM Plex Sans Arabic', 'Tajawal', sans-serif";
+    }
+  }
+
+  const getLineIndentPt = (l: PdfExtractedLine) =>
+    l.hasArabic ? Math.max(0, colRightX - l.maxX) : Math.max(0, l.minX - colLeftX);
 
   const htmlBlocks: string[] = [];
   let i = 0;
@@ -1010,11 +1675,13 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
         tableRows.forEach((row, rIdx) => {
           const segs = row.segments || [{ text: row.text, minX: row.minX, maxX: row.maxX }];
           tableHtml += '<tr>';
+          const rowSizeCss = Math.abs(row.fontSize - docFontSize!) >= 0.5 ? ` font-size: ${row.fontSize}pt;` : '';
+          const rowFamCss = row.fontFamily !== docFontFamily ? ` font-family: ${row.fontFamily};` : '';
           for (let c = 0; c < colCount; c++) {
             const cellText = escapePdfHtmlText(segs[c]?.text || '');
             const isHdr = rIdx === 0 && row.isBold;
             const bg = isHdr ? ' background-color: #f1f5f9; font-weight: bold;' : '';
-            tableHtml += `<td dir="${dirAttr}" style="border: 1px solid #cbd5e1; padding: 6px 8px; text-align: ${isRtl ? 'right' : 'left'}; min-width: 40px;${bg}">${cellText || '<br>'}</td>`;
+            tableHtml += `<td dir="${dirAttr}" style="border: 1px solid #cbd5e1; padding: 6px 8px; text-align: ${isRtl ? 'right' : 'left'}; min-width: 40px;${rowSizeCss}${rowFamCss}${bg}">${cellText || '<br>'}</td>`;
           }
           tableHtml += '</tr>';
         });
@@ -1025,7 +1692,7 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
       }
     }
 
-    // 2. Headings hierarchy (H1 / H2 / H3)
+    // 2. Headings hierarchy (H1 / H2 / H3) — always emit explicit font-size so CSS resets never shrink headings
     if (startLine.isHeading) {
       let headingText = startLine.text;
       const headingLinks = startLine.links ? [...startLine.links] : [];
@@ -1035,6 +1702,7 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
         lines[j].isHeading &&
         lines[j].headingLevel === startLine.headingLevel &&
         lines[j].align === startLine.align &&
+        Math.abs(lines[j].fontSize - startLine.fontSize) < 0.8 &&
         !NUMBERED_LIST_PREFIX_REGEX.test(lines[j].text.trim()) &&
         !BULLET_LIST_PREFIX_REGEX.test(lines[j].text.trim())
       ) {
@@ -1045,25 +1713,50 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
       const safe = formatLineHtmlWithLinks(headingText.trim(), headingLinks);
       const tag = startLine.headingLevel === 1 ? 'h1' : startLine.headingLevel === 3 ? 'h3' : 'h2';
       const dir = startLine.hasArabic ? 'rtl' : 'ltr';
-      const alignStyle =
-        startLine.align !== (startLine.hasArabic ? 'right' : 'left')
-          ? ` style="text-align: ${startLine.align};"`
-          : '';
-      htmlBlocks.push(`<${tag} dir="${dir}"${alignStyle}><strong>${safe}</strong></${tag}>`);
+      const defaultAlign = dir === 'rtl' ? 'right' : 'left';
+      const hStyles: string[] = [`font-size: ${startLine.fontSize}pt`];
+      if (startLine.fontFamily !== docFontFamily) {
+        hStyles.push(`font-family: ${startLine.fontFamily}`);
+      }
+      if (startLine.align !== defaultAlign) {
+        hStyles.push(`text-align: ${startLine.align}`);
+      } else if (!startLine.isCentered) {
+        const indentCm = ptOffsetToIndentCm(getLineIndentPt(startLine));
+        if (indentCm) {
+          hStyles.push(`${dir === 'rtl' ? 'margin-right' : 'margin-left'}: ${indentCm}`);
+        }
+      }
+      const contentHtml = startLine.isItalic ? `<em><strong>${safe}</strong></em>` : `<strong>${safe}</strong>`;
+      htmlBlocks.push(`<${tag} dir="${dir}" style="${hStyles.join('; ')};">${contentHtml}</${tag}>`);
       i = j;
       continue;
     }
 
-    // 3. Bullet List (<ul>)
+    // 3. Bullet List (<ul>) — preserve bullet style, exact indentation level, and prevent splitting hanging-indented continuations
     const bulletMatch = startLine.text.trim().match(BULLET_LIST_PREFIX_REGEX);
-    if (bulletMatch) {
+    const nextBulletMatch = lines[i + 1]?.text.trim().match(BULLET_LIST_PREFIX_REGEX);
+    const isGenuineBulletStart =
+      Boolean(bulletMatch) &&
+      (bulletMatch![1] !== '-' && bulletMatch![1] !== '*'
+        ? true
+        : Boolean(nextBulletMatch) || getLineIndentPt(startLine) >= 8);
+
+    if (bulletMatch && isGenuineBulletStart) {
       const listItems: string[] = [];
       const dir = startLine.hasArabic ? 'rtl' : 'ltr';
+      const baseIndentPt = getLineIndentPt(startLine);
+      const listStyleType = getBulletListStyleType(bulletMatch[1]);
       let j = i;
+
       while (j < lines.length) {
         const curLine = lines[j];
         const m = curLine.text.trim().match(BULLET_LIST_PREFIX_REGEX);
         if (!m) break;
+        const curIndentPt = getLineIndentPt(curLine);
+        if (j > i && Math.abs(curIndentPt - baseIndentPt) >= 12) {
+          // Indentation level changed (sub-list vs parent list): emit separate <ul> with exact indent
+          break;
+        }
         let itemText = m[2].trim();
         const itemLinks = curLine.links ? [...curLine.links] : [];
         let k = j + 1;
@@ -1073,10 +1766,27 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
             contLine.isHeading ||
             contLine.segments?.length ||
             BULLET_LIST_PREFIX_REGEX.test(contLine.text.trim()) ||
-            NUMBERED_LIST_PREFIX_REGEX.test(contLine.text.trim()) ||
-            shouldStartNewParagraph(lines[k - 1], contLine, contentMaxWidth)
+            NUMBERED_LIST_PREFIX_REGEX.test(contLine.text.trim())
           ) {
             break;
+          }
+          // Allow continuation wrapped lines aligned near bullet text or bullet edge
+          const contIndentPt = getLineIndentPt(contLine);
+          const sameOrHangingIndent = contIndentPt >= Math.max(0, baseIndentPt - 8) && contIndentPt <= baseIndentPt + 36;
+          if (!sameOrHangingIndent && shouldStartNewParagraph(lines[k - 1], contLine, layoutCtx)) {
+            break;
+          }
+          const dy = lines[k - 1].y - contLine.y;
+          if (dy > Math.max(layoutCtx.medianLineStep * 1.38, contLine.fontSize * 1.95)) {
+            break;
+          }
+          if (/[.!؟؛:]$/.test(lines[k - 1].text.trim())) {
+            const firstTok = contLine.text.trim().split(/\s+/)[0] || '';
+            const estW = Math.max(16, firstTok.length * contLine.fontSize * 0.48);
+            const availEnd = lines[k - 1].hasArabic
+              ? Math.max(0, lines[k - 1].minX - colLeftX)
+              : Math.max(0, colRightX - lines[k - 1].maxX);
+            if (availEnd > estW + 20) break;
           }
           itemText += ' ' + contLine.text.trim();
           if (contLine.links) itemLinks.push(...contLine.links);
@@ -1084,30 +1794,77 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
         }
         const cleanedItem = itemText
           .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-          .replace(/\s+/g, ' ')
+          .replace(/ {2,}/g, ' ')
           .replace(/([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
           .normalize('NFC')
           .trim();
-        listItems.push(`<li dir="${dir}">${formatLineHtmlWithLinks(cleanedItem, itemLinks)}</li>`);
+        const liStyles: string[] = [];
+        if (Math.abs(curLine.fontSize - docFontSize!) >= 0.5) liStyles.push(`font-size: ${curLine.fontSize}pt`);
+        if (curLine.fontFamily !== docFontFamily) liStyles.push(`font-family: ${curLine.fontFamily}`);
+        const liStyleAttr = liStyles.length > 0 ? ` style="${liStyles.join('; ')};"` : '';
+        let liInner = formatLineHtmlWithLinks(cleanedItem, itemLinks);
+        if (curLine.isBold) liInner = `<strong>${liInner}</strong>`;
+        listItems.push(`<li dir="${dir}"${liStyleAttr}>${liInner}</li>`);
         j = k;
       }
-      htmlBlocks.push(`<ul dir="${dir}">${listItems.join('')}</ul>`);
+
+      const ulStyles: string[] = [];
+      if (listStyleType !== 'disc') ulStyles.push(`list-style-type: ${listStyleType}`);
+      const extraIndentCm = ptOffsetToIndentCm(Math.max(0, baseIndentPt - 8));
+      if (extraIndentCm) {
+        ulStyles.push(`${dir === 'rtl' ? 'margin-right' : 'margin-left'}: ${extraIndentCm}`);
+      }
+      const ulStyleAttr = ulStyles.length > 0 ? ` style="${ulStyles.join('; ')};"` : '';
+      htmlBlocks.push(`<ul dir="${dir}"${ulStyleAttr}>${listItems.join('')}</ul>`);
       i = j;
       continue;
     }
 
-    // 4. Numbered List (<ol>) when >= 2 sequential numbered lines or dot-numbered item
+    // 4. Numbered List (<ol>) ONLY when >= 2 consecutive numbered items at matching indentation level
+    //    (Look ahead past wrapped continuation lines of the 1st item; single standalone clauses remain <p> with original prefix!)
     const numMatch = startLine.text.trim().match(NUMBERED_LIST_PREFIX_REGEX);
-    const nextNumLineMatch = lines[i + 1]?.text.trim().match(NUMBERED_LIST_PREFIX_REGEX);
-    if (numMatch && (numMatch[2] === '.' || Boolean(nextNumLineMatch))) {
+    let nextNumLineMatch: RegExpMatchArray | null = null;
+    let nextNumLineIndentDiff = Infinity;
+    const baseNumIndentPt = getLineIndentPt(startLine);
+    if (numMatch) {
+      let probeIdx = i + 1;
+      while (probeIdx < lines.length && probeIdx <= i + 6) {
+        const probeLine = lines[probeIdx];
+        if (probeLine.isHeading || probeLine.segments?.length || BULLET_LIST_PREFIX_REGEX.test(probeLine.text.trim())) {
+          break;
+        }
+        const mProbe = probeLine.text.trim().match(NUMBERED_LIST_PREFIX_REGEX);
+        if (mProbe) {
+          nextNumLineMatch = mProbe;
+          nextNumLineIndentDiff = Math.abs(getLineIndentPt(probeLine) - baseNumIndentPt);
+          break;
+        }
+        const dyProbe = lines[probeIdx - 1].y - probeLine.y;
+        if (dyProbe > Math.max(layoutCtx.medianLineStep * 1.38, probeLine.fontSize * 1.95)) {
+          break;
+        }
+        probeIdx++;
+      }
+    }
+    const nextNumSameIndent = Boolean(nextNumLineMatch) && nextNumLineIndentDiff < 12;
+
+    if (numMatch && nextNumLineMatch && nextNumSameIndent) {
       const listItems: string[] = [];
       const dir = startLine.hasArabic ? 'rtl' : 'ltr';
       const startNum = parseArabicOrWesternInt(numMatch[1]);
+      const usesArabicIndic = /[\u0660-\u0669]/.test(numMatch[1]);
+      let expectedNextNum = startNum;
       let j = i;
+
       while (j < lines.length) {
         const curLine = lines[j];
         const m = curLine.text.trim().match(NUMBERED_LIST_PREFIX_REGEX);
         if (!m) break;
+        const curIndentPt = getLineIndentPt(curLine);
+        if (j > i && Math.abs(curIndentPt - baseNumIndentPt) >= 12) {
+          break;
+        }
+        const curNum = parseArabicOrWesternInt(m[1]);
         let itemText = m[3].trim();
         const itemLinks = curLine.links ? [...curLine.links] : [];
         let k = j + 1;
@@ -1117,10 +1874,26 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
             contLine.isHeading ||
             contLine.segments?.length ||
             BULLET_LIST_PREFIX_REGEX.test(contLine.text.trim()) ||
-            NUMBERED_LIST_PREFIX_REGEX.test(contLine.text.trim()) ||
-            shouldStartNewParagraph(lines[k - 1], contLine, contentMaxWidth)
+            NUMBERED_LIST_PREFIX_REGEX.test(contLine.text.trim())
           ) {
             break;
+          }
+          const contIndentPt = getLineIndentPt(contLine);
+          const sameOrHangingIndent = contIndentPt >= Math.max(0, baseNumIndentPt - 8) && contIndentPt <= baseNumIndentPt + 36;
+          if (!sameOrHangingIndent && shouldStartNewParagraph(lines[k - 1], contLine, layoutCtx)) {
+            break;
+          }
+          const dy = lines[k - 1].y - contLine.y;
+          if (dy > Math.max(layoutCtx.medianLineStep * 1.38, contLine.fontSize * 1.95)) {
+            break;
+          }
+          if (/[.!؟؛:]$/.test(lines[k - 1].text.trim())) {
+            const firstTok = contLine.text.trim().split(/\s+/)[0] || '';
+            const estW = Math.max(16, firstTok.length * contLine.fontSize * 0.48);
+            const availEnd = lines[k - 1].hasArabic
+              ? Math.max(0, lines[k - 1].minX - colLeftX)
+              : Math.max(0, colRightX - lines[k - 1].maxX);
+            if (availEnd > estW + 20) break;
           }
           itemText += ' ' + contLine.text.trim();
           if (contLine.links) itemLinks.push(...contLine.links);
@@ -1128,15 +1901,32 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
         }
         const cleanedItem = itemText
           .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-          .replace(/\s+/g, ' ')
+          .replace(/ {2,}/g, ' ')
           .replace(/([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
           .normalize('NFC')
           .trim();
-        listItems.push(`<li dir="${dir}">${formatLineHtmlWithLinks(cleanedItem, itemLinks)}</li>`);
+        const liStyles: string[] = [];
+        if (Math.abs(curLine.fontSize - docFontSize!) >= 0.5) liStyles.push(`font-size: ${curLine.fontSize}pt`);
+        if (curLine.fontFamily !== docFontFamily) liStyles.push(`font-family: ${curLine.fontFamily}`);
+        const liStyleAttr = liStyles.length > 0 ? ` style="${liStyles.join('; ')};"` : '';
+        const valAttr = curNum !== expectedNextNum ? ` value="${curNum}"` : '';
+        expectedNextNum = curNum + 1;
+        let liInner = formatLineHtmlWithLinks(cleanedItem, itemLinks);
+        if (curLine.isBold) liInner = `<strong>${liInner}</strong>`;
+        listItems.push(`<li dir="${dir}"${valAttr}${liStyleAttr}>${liInner}</li>`);
         j = k;
       }
+
       const startAttr = startNum > 1 ? ` start="${startNum}"` : '';
-      htmlBlocks.push(`<ol dir="${dir}"${startAttr}>${listItems.join('')}</ol>`);
+      const numStyleAttr = usesArabicIndic ? ` data-numbering-style="arabic-indic"` : '';
+      const olStyles: string[] = [];
+      if (usesArabicIndic) olStyles.push('list-style-type: arabic-indic');
+      const extraIndentCm = ptOffsetToIndentCm(Math.max(0, baseNumIndentPt - 8));
+      if (extraIndentCm) {
+        olStyles.push(`${dir === 'rtl' ? 'margin-right' : 'margin-left'}: ${extraIndentCm}`);
+      }
+      const olStyleAttr = olStyles.length > 0 ? ` style="${olStyles.join('; ')};"` : '';
+      htmlBlocks.push(`<ol dir="${dir}"${startAttr}${numStyleAttr}${olStyleAttr}>${listItems.join('')}</ol>`);
       i = j;
       continue;
     }
@@ -1150,7 +1940,7 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
     while (j < lines.length) {
       const nextLine = lines[j];
       if (nextLine.segments && nextLine.segments.length >= 2) break;
-      if (shouldStartNewParagraph(prevLine, nextLine, contentMaxWidth)) {
+      if (shouldStartNewParagraph(prevLine, nextLine, layoutCtx)) {
         break;
       }
       groupLines.push(nextLine);
@@ -1159,16 +1949,11 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
       j++;
     }
 
-    const allBoldInGroup = groupLines.every((l) => l.isBold);
-    const allItalicInGroup = groupLines.every((l) => l.isItalic);
-    const hasMixedBold = !allBoldInGroup && groupLines.some((l) => l.isBold);
-    const hasMixedItalic = !allItalicInGroup && groupLines.some((l) => l.isItalic);
-
     const joinedText = groupLines
       .map((l) => l.text)
       .join(' ')
       .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-      .replace(/\s+/g, ' ')
+      .replace(/ {2,}/g, ' ')
       .replace(/([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
       .normalize('NFC')
       .trim();
@@ -1176,23 +1961,97 @@ export function buildEditableHtmlFromPdfLines(lines: PdfExtractedLine[]): string
     if (joinedText) {
       const dir = startLine.hasArabic ? 'rtl' : 'ltr';
       const defaultAlign = dir === 'rtl' ? 'right' : 'left';
-      const effectiveAlign = startLine.align || defaultAlign;
+      let effectiveAlign = startLine.align || defaultAlign;
+
+      // Detect true PDF justification strictly on multi-line paragraphs where non-last lines touch both margins
+      if (groupLines.length >= 2 && effectiveAlign === defaultAlign) {
+        const bodyLinesForJustify = groupLines.slice(0, -1);
+        const justifyTolerance = Math.max(12, startLine.fontSize * 1.1);
+        const bothEdgeMatches = bodyLinesForJustify.filter(
+          (l) => Math.abs(colRightX - l.maxX) <= justifyTolerance && Math.abs(l.minX - colLeftX) <= justifyTolerance
+        ).length;
+        if (bothEdgeMatches >= Math.max(1, Math.ceil(bodyLinesForJustify.length * 0.75))) {
+          effectiveAlign = 'justify';
+        }
+      }
+
+      // Compute block horizontal indentation & first-line indent from original PDF coordinates
       const pStyles: string[] = [];
-      if (effectiveAlign !== defaultAlign) pStyles.push(`text-align: ${effectiveAlign}`);
+      if (effectiveAlign !== defaultAlign) {
+        pStyles.push(`text-align: ${effectiveAlign}`);
+      }
+
+      if (effectiveAlign !== 'center' && (effectiveAlign === defaultAlign || effectiveAlign === 'justify')) {
+        if (groupLines.length >= 2) {
+          const tailIndents = groupLines.slice(1).map(getLineIndentPt);
+          const blockIndentPt = Math.min(...tailIndents);
+          const firstIndentPt = getLineIndentPt(startLine);
+          const blockMarginCm = ptOffsetToIndentCm(blockIndentPt);
+          if (blockMarginCm) {
+            pStyles.push(`${dir === 'rtl' ? 'margin-right' : 'margin-left'}: ${blockMarginCm}`);
+          }
+          const firstLineDeltaPt = firstIndentPt - blockIndentPt;
+          if (firstLineDeltaPt >= 8 && firstLineDeltaPt <= 90) {
+            const firstCm = ptOffsetToIndentCm(firstLineDeltaPt, 2.5);
+            if (firstCm) pStyles.push(`text-indent: ${firstCm}`);
+          }
+        } else {
+          const singleIndentPt = getLineIndentPt(startLine);
+          if (singleIndentPt >= 8 && singleIndentPt <= colSpan * 0.45) {
+            const marginCm = ptOffsetToIndentCm(singleIndentPt);
+            if (marginCm) {
+              pStyles.push(`${dir === 'rtl' ? 'margin-right' : 'margin-left'}: ${marginCm}`);
+            }
+          }
+        }
+      }
+
+      // Dominant fontSize & fontFamily for this paragraph
+      const pFontSize = startLine.fontSize;
+      const pFontFamily = startLine.fontFamily;
+      if (Math.abs(pFontSize - docFontSize!) >= 0.5) {
+        pStyles.push(`font-size: ${pFontSize}pt`);
+      }
+      if (pFontFamily !== docFontFamily) {
+        pStyles.push(`font-family: ${pFontFamily}`);
+      }
+
       const styleAttr = pStyles.length > 0 ? ` style="${pStyles.join('; ')};"` : '';
 
+      const allBoldInGroup = groupLines.every((l) => l.isBold && !l.runs);
+      const allItalicInGroup = groupLines.every((l) => l.isItalic && !l.runs);
+      const hasMixedStyles =
+        groupLines.some((l) => Boolean(l.runs)) ||
+        (!allBoldInGroup && groupLines.some((l) => l.isBold)) ||
+        (!allItalicInGroup && groupLines.some((l) => l.isItalic)) ||
+        groupLines.some((l) => Math.abs(l.fontSize - pFontSize) >= 0.5 || l.fontFamily !== pFontFamily);
+
       let inner = '';
-      if (hasMixedBold || hasMixedItalic) {
+      if (hasMixedStyles) {
         inner = groupLines
           .map((l) => {
+            if (l.runs && l.runs.length > 0) {
+              return renderRunsHtml(
+                l.runs,
+                allBoldInGroup,
+                allItalicInGroup,
+                pFontSize,
+                pFontFamily,
+                l.links?.length === 1 ? l.links : undefined
+              );
+            }
             const cleanPart = l.text
               .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-              .replace(/\s+/g, ' ')
+              .replace(/ {2,}/g, ' ')
               .normalize('NFC')
               .trim();
             let seg = formatLineHtmlWithLinks(cleanPart, l.links?.length === 1 ? l.links : undefined);
-            if (l.isItalic) seg = `<em>${seg}</em>`;
-            if (l.isBold) seg = `<strong>${seg}</strong>`;
+            const spanStyles: string[] = [];
+            if (Math.abs(l.fontSize - pFontSize) >= 0.5) spanStyles.push(`font-size: ${l.fontSize}pt`);
+            if (l.fontFamily !== pFontFamily) spanStyles.push(`font-family: ${l.fontFamily}`);
+            if (spanStyles.length > 0) seg = `<span style="${spanStyles.join('; ')};">${seg}</span>`;
+            if (l.isItalic && !allItalicInGroup) seg = `<em>${seg}</em>`;
+            if (l.isBold && !allBoldInGroup) seg = `<strong>${seg}</strong>`;
             return seg;
           })
           .join(' ');
@@ -1231,6 +2090,23 @@ async function renderPdfPageToJpeg(page: any, maxWidthPx = 1400): Promise<{ data
 }
 
 async function checkServerAiAvailability(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    localStorage.getItem('app_force_offline_mode') === 'true'
+  ) {
+    return false;
+  }
+
+  try {
+    const { Capacitor } = await import('@capacitor/core');
+    if (Capacitor.isNativePlatform()) {
+      return false;
+    }
+  } catch {
+    // ignore dynamic import notice
+  }
+
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
@@ -1240,15 +2116,15 @@ async function checkServerAiAvailability(): Promise<boolean> {
     });
     if (timer) clearTimeout(timer);
     if (!resp.ok) {
-      return true;
+      return false;
     }
     const data = await resp.json().catch(() => null);
     if (typeof data?.aiAvailable === 'boolean') {
       return data.aiAvailable;
     }
-    return true;
+    return false;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -1619,6 +2495,10 @@ export async function extractRichPdfImportResult(
     pageNumber: number;
     html: string;
     quality: PdfTextQualityAssessment;
+    lines: PdfExtractedLine[];
+    colLeftX: number;
+    colRightX: number;
+    embeddedImages: string[];
   }
 
   const analyzedPages: AnalyzedPage[] = [];
@@ -1632,7 +2512,11 @@ export async function extractRichPdfImportResult(
   let firstViewportHeight = 842;
   let rtlLineCount = 0;
   let ltrLineCount = 0;
-  const bodyFontSizes: number[] = [];
+  const globalSizeWeights = new Map<number, number>();
+  const globalFamilyWeights = new Map<string, number>();
+  let totalCleanFontChars = 0;
+  let totalCleanBoldChars = 0;
+  const lineSpacingRatios: number[] = [];
   const leftMarginSamplesCm: number[] = [];
   const rightMarginSamplesCm: number[] = [];
   const topMarginSamplesCm: number[] = [];
@@ -1646,13 +2530,41 @@ export async function extractRichPdfImportResult(
       firstViewportHeight = viewport.height || 842;
     }
     const textContent = await page.getTextContent();
-    const { lines, totalChars, rawCombined, medianSize } = extractLinesFromPdfTextContent(textContent, viewport.width || 595);
+
+    // Collect true embedded/system PDF font names & bold/italic flags from page.commonObjs when available
+    const extraFontMeta: Record<string, PdfFontObjMeta> = {};
+    try {
+      const fontKeys = new Set<string>(Object.keys((textContent as any)?.styles || {}));
+      for (const it of textContent.items || []) {
+        if ((it as any)?.fontName) fontKeys.add(String((it as any).fontName));
+      }
+      fontKeys.forEach((fk) => {
+        try {
+          if (page.commonObjs && typeof page.commonObjs.has === 'function' && page.commonObjs.has(fk)) {
+            const obj = page.commonObjs.get(fk);
+            if (obj) {
+              extraFontMeta[fk] = {
+                name: obj.name ? String(obj.name) : undefined,
+                bold: Boolean(obj.bold),
+                black: Boolean(obj.black),
+                italic: Boolean(obj.italic),
+              };
+            }
+          }
+        } catch {}
+      });
+    } catch {}
+
+    const { lines, totalChars, rawCombined, medianLineStep, colLeftX, colRightX } = extractLinesFromPdfTextContent(
+      textContent,
+      viewport.width || 595,
+      extraFontMeta
+    );
     const pageLinks = await extractLinkAnnotationsFromPdfPage(page);
     attachLinkAnnotationsToLines(lines, pageLinks);
     const quality = assessPdfPageTextQuality(lines, totalChars, rawCombined);
 
     if (!quality.isEmpty && lines.length > 0) {
-      bodyFontSizes.push(medianSize);
       const nonSingleMargins = lines.filter((l) => l.maxX > l.minX);
       if (nonSingleMargins.length > 0) {
         const minPageX = Math.min(...nonSingleMargins.map((l) => l.minX));
@@ -1668,40 +2580,109 @@ export async function extractRichPdfImportResult(
       for (const l of lines) {
         if (l.hasArabic) rtlLineCount++;
         else ltrLineCount++;
+        if (!quality.isCorrupted) {
+          const wt = Math.max(1, l.text.length);
+          globalSizeWeights.set(l.fontSize, (globalSizeWeights.get(l.fontSize) || 0) + wt);
+          globalFamilyWeights.set(l.fontFamily, (globalFamilyWeights.get(l.fontFamily) || 0) + wt);
+          totalCleanFontChars += wt;
+          if (l.isBold) totalCleanBoldChars += wt;
+        }
+      }
+      if (!quality.isCorrupted && medianLineStep > 0) {
+        const pageBodySz = lines.reduce((acc, l) => acc + l.fontSize, 0) / lines.length;
+        if (pageBodySz > 0) {
+          const ratio = medianLineStep / pageBodySz;
+          if (ratio >= 1.05 && ratio <= 2.15) {
+            lineSpacingRatios.push(ratio);
+          }
+        }
       }
     }
 
-    // Extract any distinct embedded images (stamps, signatures, logos, graphics)
     const embeddedImages = await extractEmbeddedImagesFromPdfPage(page);
-    let pageHtml = lines.length > 0 ? buildEditableHtmlFromPdfLines(lines) : '';
+    const hasContent = lines.length > 0 || embeddedImages.length > 0;
 
-    if (embeddedImages.length > 0) {
-      const imgBlocks = embeddedImages.map((imgUrl) =>
-        `<p dir="rtl"><br></p><p dir="rtl" style="text-align: center;"><img src="${imgUrl}" alt="صورة من المستند" style="max-width: 85%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px;" /></p><p dir="rtl"><br></p>`
-      ).join('');
-      pageHtml = pageHtml ? `${pageHtml}${imgBlocks}` : imgBlocks;
-    }
-
-    if (!pageHtml.trim()) {
+    if (!hasContent) {
       scannedPageNums.push(p);
       recoveryPageNums.push(p);
-      analyzedPages.push({ pageNumber: p, html: '', quality });
+    } else if (quality.isCorrupted && lines.length > 0) {
+      corruptedPageNums.push(p);
     } else {
-      if (quality.isCorrupted) {
-        corruptedPageNums.push(p);
-      } else {
-        cleanPagesCount++;
-      }
-      analyzedPages.push({
-        pageNumber: p,
-        html: pageHtml,
-        quality,
-      });
+      cleanPagesCount++;
     }
+
+    analyzedPages.push({
+      pageNumber: p,
+      html: '',
+      quality,
+      lines,
+      colLeftX,
+      colRightX,
+      embeddedImages,
+    });
 
     if (typeof page.cleanup === 'function') {
       page.cleanup();
     }
+  }
+
+  // Compute true document-wide body fontSize, fontFamily, fontWeight (600-700 for Arabic PDFs), and lineSpacing
+  let docFontSize = 14;
+  let bestGlobalSizeWt = -1;
+  globalSizeWeights.forEach((wt, sz) => {
+    if (wt > bestGlobalSizeWt) {
+      bestGlobalSizeWt = wt;
+      docFontSize = sz;
+    }
+  });
+  if (bestGlobalSizeWt <= 0 && analyzedPages.some((ap) => ap.lines.length > 0)) {
+    const firstNonEmpty = analyzedPages.find((ap) => ap.lines.length > 0)!;
+    docFontSize = firstNonEmpty.lines[0]?.fontSize || 14;
+  }
+  docFontSize = Math.max(8, Math.min(32, Math.round(docFontSize * 2) / 2));
+
+  let docFontFamily = "'Noto Naskh Arabic', 'Amiri', 'Cairo', serif";
+  let bestGlobalFamWt = -1;
+  globalFamilyWeights.forEach((wt, fam) => {
+    if (wt > bestGlobalFamWt) {
+      bestGlobalFamWt = wt;
+      docFontFamily = fam;
+    }
+  });
+  docFontFamily = resolveFontStack(docFontFamily, 'word');
+
+  const isPredominantlyBoldPdf = totalCleanFontChars > 0 && totalCleanBoldChars / totalCleanFontChars >= 0.55;
+  const isArabicPdfDoc = rtlLineCount >= ltrLineCount;
+  // Formal Arabic PDF imports render with Semi-Bold (600) or Bold (700) so text stays crisp & dark without thin/light degradation
+  const docFontWeight: string = isPredominantlyBoldPdf ? '700' : isArabicPdfDoc ? '600' : '400';
+
+  let docLineSpacing: number | undefined;
+  if (lineSpacingRatios.length > 0) {
+    lineSpacingRatios.sort((a, b) => a - b);
+    const medRatio = lineSpacingRatios[Math.floor(lineSpacingRatios.length / 2)];
+    docLineSpacing = Math.max(1.15, Math.min(1.95, Math.round(medRatio * 20) / 20));
+  }
+
+  for (const ap of analyzedPages) {
+    let pageHtml =
+      ap.lines.length > 0
+        ? buildEditableHtmlFromPdfLines(ap.lines, {
+            colLeftX: ap.colLeftX,
+            colRightX: ap.colRightX,
+            docFontSize,
+            docFontFamily,
+          })
+        : '';
+    if (ap.embeddedImages.length > 0) {
+      const imgBlocks = ap.embeddedImages
+        .map(
+          (imgUrl) =>
+            `<p dir="rtl"><br></p><p dir="rtl" style="text-align: center;"><img src="${imgUrl}" alt="صورة من المستند" style="max-width: 85%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px;" /></p><p dir="rtl"><br></p>`
+        )
+        .join('');
+      pageHtml = pageHtml ? `${pageHtml}${imgBlocks}` : imgBlocks;
+    }
+    ap.html = pageHtml;
   }
 
   let recoveredPagesCount = 0;
@@ -1787,8 +2768,10 @@ export async function extractRichPdfImportResult(
       const firstPInner = firstPCloseIdx !== -1 ? curHtml.slice(firstPOpenMatch[0].length, firstPCloseIdx) : '';
       const firstPText = firstPInner.replace(/<[^>]*>/g, '').trim();
 
-      const endsWithTerminator = /[\.\!\؟\:\؛]$/.test(lastPContent);
-      const startsWithContinuation = !/^(?:[0-9\u0660-\u0669]{1,2}[\.\-\)]|[\u2022\u25CF\u25CB\u25AA\u25AB\u2756\u25C4\u2713\-\*•○]|(?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|سابعاً|ثامناً|تاسعاً|عاشراً|المادة|البند|الموضوع|الخلاصة|الطلبات))\b/i.test(firstPText);
+      const endsWithTerminator = /[\.\!\؟\:\؛»"\)\]]$/.test(lastPContent);
+      const hasExplicitHeadIndent = /(?:margin-right|margin-left|text-indent)\s*:/i.test(firstPOpenMatch[0]);
+      const startsWithContinuation =
+        !hasExplicitHeadIndent && !CLAUSE_OR_LIST_STARTER_REGEX.test(firstPText);
 
       if (!endsWithTerminator && startsWithContinuation) {
         const beforeLastClose = finalHtml.slice(0, lastPCloseIdx);
@@ -1869,18 +2852,17 @@ export async function extractRichPdfImportResult(
         }
       : undefined;
 
-  const avgBodyPt =
-    bodyFontSizes.length > 0
-      ? Math.max(10, Math.min(20, Math.round(bodyFontSizes.reduce((a, b) => a + b, 0) / bodyFontSizes.length)))
-      : undefined;
-
   const extractedMetadata: Partial<WordDocumentState> = {
     paperSize,
     orientation,
     direction: detectedDirection,
     textAlign: detectedDirection === 'rtl' ? 'right' : 'left',
+    fontSize: docFontSize,
+    fontFamily: docFontFamily,
+    fontWeight: docFontWeight,
+    isBold: Number(docFontWeight) >= 700,
+    ...(docLineSpacing ? { lineSpacing: docLineSpacing } : {}),
     ...(extractedMargins ? { margins: 'custom', customMargins: extractedMargins } : {}),
-    ...(avgBodyPt ? { fontSize: avgBodyPt } : {}),
   };
 
   return {

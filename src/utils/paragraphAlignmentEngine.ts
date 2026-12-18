@@ -1,3 +1,12 @@
+import {
+  type AdaptiveKashidaMode,
+  type AdaptiveKashidaProfile,
+  isKashidaExcludedBlock,
+  loadAdaptiveKashidaConfig,
+  measureElementLastLineGapRatio,
+  resolveAdaptiveKashidaProfile,
+} from './paperDimensions';
+
 export type WordAlignmentType = 'right' | 'center' | 'left' | 'justify';
 export type KashidaLevel = 'none' | 'low' | 'medium' | 'high';
 
@@ -16,7 +25,7 @@ const JOINING_ARABIC_LETTERS = new Set(
 const NON_JOIN_AFTER_LAM = new Set('اأإآ'.split(''));
 const ARABIC_DIACRITIC_RE = /^[\u064B-\u065F\u0670]$/;
 const ARABIC_LETTER_RE = /^[\u0621-\u064A]$/;
-const ARABIC_WORD_SEGMENT_RE = /[\u0621-\u065F\u0670\u0640]+/g;
+const INLINE_DATE_RE = /^(?:\d{1,4}[\/\-]\d{1,2}[\/\-]\d{1,4}|[٠-٩]{1,4}[\/\-][٠-٩]{1,2}[\/\-][٠-٩]{1,4})$/;
 
 interface LetterCluster {
   base: string;
@@ -35,12 +44,18 @@ function splitWordClusters(word: string): LetterCluster[] {
   return clusters;
 }
 
-function stretchArabicWord(rawWord: string, level: KashidaLevel): string {
-  const cleanWord = rawWord.replace(/\u0640/g, '');
-  if (level === 'none' || cleanWord.length < 2) return cleanWord;
+function stretchArabicWord(
+  rawWord: string,
+  level: KashidaLevel,
+  insertsOverride?: number
+): string {
+  const cleanWord = rawWord.replace(/\u0640+/g, '');
+  if (level === 'none' || cleanWord.length < 4) return cleanWord;
+  if (/[0-9٠-٩A-Za-z]/.test(cleanWord)) return cleanWord;
 
   const clusters = splitWordClusters(cleanWord);
-  if (clusters.length < 2) return cleanWord;
+  const arabicLetterCount = clusters.filter((c) => ARABIC_LETTER_RE.test(c.base)).length;
+  if (arabicLetterCount < 4) return cleanWord;
 
   const validSlots: number[] = [];
   for (let i = 0; i < clusters.length - 1; i++) {
@@ -50,27 +65,30 @@ function stretchArabicWord(rawWord: string, level: KashidaLevel): string {
     if (!ARABIC_LETTER_RE.test(next)) continue;
     // حماية لام الألف (لا، لأ، لإ، لآ) من الانفصال
     if (cur === 'ل' && NON_JOIN_AFTER_LAM.has(next)) continue;
+    // تجنب فصل بادئة الجر الأحادية مع ال التعريف
+    if (i === 0 && (cur === 'ب' || cur === 'ل' || cur === 'ك' || cur === 'ف') && next === 'ا') continue;
+    if (i === 1 && clusters[0].base === 'ا' && cur === 'ل') continue;
     validSlots.push(i);
   }
 
   if (validSlots.length === 0) return cleanWord;
 
-  // اختيار أفضل موضع أو موضعين للوصل حسب مستوى الكشيدة
   const tatweelAtSlot = new Map<number, number>();
   const primarySlot = validSlots[validSlots.length - 1];
+  const insertsWanted = insertsOverride ?? (level === 'low' ? 1 : level === 'medium' ? 2 : 3);
 
-  if (level === 'low') {
+  if (insertsWanted <= 1) {
     tatweelAtSlot.set(primarySlot, 1);
-  } else if (level === 'medium') {
+  } else if (insertsWanted === 2) {
     tatweelAtSlot.set(primarySlot, 2);
     if (validSlots.length >= 3) {
       tatweelAtSlot.set(validSlots[0], 1);
     }
-  } else if (level === 'high') {
-    tatweelAtSlot.set(primarySlot, 4);
+  } else {
+    tatweelAtSlot.set(primarySlot, 2);
     if (validSlots.length >= 2) {
       const secondarySlot = validSlots[0];
-      if (secondarySlot !== primarySlot) {
+      if (secondarySlot !== primarySlot && Math.abs(secondarySlot - primarySlot) > 1) {
         tatweelAtSlot.set(secondarySlot, 2);
       }
     }
@@ -88,54 +106,146 @@ function stretchArabicWord(rawWord: string, level: KashidaLevel): string {
 }
 
 /**
- * تحويل نص عربي بإدراج أو تعديل أو إزالة رموز التطويل (\u0640) وفق مستوى الكشيدة المحدد
+ * تحويل نص عربي بإدراج أو تعديل أو إزالة رموز التطويل (\u0640) وفق مستوى الكشيدة والملف التكيفي
+ * مع حماية الأرقام وفواصل الآلاف والتواريخ وتسلسل «لا» والتشكيل.
  */
 export function applyArabicKashidaToText(
   text: string,
-  level: KashidaLevel
+  level: KashidaLevel,
+  adaptiveProfile?: AdaptiveKashidaProfile
 ): string {
   if (!text) return text;
+  const cleaned = text.replace(/\u0640+/g, '');
   if (level === 'none') {
-    return text.replace(/\u0640/g, '');
+    return cleaned;
   }
-  return text.replace(ARABIC_WORD_SEGMENT_RE, (segment) =>
-    stretchArabicWord(segment, level)
+
+  const tokens = cleaned.split(/(\s+|[\u2066\u2068][^\u2069]*\u2069)/g);
+  const stride = adaptiveProfile?.stride ?? (level === 'low' ? 3 : level === 'medium' ? 2 : 1);
+  const insertsWanted = adaptiveProfile?.insertsPerWord ?? (level === 'low' ? 1 : level === 'medium' ? 1 : 2);
+  const eligibleTotal = tokens.filter((tok) => {
+    if (!tok || /^\s+$/.test(tok) || /^[\u2066\u2068]/.test(tok)) return false;
+    if (/[0-9٠-٩]/.test(tok) || INLINE_DATE_RE.test(tok)) return false;
+    const pureArabic = tok.replace(/[^\u0621-\u064A\u064B-\u065F\u0670]/g, '');
+    return pureArabic.length >= 4;
+  }).length;
+  const maxStretched = adaptiveProfile
+    ? Math.max(adaptiveProfile.minWordsCap, Math.ceil(eligibleTotal * adaptiveProfile.maxWordsRatio))
+    : eligibleTotal;
+
+  let idx = 0;
+  let stretched = 0;
+
+  return tokens
+    .map((tok) => {
+      if (!tok || /^\s+$/.test(tok) || /^[\u2066\u2068]/.test(tok)) return tok;
+      if (/[0-9٠-٩]/.test(tok) || INLINE_DATE_RE.test(tok)) return tok;
+      const pureArabic = tok.replace(/[^\u0621-\u064A\u064B-\u065F\u0670]/g, '');
+      if (pureArabic.length < 4) return tok;
+
+      const applyNow = idx % stride === 0 && stretched < maxStretched;
+      idx++;
+      if (!applyNow) return tok;
+
+      const match = tok.match(/^([^\u0621-\u06D3]*)([\u0621-\u06D3\u064B-\u065F\u0670]+)([^\u0621-\u06D3]*)$/);
+      if (!match) return tok;
+      const nextCore = stretchArabicWord(match[2], level, insertsWanted);
+      if (nextCore !== match[2]) stretched++;
+      return `${match[1]}${nextCore}${match[3]}`;
+    })
+    .join('');
+}
+
+function applyAdaptiveBlockStylingAndProfile(
+  block: HTMLElement,
+  level: KashidaLevel,
+  options: KashidaApplyOptions = {},
+  applyTextTransform: boolean = true
+): AdaptiveKashidaProfile | null {
+  if (!block || block.getAttribute('data-protected') === 'true') return null;
+
+  if (level === 'none' || isKashidaExcludedBlock(block.textContent || '', block.tagName)) {
+    const prevAlign = block.getAttribute('data-prev-align');
+    if (block.getAttribute('data-kashida-auto') === 'true' && prevAlign) {
+      block.style.textAlign = prevAlign;
+      block.setAttribute('data-align-mode', prevAlign);
+    }
+    block.removeAttribute('data-prev-align');
+    block.style.setProperty('text-justify', 'auto');
+    block.style.wordSpacing = '';
+    block.style.letterSpacing = '';
+    block.removeAttribute('data-kashida');
+    block.removeAttribute('data-kashida-auto');
+    block.removeAttribute('data-kashida-mode');
+    block.removeAttribute('data-kashida-gap-ratio');
+    if (applyTextTransform) {
+      removeKashidaTatweelFromElement(block);
+    }
+    return null;
+  }
+
+  // تنظيف أي سلاسل تطويل مكررة مسبقاً قبل القياس وإعادة الحساب
+  if (applyTextTransform || block.getAttribute('data-kashida-auto') === 'true') {
+    removeKashidaTatweelFromElement(block);
+  }
+
+  // عزل حدود الفقرة لمنع دمج الأسطر أو التداخل
+  block.style.display = 'block';
+  block.style.clear = 'both';
+  block.style.unicodeBidi = 'isolate';
+  block.setAttribute('data-kashida-isolated', 'true');
+
+  const curAlign = block.style.textAlign || window.getComputedStyle(block).textAlign || 'right';
+  const keepCenter = Boolean(options.preserveAlignment && curAlign === 'center' && !options.forceJustify);
+  if (!keepCenter) {
+    if (!block.hasAttribute('data-prev-align') && curAlign !== 'justify') {
+      block.setAttribute('data-prev-align', curAlign);
+    }
+    block.style.textAlign = 'justify';
+    if (block.style.direction !== 'ltr') {
+      block.style.direction = 'rtl';
+    }
+    block.setAttribute('data-align-mode', 'justify');
+  }
+
+  const gapMeasure = measureElementLastLineGapRatio(block);
+  const profile = resolveAdaptiveKashidaProfile(
+    gapMeasure.gapRatio,
+    level,
+    loadAdaptiveKashidaConfig(),
+    gapMeasure.lineCount
   );
+
+  block.setAttribute('data-kashida', level);
+  block.setAttribute('data-kashida-auto', 'true');
+  block.setAttribute('data-kashida-mode', profile.mode);
+  block.setAttribute('data-kashida-gap-ratio', gapMeasure.gapRatio.toFixed(3));
+
+  if (!keepCenter) {
+    block.style.setProperty('text-justify', 'kashida');
+    block.style.setProperty('text-align-last', block.style.direction === 'ltr' ? 'left' : 'right');
+    block.style.wordSpacing = profile.wordSpacingCss;
+    block.style.letterSpacing = profile.letterSpacingCss;
+  }
+
+  if (applyTextTransform) {
+    applyKashidaLevelToElement(block, level, profile);
+  }
+
+  return profile;
 }
 
 /**
  * تطبيق أو تعديل أو إزالة الكشيدة العربية (\u0640) على النص المحدد أو الفقرة الحالية
- * مع الحفاظ على التنسيقات الأساسية وموضع التحديد وسجل التراجع.
+ * مع عزل حدود الفقرات، وحساب نسبة فراغ السطر الأخير، وحفظ موضع التحديد وسجل التراجع.
  */
 export function applyArabicKashida(
   level: KashidaLevel,
   options: KashidaApplyOptions = {}
 ): boolean {
-  const updateBlockMetadata = (block: HTMLElement | null) => {
-    if (!block || block.getAttribute('data-protected') === 'true') return;
-    if (options.forceJustify && level !== 'none') {
-      block.style.textAlign = 'justify';
-      if (block.style.direction !== 'ltr') {
-        block.style.direction = 'rtl';
-      }
-      block.setAttribute('data-align-mode', 'justify');
-    }
-
-    if (level === 'none') {
-      (block.style as any).textJustify = 'auto';
-      block.style.wordSpacing = 'normal';
-      block.removeAttribute('data-kashida');
-      block.removeAttribute('data-kashida-auto');
-    } else {
-      block.setAttribute('data-kashida', level);
-      block.setAttribute('data-kashida-auto', 'true');
-      const curAlign = block.style.textAlign || window.getComputedStyle(block).textAlign;
-      if (curAlign === 'justify' || options.forceJustify) {
-        (block.style as any).textJustify = 'kashida';
-        block.style.wordSpacing =
-          level === 'low' ? '1px' : level === 'medium' ? '2.5px' : '4px';
-      }
-    }
+  const applyAdaptiveBlockKashida = (block: HTMLElement | null) => {
+    if (!block) return;
+    applyAdaptiveBlockStylingAndProfile(block, level, options, true);
   };
 
   const allSelectedEditors = Array.from(
@@ -145,14 +255,17 @@ export function applyArabicKashida(
     allSelectedEditors.forEach((ed) => {
       const blocks = Array.from(
         ed.querySelectorAll<HTMLElement>('p, div, h1, h2, h3, h4, h5, h6, li, blockquote, td, th')
-      ).filter((blk) => !blk.hasAttribute('data-doc-editor') && blk.closest('[data-doc-editor="true"]') === ed);
+      ).filter(
+        (blk) =>
+          !blk.hasAttribute('data-doc-editor') &&
+          blk.closest('[data-doc-editor="true"]') === ed &&
+          !isContainerWrapperDiv(blk)
+      );
       if (blocks.length === 0) {
         applyKashidaLevelToElement(ed, level);
       } else {
         blocks.forEach((blk) => {
-          if (blk.getAttribute('data-protected') === 'true') return;
-          applyKashidaLevelToElement(blk, level);
-          updateBlockMetadata(blk);
+          applyAdaptiveBlockKashida(blk);
         });
       }
     });
@@ -175,12 +288,19 @@ export function applyArabicKashida(
   ) as HTMLElement | null;
   if (!editorContainer) return false;
 
-  // الحالة 1: وجود نص مظلّل محدد (!range.collapsed) — تعديل النص المحدد فقط مع إبقاء التحديد حياً
+  // الحالة 1: وجود نص مظلّل محدد (!range.collapsed) — تطبيق الكشيدة التكيفية على الفقرات والنصوص المحددة
   if (!range.collapsed) {
     const startContainer = range.startContainer;
     const endContainer = range.endContainer;
     const startOffset = range.startOffset;
     const endOffset = range.endOffset;
+
+    const blocks = getTargetBlocksInEditor(range, editorContainer);
+    const blockProfileMap = new Map<HTMLElement, AdaptiveKashidaProfile | null>();
+    blocks.forEach((blk) => {
+      const prof = applyAdaptiveBlockStylingAndProfile(blk, level, options, false);
+      blockProfileMap.set(blk, prof);
+    });
 
     const textNodes: Text[] = [];
     const walker = document.createTreeWalker(
@@ -222,11 +342,17 @@ export function applyArabicKashida(
       const sliceEnd = txt === endContainer ? endOffset : raw.length;
       if (sliceEnd < sliceStart) return;
 
+      const owningBlock = findClosestBlock(txt, editorContainer);
+      if (owningBlock && isKashidaExcludedBlock(owningBlock.textContent || '', owningBlock.tagName)) {
+        return;
+      }
+
       const before = raw.slice(0, sliceStart);
       const selected = raw.slice(sliceStart, sliceEnd);
       const after = raw.slice(sliceEnd);
 
-      const transformed = applyArabicKashidaToText(selected, level);
+      const blockProfile = owningBlock ? blockProfileMap.get(owningBlock) ?? undefined : undefined;
+      const transformed = applyArabicKashidaToText(selected, level, blockProfile);
       txt.nodeValue = before + transformed + after;
 
       if (!nextStartNode) {
@@ -249,14 +375,11 @@ export function applyArabicKashida(
       }
     }
 
-    const blocks = getTargetBlocksInEditor(range, editorContainer);
-    blocks.forEach((blk) => updateBlockMetadata(blk));
-
     editorContainer.dispatchEvent(new Event('input', { bubbles: true }));
     return true;
   }
 
-  // الحالة 2: مؤشر الكتابة داخل فقرة (collapsed) — تطبيق الكشيدة على الفقرة النشطة مع حفظ موضع المؤشر
+  // الحالة 2: مؤشر الكتابة داخل فقرة (collapsed) — تطبيق الكشيدة التكيفية على الفقرة النشطة مع حفظ موضع المؤشر
   const targetBlocks = getTargetBlocksInEditor(range, editorContainer);
   if (targetBlocks.length === 0) {
     return false;
@@ -277,9 +400,7 @@ export function applyArabicKashida(
   }
 
   targetBlocks.forEach((block) => {
-    if (block.getAttribute('data-protected') === 'true') return;
-    applyKashidaLevelToElement(block, level);
-    updateBlockMetadata(block);
+    applyAdaptiveBlockKashida(block);
   });
 
   if (activeBlock) {
@@ -288,6 +409,54 @@ export function applyArabicKashida(
 
   editorContainer.dispatchEvent(new Event('input', { bubbles: true }));
   return true;
+}
+
+/**
+ * إعادة حساب الكشيدة التكيفية لجميع الفقرات المفعّلة داخل المحرر عند تغيير العتبات (70% / 50% / عكس العتبات)
+ */
+export function recalculateActiveKashidaBlocks(): boolean {
+  if (typeof document === 'undefined') return false;
+  const editors = Array.from(document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]'));
+  if (editors.length === 0) return false;
+
+  const sel = window.getSelection();
+  const activeAnchor = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null;
+  const activeBlock = activeAnchor
+    ? editors.map((ed) => findClosestBlock(activeAnchor, ed)).find(Boolean) || null
+    : null;
+  let logicalOffset = 0;
+  if (activeBlock && sel && sel.rangeCount > 0) {
+    try {
+      const pre = sel.getRangeAt(0).cloneRange();
+      pre.selectNodeContents(activeBlock);
+      pre.setEnd(sel.getRangeAt(0).endContainer, sel.getRangeAt(0).endOffset);
+      logicalOffset = pre.toString().replace(/\u0640/g, '').length;
+    } catch {
+      logicalOffset = 0;
+    }
+  }
+
+  let updatedAny = false;
+  editors.forEach((ed) => {
+    const kashidaBlocks = Array.from(
+      ed.querySelectorAll<HTMLElement>('[data-kashida-auto="true"], [data-canva-kashida="true"], [data-kashida]')
+    ).filter((blk) => !isContainerWrapperDiv(blk));
+    kashidaBlocks.forEach((blk) => {
+      const rawLevel = blk.getAttribute('data-kashida') as KashidaLevel | null;
+      const lvl: KashidaLevel =
+        rawLevel === 'low' || rawLevel === 'medium' || rawLevel === 'high' ? rawLevel : 'medium';
+      applyAdaptiveBlockStylingAndProfile(blk, lvl, { forceJustify: true }, true);
+      updatedAny = true;
+    });
+  });
+
+  if (activeBlock && sel?.isCollapsed) {
+    restoreLogicalCaretOffset(activeBlock, logicalOffset);
+  }
+  if (updatedAny) {
+    editors[0].dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  return updatedAny;
 }
 
 /**
@@ -323,7 +492,12 @@ export function applyWordParagraphAlignment(
       ed.style.textAlign = alignment;
       const blocks = Array.from(
         ed.querySelectorAll<HTMLElement>('p, div, h1, h2, h3, h4, h5, h6, li, blockquote, td, th')
-      ).filter((blk) => !blk.hasAttribute('data-doc-editor') && blk.closest('[data-doc-editor="true"]') === ed);
+      ).filter(
+        (blk) =>
+          !blk.hasAttribute('data-doc-editor') &&
+          !isContainerWrapperDiv(blk) &&
+          blk.closest('[data-doc-editor="true"]') === ed
+      );
       blocks.forEach(applyAlignmentToBlock);
     });
     allSelectedEditors[0].dispatchEvent(new Event('input', { bubbles: true }));
@@ -401,6 +575,8 @@ export function applyWordParagraphAlignment(
 export function getActiveParagraphAlignment(): {
   alignment: WordAlignmentType;
   kashidaLevel: KashidaLevel;
+  kashidaMode?: AdaptiveKashidaMode;
+  gapRatio?: number;
 } {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0) {
@@ -430,12 +606,15 @@ export function getActiveParagraphAlignment(): {
   else if (rawAlign === 'justify') alignment = 'justify';
 
   const kashidaLevel = (block.getAttribute('data-kashida') as KashidaLevel) || 'none';
+  const kashidaMode = (block.getAttribute('data-kashida-mode') as AdaptiveKashidaMode | null) || undefined;
+  const rawGap = parseFloat(block.getAttribute('data-kashida-gap-ratio') || '');
+  const gapRatio = Number.isFinite(rawGap) ? rawGap : undefined;
 
-  return { alignment, kashidaLevel };
+  return { alignment, kashidaLevel, kashidaMode, gapRatio };
 }
 
 /**
- * تطبيق أو إزالة خصائص الكشيدة العربية (Kashida / Tatweel Justification)
+ * تطبيق أو إزالة خصائص الكشيدة العربية التكيفية (Kashida / Tatweel Justification)
  */
 function applyKashidaStyles(
   block: HTMLElement,
@@ -444,36 +623,53 @@ function applyKashidaStyles(
 ): void {
   const hadAutoKashida = block.getAttribute('data-kashida-auto') === 'true';
 
-  if (alignment !== 'justify' || kashidaLevel === 'none') {
-    (block.style as any).textJustify = 'auto';
-    block.style.letterSpacing = 'normal';
-    block.style.wordSpacing = 'normal';
-    block.removeAttribute('data-kashida');
-    block.removeAttribute('data-kashida-auto');
+  if (alignment !== 'justify' || kashidaLevel === 'none' || isKashidaExcludedBlock(block.textContent || '', block.tagName)) {
+    block.style.setProperty('text-justify', 'auto');
     if (hadAutoKashida) {
+      block.style.wordSpacing = '';
+      block.style.letterSpacing = '';
       removeKashidaTatweelFromElement(block);
     }
+    block.removeAttribute('data-kashida');
+    block.removeAttribute('data-kashida-auto');
+    block.removeAttribute('data-kashida-mode');
+    block.removeAttribute('data-kashida-gap-ratio');
     return;
   }
 
+  removeKashidaTatweelFromElement(block);
+  block.style.display = 'block';
+  block.style.clear = 'both';
+  block.style.unicodeBidi = 'isolate';
+  block.setAttribute('data-kashida-isolated', 'true');
+
+  const gapMeasure = measureElementLastLineGapRatio(block);
+  const profile = resolveAdaptiveKashidaProfile(
+    gapMeasure.gapRatio,
+    kashidaLevel,
+    loadAdaptiveKashidaConfig(),
+    gapMeasure.lineCount
+  );
+
   block.setAttribute('data-kashida', kashidaLevel);
   block.setAttribute('data-kashida-auto', 'true');
-  (block.style as any).textJustify = 'kashida';
+  block.setAttribute('data-kashida-mode', profile.mode);
+  block.setAttribute('data-kashida-gap-ratio', gapMeasure.gapRatio.toFixed(3));
+  block.style.setProperty('text-justify', 'kashida');
+  block.style.setProperty('text-align-last', block.style.direction === 'ltr' ? 'left' : 'right');
+  block.style.wordSpacing = profile.wordSpacingCss;
+  block.style.letterSpacing = profile.letterSpacingCss;
+  applyKashidaLevelToElement(block, kashidaLevel, profile);
+}
 
-  if (kashidaLevel === 'low') {
-    block.style.wordSpacing = '1px';
-    applyKashidaLevelToElement(block, 'low');
-  } else if (kashidaLevel === 'medium') {
-    block.style.wordSpacing = '2.5px';
-    applyKashidaLevelToElement(block, 'medium');
-  } else if (kashidaLevel === 'high') {
-    block.style.wordSpacing = '5px';
-    applyKashidaLevelToElement(block, 'high');
-  }
+function isContainerWrapperDiv(el: HTMLElement): boolean {
+  if (el.tagName !== 'DIV') return false;
+  if (el.hasAttribute('data-doc-editor') || el.hasAttribute('data-page-flow-wrapper')) return true;
+  return Boolean(el.querySelector('p, h1, h2, h3, h4, h5, h6, li, blockquote, table, div'));
 }
 
 /**
- * تحديد جميع الفقرات (P, DIV, H1-H6, LI, TD, TH) الواقعة داخل نطاق التحديد ضمن المحرر
+ * تحديد جميع الفقرات المعزولة (P, H1-H6, LI, TD, TH) الواقعة داخل نطاق التحديد ضمن المحرر
  */
 function getTargetBlocksInEditor(range: Range, editorContainer: HTMLElement): HTMLElement[] {
   const blocks = new Set<HTMLElement>();
@@ -493,7 +689,11 @@ function getTargetBlocksInEditor(range: Range, editorContainer: HTMLElement): HT
     let insideRange = false;
     for (const blk of allBlocks) {
       if (blk === startBlock) insideRange = true;
-      if (insideRange && blk.closest('[data-doc-editor="true"]') === editorContainer) {
+      if (
+        insideRange &&
+        blk.closest('[data-doc-editor="true"]') === editorContainer &&
+        !isContainerWrapperDiv(blk)
+      ) {
         blocks.add(blk);
       }
       if (blk === endBlock) break;
@@ -510,7 +710,7 @@ function findClosestBlock(node: Node | null, root: HTMLElement): HTMLElement | n
   while (current && current !== root) {
     if (current.nodeType === Node.ELEMENT_NODE) {
       const el = current as HTMLElement;
-      if (blockTags.has(el.tagName) && !el.hasAttribute('data-doc-editor')) {
+      if (blockTags.has(el.tagName) && !el.hasAttribute('data-doc-editor') && !isContainerWrapperDiv(el)) {
         return el;
       }
     }
@@ -575,14 +775,18 @@ function restoreLogicalCaretOffset(block: HTMLElement, logicalOffset: number): v
   }
 }
 
-function applyKashidaLevelToElement(el: HTMLElement, level: KashidaLevel) {
+function applyKashidaLevelToElement(
+  el: HTMLElement,
+  level: KashidaLevel,
+  adaptiveProfile?: AdaptiveKashidaProfile
+) {
   const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
   let node: Node | null;
   while ((node = walk.nextNode())) {
     const parentEl = node.parentElement;
     if (parentEl && parentEl.closest('[data-protected="true"]')) continue;
     if (node.nodeValue) {
-      node.nodeValue = applyArabicKashidaToText(node.nodeValue, level);
+      node.nodeValue = applyArabicKashidaToText(node.nodeValue, level, adaptiveProfile);
     }
   }
 }
@@ -591,8 +795,8 @@ function removeKashidaTatweelFromElement(el: HTMLElement) {
   const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
   let node: Node | null;
   while ((node = walk.nextNode())) {
-    if (node.nodeValue && node.nodeValue.includes('ـ')) {
-      node.nodeValue = node.nodeValue.replace(/ـ/g, '');
+    if (node.nodeValue && node.nodeValue.includes('\u0640')) {
+      node.nodeValue = node.nodeValue.replace(/\u0640+/g, '');
     }
   }
 }

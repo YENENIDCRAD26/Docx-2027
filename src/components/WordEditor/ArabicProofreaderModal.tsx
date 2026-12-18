@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { 
   Sparkles, 
   Check, 
@@ -10,6 +11,8 @@ import {
   HelpCircle,
   FileText
 } from 'lucide-react';
+import { isOfflineModeActive } from '../../services/offlineModeManager';
+import { runLocalProofreadAnalysis } from '../../utils/spellChecker';
 
 export interface ProofreadCorrection {
   original: string;
@@ -68,6 +71,14 @@ export const ArabicProofreaderModal: React.FC<ArabicProofreaderModalProps> = ({
     setAppliedIndices(new Set());
 
     try {
+      if (isOfflineModeActive() || Capacitor.isNativePlatform()) {
+        const localData = runLocalProofreadAnalysis(textToScan);
+        setCorrections(localData.corrections);
+        setEngineSource('rules');
+        setHasScanned(true);
+        return;
+      }
+
       const response = await fetch('/api/proofread', {
         method: 'POST',
         headers: {
@@ -77,16 +88,17 @@ export const ArabicProofreaderModal: React.FC<ArabicProofreaderModalProps> = ({
       });
 
       if (!response.ok) {
-        throw new Error('تعذر إتمام الفحص اللغوي');
+        throw new Error('fallback');
       }
 
       const data = await response.json();
       setCorrections(data.corrections || []);
       setEngineSource(data.source || 'gemini');
       setHasScanned(true);
-    } catch (err: any) {
-      console.error('Proofread fetch error:', err);
-      setErrorMessage(err.message || 'حدث خطأ أثناء الفحص');
+    } catch {
+      const localData = runLocalProofreadAnalysis(textToScan);
+      setCorrections(localData.corrections);
+      setEngineSource('rules');
       setHasScanned(true);
     } finally {
       setIsLoading(false);

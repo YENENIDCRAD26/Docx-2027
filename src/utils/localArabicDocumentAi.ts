@@ -1,5 +1,10 @@
 import { ARABIC_PROOFREADING_MAP, checkTextSpelling } from './spellChecker';
 import { plainTextToPrintHtml, sanitizeAiPrintHtml } from './aiHtmlSanitizer';
+import {
+  correctArabicNumbersAndAmounts,
+  formatHtmlWithPaperLayout,
+  stripRandomKashidaAndNormalizeArabic,
+} from './paperDimensions';
 
 export type LocalWordAiAction =
   | 'rewrite'
@@ -13,6 +18,12 @@ export type LocalWordAiAction =
   | 'tashkeel'
   | 'summarize'
   | 'expand'
+  | 'correct_numbers'
+  | 'excel_formula'
+  | 'excel_explain_formula'
+  | 'excel_clean_data'
+  | 'excel_smart_fill'
+  | 'excel_analyze'
   | 'draft'
   | 'continue'
   | 'extract'
@@ -515,13 +526,14 @@ function enhanceArabicText(
     .map((l) => l.trim())
     .filter(Boolean)
     .map((line) => {
+      // حماية الترقيم الهرمي (1 -، 2 -، أولاً، ثانياً) بدلاً من تغييره
       let out = line
-        .replace(/^(\d+)\s*[-–)]\s*/, '$1. ')
-        .replace(/^[-*]\s+/, '• ');
+        .replace(/^([0-9٠-٩]{1,3})\s*-\s*(?=\S)/, '$1 - ')
+        .replace(/^\*\s+/, '• ');
       if (
         out.length > 20 &&
         !/[.!؟:»)]$/.test(out) &&
-        !/^(بسم الله|الموضوع|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|التاريخ|السلام عليكم)/.test(out)
+        !/^(بسم الله|الموضوع|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|التاريخ|السلام عليكم|[0-9٠-٩]{1,3}\s*[-–.])/.test(out)
       ) {
         out += '.';
       }
@@ -538,18 +550,17 @@ function formatArabicParagraphs(raw: string): string {
   const { correctedText } = proofreadArabicText(raw);
   if (!correctedText.trim()) return '';
 
-  // Normalize line breaks and isolate structural headers / salutations / closings
-  let working = correctedText
+  // عزل العناوين والبسملة والخاتمة مع حماية الترقيم الهرمي (أولاً، ثانياً، 1 -، 2 -) وعدم دمج أي فقرتين
+  const working = correctedText
     .replace(/\r\n/g, '\n')
     .replace(/(بسم الله الرحمن الرحيم)\s*/g, '$1\n\n')
     .replace(/(السلام عليكم ورحمة الله وبركاته[،,؛]*)\s*/g, '$1\n\n')
     .replace(/\s*(الموضوع\s*:)/g, '\n\n$1')
     .replace(/\s*(التاريخ\s*:)/g, '\n\n$1')
-    .replace(/\s*((?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً)\s*:)/g, '\n\n$1')
+    .replace(/\s+((?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|سابعاً|ثامناً)\s*[:：])/g, '\n\n$1')
     .replace(/\s+(والله ولي التوفيق[،,؛.]*)/g, '\n\n$1')
     .replace(/\s+(وتفضلوا بقبول[^\n]*)/g, '\n\n$1');
 
-  // Split overly long monolithic paragraphs cleanly on sentence + transition boundaries
   const rawParagraphs = working
     .split(/\n+/)
     .map((p) => p.trim())
@@ -558,12 +569,12 @@ function formatArabicParagraphs(raw: string): string {
   const formattedParagraphs: string[] = [];
 
   for (const para of rawParagraphs) {
-    // Standardize list prefixes first
+    // حماية الترقيم الهرمي (1 -، 2 -، 1.، •) كما هو دون مسح أو تحويل قسري
     const normalizedPara = para
-      .replace(/^(\d+)\s*[-–)]\s*/, '$1. ')
-      .replace(/^[-*]\s+/, '• ');
+      .replace(/^([0-9٠-٩]{1,3})\s*-\s*(?=\S)/, '$1 - ')
+      .replace(/^\*\s+/, '• ');
 
-    if (normalizedPara.length > 220 && !/^(\d+\.|•)/.test(normalizedPara)) {
+    if (normalizedPara.length > 260 && !/^([0-9٠-٩]+\s*[-–.)]|•)/.test(normalizedPara)) {
       const splitPara = normalizedPara
         .replace(
           /([.؟!])\s+(?=(?:حيث إن|كما أن|وبناءً عليه|وبناءً على|تأسيساً على|وعليه|فضلاً عن|من جهة أخرى|وفي الختام|علاوة على ذلك|إلا أن|غير أن|وفيما يتعلق))/g,
@@ -577,7 +588,7 @@ function formatArabicParagraphs(raw: string): string {
         if (
           part.length > 18 &&
           !/[.!؟:»)]$/.test(part) &&
-          !/^(بسم الله|الموضوع|التاريخ|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً)/.test(part)
+          !/^(بسم الله|الموضوع|التاريخ|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|[0-9٠-٩]{1,3}\s*[-–.])/.test(part)
         ) {
           part += '.';
         }
@@ -588,7 +599,7 @@ function formatArabicParagraphs(raw: string): string {
       if (
         cleanPara.length > 22 &&
         !/[.!؟:»)]$/.test(cleanPara) &&
-        !/^(بسم الله|الموضوع|التاريخ|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً)/.test(cleanPara)
+        !/^(بسم الله|الموضوع|التاريخ|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|[0-9٠-٩]{1,3}\s*[-–.])/.test(cleanPara)
       ) {
         cleanPara += '.';
       }
@@ -995,8 +1006,14 @@ function processLocalWordAiRaw(req: LocalWordAiRequest): LocalWordAiResponse {
         };
       }
       const enhanced = enhanceArabicText(targetText, style);
+      const layoutHtml = formatHtmlWithPaperLayout(enhanced.result, {
+        alignment: 'justify',
+        lineSpacing: 1.6,
+        applyUnifiedPreset: true,
+      }).html;
       return {
         result: enhanced.result,
+        resultHtml: layoutHtml,
         action: 'enhance_text',
         metadata: {
           engine: 'builtin',
@@ -1019,27 +1036,39 @@ function processLocalWordAiRaw(req: LocalWordAiRequest): LocalWordAiResponse {
         };
       }
       const formatted = formatArabicParagraphs(targetText);
+      const layoutFormatted = formatHtmlWithPaperLayout(formatted, {
+        alignment: 'justify',
+        lineSpacing: 1.6,
+        applyUnifiedPreset: true,
+      });
       return {
-        result: formatted,
+        result: layoutFormatted.text || formatted,
+        resultHtml: layoutFormatted.html,
         action: 'format_paragraphs',
         metadata: {
           engine: 'builtin',
-          summaryNote: 'تم تحسين وتنسيق الفقرات وتنظيم الفواصل والترقيم بنجاح ✓',
+          summaryNote: 'تم تحسين وضع الفقرات وعزل حدودها بالحزمة الافتراضية الموحدة ✓',
         },
       };
     }
 
     case 'proofread': {
       const proof = proofreadArabicText(targetText);
+      const layoutHtml = formatHtmlWithPaperLayout(proof.correctedText, {
+        alignment: 'justify',
+        lineSpacing: 1.6,
+        applyUnifiedPreset: true,
+      }).html;
       return {
         result: proof.correctedText,
+        resultHtml: layoutHtml,
         action: 'proofread',
         metadata: {
           engine: 'builtin',
           correctionsCount: proof.correctionsCount,
           summaryNote:
             proof.correctionsCount > 0
-              ? `تم تدقيق وتصحيح ${proof.correctionsCount} موضعاً (${proof.notes.slice(0, 3).join('، ')})`
+              ? `تم التدقيق اللغوي والقانوني وتصحيح ${proof.correctionsCount} موضعاً (${proof.notes.slice(0, 3).join('، ')})`
               : 'النص سليم لغوياً وإملائياً وتم توحيد علامات الترقيم',
         },
       };
@@ -1077,6 +1106,20 @@ function processLocalWordAiRaw(req: LocalWordAiRequest): LocalWordAiResponse {
         result: expandArabicText(targetText),
         action: 'expand',
         metadata: { engine: 'builtin', summaryNote: 'تم توسيع الفقرات وتدعيم الترابط السياقي' },
+      };
+    }
+
+    case 'correct_numbers': {
+      const { text: corrText, html: corrHtml, correctionsCount } = correctArabicNumbersAndAmounts(targetText);
+      return {
+        result: corrText,
+        resultHtml: corrHtml,
+        action: 'correct_numbers',
+        metadata: {
+          engine: 'builtin',
+          correctionsCount,
+          summaryNote: `تم تصحيح وتنسيق الأرقام والمبالغ المالية والترقيم (${correctionsCount} تعديل) مع الحفاظ على اتجاه RTL ✓`,
+        },
       };
     }
 
@@ -1122,7 +1165,7 @@ function processLocalWordAiRaw(req: LocalWordAiRequest): LocalWordAiResponse {
           metadata: { engine: 'builtin', summaryNote: 'أدخل أو حدد نصاً لتنظيف المسافات الزائدة' },
         };
       }
-      const cleaned = targetText
+      const cleaned = stripRandomKashidaAndNormalizeArabic(targetText)
         .replace(/\r\n/g, '\n')
         .replace(/\u00A0/g, ' ')
         .replace(/[ \t\u200B\u200C\u200D]{2,}/g, ' ')
@@ -1135,7 +1178,23 @@ function processLocalWordAiRaw(req: LocalWordAiRequest): LocalWordAiResponse {
         action: 'clean_spaces',
         metadata: {
           engine: 'builtin',
-          summaryNote: 'تم تنظيف المسافات الزائدة وتوحيد التباعد مع الحفاظ على الفقرات ✓',
+          summaryNote: 'تم تنظيف المسافات الزائدة وإزالة الكشيدة العشوائية وتوحيد التباعد ✓',
+        },
+      };
+    }
+
+    case 'excel_formula':
+    case 'excel_explain_formula':
+    case 'excel_clean_data':
+    case 'excel_smart_fill':
+    case 'excel_analyze': {
+      const cleaned = stripRandomKashidaAndNormalizeArabic(targetText);
+      return {
+        result: cleaned,
+        action: req.action,
+        metadata: {
+          engine: 'builtin',
+          summaryNote: 'تمت معالجة بيانات الجدول محلياً بسرعة فورية ✓',
         },
       };
     }

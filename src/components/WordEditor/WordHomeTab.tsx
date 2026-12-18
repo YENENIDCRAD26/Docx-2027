@@ -36,7 +36,10 @@ import {
   Heading1,
   Heading2,
   Heading3,
-  Clock
+  Clock,
+  SpellCheck,
+  BookOpen,
+  Trash2
 } from 'lucide-react';
 import { WordDocumentState } from '../../types';
 import { 
@@ -58,7 +61,13 @@ import {
   ensureDocumentFontsLoaded,
 } from '../../utils/paperDimensions';
 import { isHandwritingFontFamily } from '../../utils/excelCalculations';
-import { normalizeEditorListsDirection } from '../../utils/wordHtmlNormalizer';
+import { normalizeEditorListsDirection, stripSpellcheckMarkupFromHtml } from '../../utils/wordHtmlNormalizer';
+import {
+  getUserDictionaryWords,
+  addWordToDictionary,
+  removeWordFromDictionary,
+  clearUserDictionary,
+} from '../../utils/spellChecker';
 import {
   RecentFontEntry,
   buildRecentFontKey,
@@ -69,6 +78,21 @@ import {
 } from '../../utils/recentFonts';
 
 export const FONT_GROUPS = [
+  {
+    category: '⚖️ الخطوط الرسمية والقضائية والتراثية (النسخ، الرقعة، الديواني)',
+    fonts: [
+      { name: 'النسخ الأصيل الأميري — عادي (Amiri)', shortName: 'الأميري (النسخ الرسمي)', value: "'Amiri', serif", sample: 'بسم الله الرحمن الرحيم — عريضة دعوى', weight: '400', tag: 'نسخ رسمي' },
+      { name: 'النسخ الأصيل الأميري — عريض (Amiri Bold)', shortName: 'الأميري عريض', value: "'Amiri', serif", sample: 'محكمة القفر الابتدائية — حكم قضائي', weight: '700', tag: 'عناوين رسمية' },
+      { name: 'نسخ طباعي واضح (Noto Naskh Arabic)', shortName: 'نسخ نوتو الرسمي', value: "'Noto Naskh Arabic', serif", sample: 'نص قانوني واضح ومتوازن التشكيل', weight: '400', tag: 'نسخ طباعي' },
+      { name: 'نسخ طباعي متوسط السماكة (Noto Naskh Medium)', shortName: 'نسخ نوتو متوسط', value: "'Noto Naskh Arabic', serif", sample: 'ثانياً: في التكييف القانوني للنزاع', weight: '500', tag: 'متوسط 500' },
+      { name: 'النسخ العربي التقليدي (Traditional Arabic)', shortName: 'النسخ التقليدي', value: "'Traditional Arabic', 'Amiri', serif", sample: 'المادة (172) من قانون المرافعات', weight: '400', tag: 'معتمد رسمي' },
+      { name: 'الرقعة الرسمية الحرة (Aref Ruqaa)', shortName: 'خط الرقعة', value: "'Aref Ruqaa', serif", sample: 'والله ولي التوفيق،،، التوقيع المعتمد', weight: '400', tag: 'رقعة' },
+      { name: 'رقعة الحبر السائل (Aref Ruqaa Ink)', shortName: 'رقعة الحبر', value: "'Aref Ruqaa Ink', 'Aref Ruqaa', serif", sample: 'مذكرة ومخطوطة بحبر القصبة', weight: '400', tag: 'رقعة حبر' },
+      { name: 'الخط الديواني الرسمي (Lateef)', shortName: 'الخط الديواني', value: "'Lateef', cursive, serif", sample: 'ديوان المظالم والمراسلات الرسمية', weight: '400', tag: 'ديواني' },
+      { name: 'الديواني الجلي (Rakkas)', shortName: 'الديواني الجلي', value: "'Rakkas', 'Lateef', cursive", sample: 'شعار الديوان والبسملة الرسمية', weight: '700', tag: 'ديواني جلي' },
+      { name: 'شهرزاد المحقق للتشكيل (Scheherazade New)', shortName: 'شهرزاد المحقق', value: "'Scheherazade New', serif", sample: 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ', weight: '400', tag: 'تشكيل كامل' },
+    ]
+  },
   {
     category: '✍️ الخطوط اليدوية الحقيقية (كتابة طبيعية بالقلم والحبر)',
     isHandwritingSection: true,
@@ -355,6 +379,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     | 'highlight'
     | 'tashkeel'
     | 'lineSpacing'
+    | 'letterSpacing'
+    | 'wordSpacing'
     | 'firstLineIndent'
     | 'textEffects'
     | 'paragraphShading'
@@ -364,12 +390,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     | 'pasteMenu'
     | 'underlineStyles'
     | 'numberingStyles'
-    | 'extraSpaces';
+    | 'extraSpaces'
+    | 'spellCheckDict';
 
   const [activeDropdown, setActiveDropdown] = useState<ActiveDropdownType>(null);
   const [dropdownCoords, setDropdownCoords] = useState<{ top?: number; bottom?: number; right: number; maxHeight?: number }>({ top: 0, right: 0 });
   const [spaceCleanupStatus, setSpaceCleanupStatus] = useState<string | null>(null);
   const [spaceCleanupScopeHint, setSpaceCleanupScopeHint] = useState<'selection' | 'document'>('document');
+  const [userDictWords, setUserDictWords] = useState<string[]>(() => getUserDictionaryWords());
+  const [newDictWord, setNewDictWord] = useState<string>('');
 
   // Tracking current selection formatting for ribbon highlighting
   const [activeDirection, setActiveDirection] = useState<'rtl' | 'ltr'>(docState.direction || 'rtl');
@@ -427,40 +456,42 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     if (str === 'bold') return '700';
     const num = parseInt(str, 10);
     if (!isNaN(num)) {
-      if (num <= 350) return '300';
-      if (num <= 450) return '400';
-      if (num <= 550) return '500';
-      if (num <= 650) return '600';
-      if (num <= 750) return '700';
-      if (num <= 850) return '800';
-      return '900';
+      const clamped = Math.max(300, Math.min(900, num));
+      const snapped = Math.round(clamped / 50) * 50;
+      return String(snapped);
     }
     return '400';
   };
 
   const getWeightLabel = (weightVal: string): string => {
-    const norm = normalizeWeightValue(weightVal);
-    return FONT_WEIGHT_OPTIONS.find((w) => w.value === norm)?.label || 'عادي';
+    const num = parseInt(normalizeWeightValue(weightVal), 10) || 400;
+    if (num <= 350) return 'خفيف';
+    if (num <= 450) return 'عادي';
+    if (num <= 550) return 'متوسط';
+    if (num <= 650) return 'شبه عريض';
+    if (num <= 750) return 'عريض';
+    if (num <= 850) return 'سميك جداً';
+    return 'فائق السماكة';
   };
 
-  // Helper: compute weight styles with real font-variation-settings and calibrated optical stroke balance for Arabic typography
+  // Helper: compute weight styles with real font-variation-settings and gentle optical balance that keeps diacritics crisp
   const getWeightStyles = (weight: string) => {
     const norm = normalizeWeightValue(weight);
     const num = parseInt(norm, 10);
     const variation = `'wght' ${num}`;
     let stroke = '';
-    if (num <= 400) {
+    if (num <= 450) {
       stroke = '';
-    } else if (num === 500) {
-      stroke = '0.12px currentColor';
-    } else if (num === 600) {
+    } else if (num <= 550) {
+      stroke = '0.08px currentColor';
+    } else if (num <= 650) {
+      stroke = '0.16px currentColor';
+    } else if (num <= 750) {
       stroke = '0.24px currentColor';
-    } else if (num === 700) {
-      stroke = '0.36px currentColor';
-    } else if (num === 800) {
-      stroke = '0.54px currentColor';
-    } else if (num >= 900) {
-      stroke = '0.74px currentColor';
+    } else if (num <= 850) {
+      stroke = '0.34px currentColor';
+    } else {
+      stroke = '0.46px currentColor';
     }
     return {
       fontWeight: norm,
@@ -484,21 +515,40 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
   const [fontScope, setFontScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
   const [fontWeightScope, setFontWeightScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
+  const [letterSpacingScope, setLetterSpacingScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
+  const [wordSpacingScope, setWordSpacingScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
   const [fontSearchQuery, setFontSearchQuery] = useState<string>('');
   const [recentFonts, setRecentFonts] = useState<RecentFontEntry[]>(() => loadRecentFonts());
   const [activeCaretFontFamily, setActiveCaretFontFamily] = useState<string>(docState.fontFamily || "'Amiri', serif");
-  const [activeCaretFontWeight, setActiveCaretFontWeight] = useState<string>(docState.isBold ? '700' : '400');
+  const [activeCaretFontWeight, setActiveCaretFontWeight] = useState<string>(
+    normalizeWeightValue(docState.fontWeight || (docState.isBold ? '700' : '400'))
+  );
   const [activeCaretFontSize, setActiveCaretFontSize] = useState<number>(docState.fontSize || 14);
+  const [activeCaretLetterSpacing, setActiveCaretLetterSpacing] = useState<{ value: number; unit: 'px' | 'em' }>({
+    value: docState.letterSpacing ?? 0,
+    unit: docState.letterSpacingUnit === 'em' ? 'em' : 'px',
+  });
+  const [activeCaretWordSpacing, setActiveCaretWordSpacing] = useState<{ value: number; unit: 'px' | 'em' | 'pt' }>({
+    value: docState.wordSpacing ?? 0,
+    unit: docState.wordSpacingUnit || ((docState.wordSpacing ?? 0) !== 0 ? 'pt' : 'px'),
+  });
 
   useEffect(() => {
     const handleSyncRecent = () => {
       setRecentFonts(loadRecentFonts());
     };
+    const handleSyncDictionary = () => {
+      setUserDictWords(getUserDictionaryWords());
+    };
     window.addEventListener(RECENT_FONTS_UPDATED_EVENT, handleSyncRecent);
+    window.addEventListener('custom-arabic-dictionary-updated', handleSyncDictionary);
     window.addEventListener('storage', handleSyncRecent);
+    window.addEventListener('storage', handleSyncDictionary);
     return () => {
       window.removeEventListener(RECENT_FONTS_UPDATED_EVENT, handleSyncRecent);
+      window.removeEventListener('custom-arabic-dictionary-updated', handleSyncDictionary);
       window.removeEventListener('storage', handleSyncRecent);
+      window.removeEventListener('storage', handleSyncDictionary);
     };
   }, []);
 
@@ -513,6 +563,27 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       setActiveCaretFontSize(docState.fontSize);
     }
   }, [docState.fontSize]);
+
+  useEffect(() => {
+    const resolvedDocWeight = normalizeWeightValue(
+      docState.fontWeight || (docState.isBold ? '700' : '400')
+    );
+    setActiveCaretFontWeight(resolvedDocWeight);
+  }, [docState.fontWeight, docState.isBold]);
+
+  useEffect(() => {
+    setActiveCaretLetterSpacing({
+      value: Number.isFinite(Number(docState.letterSpacing)) ? Number(docState.letterSpacing) : 0,
+      unit: docState.letterSpacingUnit === 'em' ? 'em' : 'px',
+    });
+  }, [docState.letterSpacing, docState.letterSpacingUnit]);
+
+  useEffect(() => {
+    const rawWs = Number.isFinite(Number(docState.wordSpacing)) ? Number(docState.wordSpacing) : 0;
+    const unitWs: 'px' | 'em' | 'pt' =
+      docState.wordSpacingUnit || (rawWs !== 0 ? 'pt' : 'px');
+    setActiveCaretWordSpacing({ value: rawWs, unit: unitWs });
+  }, [docState.wordSpacing, docState.wordSpacingUnit]);
 
   const findFontCatalogEntry = (familyValue: string, weightHint?: string) => {
     const targetKey = buildRecentFontKey(familyValue, weightHint);
@@ -797,6 +868,27 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             setActiveDirection((prev) => (prev === dir ? prev : dir));
           }
         }
+
+        // Sync inline letterSpacing & wordSpacing if explicitly styled on caret element or block
+        const parseCssSpacing = (raw: string | undefined) => {
+          if (!raw || raw === 'normal') return null;
+          const m = raw.trim().match(/^(-?[\d.]+)\s*(px|em|pt)$/i);
+          if (!m) return null;
+          const num = parseFloat(m[1]);
+          if (!Number.isFinite(num)) return null;
+          return { value: num, unit: m[2].toLowerCase() as 'px' | 'em' | 'pt' };
+        };
+        const inlineLetterSp = parseCssSpacing(caretEl.style?.letterSpacing || block?.style?.letterSpacing);
+        if (inlineLetterSp) {
+          setActiveCaretLetterSpacing({
+            value: inlineLetterSp.value,
+            unit: inlineLetterSp.unit === 'em' ? 'em' : 'px',
+          });
+        }
+        const inlineWordSp = parseCssSpacing(caretEl.style?.wordSpacing || block?.style?.wordSpacing);
+        if (inlineWordSp) {
+          setActiveCaretWordSpacing(inlineWordSp);
+        }
       }
     };
 
@@ -980,7 +1072,13 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     }
 
     // Smart scope auto-detection: all-selected -> 'wholeDoc', selected text -> 'selected', caret -> 'paragraph'
-    if (id === 'fontFamily' || id === 'fontWeight' || id === 'fontSize') {
+    if (
+      id === 'fontFamily' ||
+      id === 'fontWeight' ||
+      id === 'fontSize' ||
+      id === 'letterSpacing' ||
+      id === 'wordSpacing'
+    ) {
       const allSel = isAllDocSelected();
       const sel = window.getSelection();
       const hasSel = (sel && sel.rangeCount > 0 && !sel.isCollapsed) || (savedSelectionRef.current && !savedSelectionRef.current.collapsed);
@@ -991,6 +1089,10 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         setFontWeightScope(detected);
       } else if (id === 'fontSize') {
         setFontSizeScope(detected);
+      } else if (id === 'letterSpacing') {
+        setLetterSpacingScope(detected);
+      } else if (id === 'wordSpacing') {
+        setWordSpacingScope(detected);
       }
     }
 
@@ -1017,13 +1119,13 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     setActiveDropdown(id);
   };
 
-  // Helper to get full multi-page document HTML
+  // Helper to get full multi-page document HTML (stripping temporary spellcheck highlight wrappers)
   const getFullDocHtml = () => {
     const liveDoc = getLatestDocState ? getLatestDocState() : docState;
     const pages = Array.from(document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]'));
     if (pages.length === 0) {
       const single = document.getElementById('word-body-editable');
-      return single ? single.innerHTML : liveDoc.contentHtml;
+      return stripSpellcheckMarkupFromHtml(single ? single.innerHTML : liveDoc.contentHtml);
     }
     const metrics = calculateUnifiedPaperDimensionsAndScale(liveDoc);
     const currentMeta = calculateUnifiedDocumentPagesWithMeta(liveDoc.contentHtml, metrics);
@@ -1034,7 +1136,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       const attr = p.getAttribute('data-page-index');
       const idx = attr !== null ? parseInt(attr, 10) : domIdx;
       if (!Number.isNaN(idx)) {
-        mountedByIdx.set(idx, clone.innerHTML);
+        mountedByIdx.set(idx, stripSpellcheckMarkupFromHtml(clone.innerHTML));
       }
     });
     const total = Math.max(currentMeta.pages.length, pages.length);
@@ -1042,7 +1144,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     for (let i = 0; i < total; i++) {
       chunks.push(mountedByIdx.get(i) ?? currentMeta.pages[i] ?? '<p><br></p>');
     }
-    return reassembleLinkedDocumentHtml(chunks, currentMeta.manualBreakAfter, MANUAL_PAGE_BREAK_HTML);
+    return stripSpellcheckMarkupFromHtml(
+      reassembleLinkedDocumentHtml(chunks, currentMeta.manualBreakAfter, MANUAL_PAGE_BREAK_HTML)
+    );
   };
 
   const isAllDocSelected = (): boolean =>
@@ -1327,7 +1431,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   // Helper: apply an inline CSS property cleanly across single-line OR multi-paragraph selections
   const applyInlineStyleToRange = (
     effectiveRange: Range,
-    prop: 'fontFamily' | 'fontWeight' | 'fontSize',
+    prop: 'fontFamily' | 'fontWeight' | 'fontSize' | 'letterSpacing' | 'wordSpacing',
     value: string
   ) => {
     const sel = window.getSelection();
@@ -1351,6 +1455,10 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         } else if (prop === 'fontSize') {
           child.style.fontSize = '';
           if (child.tagName === 'FONT') child.removeAttribute('size');
+        } else if (prop === 'letterSpacing') {
+          child.style.letterSpacing = '';
+        } else if (prop === 'wordSpacing') {
+          child.style.wordSpacing = '';
         } else {
           if (child.tagName === 'STRONG' || child.tagName === 'B') {
             child.style.fontWeight = 'inherit';
@@ -1372,6 +1480,10 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         span.style.fontFamily = value;
       } else if (prop === 'fontSize') {
         span.style.fontSize = value;
+      } else if (prop === 'letterSpacing') {
+        span.style.letterSpacing = value;
+      } else if (prop === 'wordSpacing') {
+        span.style.wordSpacing = value;
       } else {
         applyWeightToElement(span, value);
       }
@@ -1449,6 +1561,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       ) {
         if (prop === 'fontFamily') parent.style.fontFamily = value;
         else if (prop === 'fontSize') parent.style.fontSize = value;
+        else if (prop === 'letterSpacing') parent.style.letterSpacing = value;
+        else if (prop === 'wordSpacing') parent.style.wordSpacing = value;
         else applyWeightToElement(parent, value);
         createdSpans.push(parent);
       } else {
@@ -1456,6 +1570,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         span.setAttribute('data-inline-styled', 'true');
         if (prop === 'fontFamily') span.style.fontFamily = value;
         else if (prop === 'fontSize') span.style.fontSize = value;
+        else if (prop === 'letterSpacing') span.style.letterSpacing = value;
+        else if (prop === 'wordSpacing') span.style.wordSpacing = value;
         else applyWeightToElement(span, value);
         targetText.parentNode?.insertBefore(span, targetText);
         span.appendChild(targetText);
@@ -1541,7 +1657,12 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       if (optionalWeight) setActiveCaretFontWeight(normalizeWeightValue(optionalWeight));
       onUpdateDoc({
         fontFamily: familyValue,
-        ...(optionalWeight ? { isBold: Number(optionalWeight) >= 600 } : {}),
+        ...(optionalWeight
+          ? {
+              fontWeight: normalizeWeightValue(optionalWeight),
+              isBold: Number(optionalWeight) >= 600,
+            }
+          : {}),
         contentHtml: getFullDocHtml(),
       });
     } else if (scope === 'paragraph') {
@@ -1650,6 +1771,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       });
       setActiveCaretFontWeight(normalizedWeight);
       onUpdateDoc({
+        fontWeight: normalizedWeight,
         isBold: Number(normalizedWeight) >= 600,
         contentHtml: getFullDocHtml(),
       });
@@ -1738,11 +1860,123 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
     const weights = FONT_WEIGHT_OPTIONS.map((w) => w.value);
     const currentNorm = normalizeWeightValue(activeCaretFontWeight);
-    const idx = Math.max(0, weights.indexOf(currentNorm));
-    const nextIdx = Math.max(0, Math.min(weights.length - 1, idx + delta));
+    const nearestIdx = weights.reduce(
+      (best, w, i) =>
+        Math.abs(parseInt(w, 10) - parseInt(currentNorm, 10)) <
+        Math.abs(parseInt(weights[best], 10) - parseInt(currentNorm, 10))
+          ? i
+          : best,
+      0
+    );
+    const nextIdx = Math.max(0, Math.min(weights.length - 1, nearestIdx + delta));
 
     const targetScope = (fontWeightScope === 'wholeDoc' || isAllDocSelected()) ? 'wholeDoc' : (hasSelection ? 'selected' : 'paragraph');
     applyFontWeight(weights[nextIdx], targetScope);
+  };
+
+  // Apply Letter Spacing (تباعد الأحرف) or Word Spacing (تباعد الكلمات) to selection, paragraph, or whole document
+  const applyTypographySpacing = (
+    kind: 'letterSpacing' | 'wordSpacing',
+    rawValue: number,
+    unit: 'px' | 'em' | 'pt',
+    explicitScope?: 'selected' | 'paragraph' | 'wholeDoc'
+  ) => {
+    const cleanVal = Math.round(rawValue * 100) / 100;
+    const cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
+    const allSelected = isAllDocSelected();
+    let scope =
+      explicitScope ||
+      (allSelected ? 'wholeDoc' : kind === 'letterSpacing' ? letterSpacingScope : wordSpacingScope);
+
+    restoreSelection();
+    const sel = window.getSelection();
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
+
+    if (!explicitScope && allSelected) {
+      scope = 'wholeDoc';
+    } else if (scope === 'selected' && !hasSelection) {
+      scope = 'paragraph';
+    }
+
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+
+    if (scope === 'wholeDoc') {
+      allEditors.forEach((ed) => {
+        if (kind === 'letterSpacing') {
+          ed.style.letterSpacing = cssVal;
+        } else {
+          ed.style.wordSpacing = cssVal;
+        }
+        ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
+          if (el.style) {
+            if (kind === 'letterSpacing' && el.style.letterSpacing) el.style.letterSpacing = '';
+            if (kind === 'wordSpacing' && el.style.wordSpacing) el.style.wordSpacing = '';
+          }
+        });
+      });
+
+      if (kind === 'letterSpacing') {
+        const lsUnit: 'px' | 'em' = unit === 'em' ? 'em' : 'px';
+        setActiveCaretLetterSpacing({ value: cleanVal, unit: lsUnit });
+        onUpdateDoc({
+          letterSpacing: cleanVal,
+          letterSpacingUnit: lsUnit,
+          contentHtml: getFullDocHtml(),
+        });
+      } else {
+        const wsUnit: 'px' | 'em' | 'pt' = unit === 'em' || unit === 'pt' ? unit : 'px';
+        setActiveCaretWordSpacing({ value: cleanVal, unit: wsUnit });
+        onUpdateDoc({
+          wordSpacing: cleanVal,
+          wordSpacingUnit: wsUnit,
+          contentHtml: getFullDocHtml(),
+        });
+      }
+    } else if (scope === 'paragraph') {
+      const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+      if (targetBlocks.length > 0) {
+        targetBlocks.forEach((blk) => {
+          if (kind === 'letterSpacing') blk.style.letterSpacing = cssVal;
+          else blk.style.wordSpacing = cssVal;
+          blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+            if (child.style) {
+              if (kind === 'letterSpacing' && child.style.letterSpacing) child.style.letterSpacing = '';
+              if (kind === 'wordSpacing' && child.style.wordSpacing) child.style.wordSpacing = '';
+            }
+          });
+        });
+      } else {
+        allEditors.forEach((ed) => {
+          if (kind === 'letterSpacing') ed.style.letterSpacing = cssVal;
+          else ed.style.wordSpacing = cssVal;
+        });
+      }
+      if (kind === 'letterSpacing') {
+        setActiveCaretLetterSpacing({ value: cleanVal, unit: unit === 'em' ? 'em' : 'px' });
+      } else {
+        setActiveCaretWordSpacing({ value: cleanVal, unit });
+      }
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+    } else if (hasSelection && effectiveRange) {
+      applyInlineStyleToRange(effectiveRange, kind, cssVal);
+      if (kind === 'letterSpacing') {
+        setActiveCaretLetterSpacing({ value: cleanVal, unit: unit === 'em' ? 'em' : 'px' });
+      } else {
+        setActiveCaretWordSpacing({ value: cleanVal, unit });
+      }
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+    }
+
+    const activeEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+      document.getElementById('word-body-editable');
+    if (activeEditor) {
+      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    dispatchReflow();
   };
 
   const [fontSizeScope, setFontSizeScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('selected');
@@ -2320,7 +2554,16 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
-          onClick={() => {
+          onClick={async () => {
+            try {
+              if (navigator.clipboard?.readText) {
+                const text = await navigator.clipboard.readText();
+                if (text) {
+                  onExecCommand('insertText', text);
+                  return;
+                }
+              }
+            } catch {}
             onExecCommand('paste');
           }}
           className="flex items-center gap-1 px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-semibold text-slate-800 transition cursor-pointer"
@@ -2335,7 +2578,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           type="button"
           onMouseDown={handleBtnMouseDown}
           onClick={() => {
-            document.execCommand('cut');
+            try {
+              const sel = window.getSelection();
+              if (sel && sel.toString()) {
+                navigator.clipboard?.writeText(sel.toString());
+              }
+              document.execCommand('cut');
+            } catch {
+              onExecCommand('cut');
+            }
           }}
           className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
           title="قص النص المحدد (Ctrl+X)"
@@ -2347,12 +2598,17 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
-          onClick={() => {
-            const sel = window.getSelection();
-            if (sel && sel.toString()) {
-              navigator.clipboard?.writeText(sel.toString());
-            } else {
-              document.execCommand('copy');
+          onClick={async () => {
+            try {
+              const sel = window.getSelection();
+              const text = sel ? sel.toString() : '';
+              if (text) {
+                await navigator.clipboard?.writeText(text);
+              } else {
+                document.execCommand('copy');
+              }
+            } catch {
+              onExecCommand('copy');
             }
           }}
           className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
@@ -2870,26 +3126,54 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   </button>
                 </div>
 
-                {/* Quick Step Buttons */}
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    onMouseDown={handleBtnMouseDown}
-                    onClick={() => stepFontWeight(-1)}
-                    className="py-1 px-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer active:scale-95"
-                    title="تقليل سماكة الخط (أرفع −)"
-                  >
-                    أرفع −
-                  </button>
-                  <button
-                    type="button"
-                    onMouseDown={handleBtnMouseDown}
-                    onClick={() => stepFontWeight(1)}
-                    className="py-1 px-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer active:scale-95"
-                    title="زيادة سماكة الخط (أسمك +)"
-                  >
-                    أسمك +
-                  </button>
+                {/* Fine Granular Weight Slider & Numeric Stepper (300 - 900) */}
+                <div className="bg-slate-50/90 border border-slate-200/80 rounded-lg p-1.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-600">تدرج رقمي دقيق (300–900):</span>
+                    <input
+                      type="number"
+                      min={300}
+                      max={900}
+                      step={50}
+                      value={parseInt(activeCaretFontWeight, 10) || 400}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        if (!Number.isNaN(val)) {
+                          applyFontWeight(String(Math.max(300, Math.min(900, val))), fontWeightScope);
+                        }
+                      }}
+                      className="w-14 text-center font-mono text-[10.5px] font-bold border border-slate-300 rounded px-1 py-0.5 bg-white text-slate-800"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={300}
+                    max={900}
+                    step={50}
+                    value={parseInt(activeCaretFontWeight, 10) || 400}
+                    onChange={(e) => applyFontWeight(e.target.value, fontWeightScope)}
+                    className="w-full h-1.5 accent-blue-600 cursor-pointer"
+                  />
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => stepFontWeight(-1)}
+                      className="py-1 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer active:scale-95"
+                      title="تقليل سماكة الخط (أرفع −)"
+                    >
+                      أرفع −
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => stepFontWeight(1)}
+                      className="py-1 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer active:scale-95"
+                      title="زيادة سماكة الخط (أسمك +)"
+                    >
+                      أسمك +
+                    </button>
+                  </div>
                 </div>
 
                 {/* Weight Scale List with Live Preview */}
@@ -3596,6 +3880,309 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
         <div className="w-px h-3.5 bg-sky-300/55" />
 
+        {/* Word Spacing (تباعد الكلمات) */}
+        <div className="relative inline-flex items-center h-full">
+          <button
+            type="button"
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => toggleDropdown('wordSpacing', e)}
+            className={`px-2 h-full rounded-md border flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer home-ribbon-trigger whitespace-nowrap ${
+              activeDropdown === 'wordSpacing' || activeCaretWordSpacing.value !== 0
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+            }`}
+            title="تباعد الكلمات (Word Spacing)"
+          >
+            <span>تباعد الكلمات</span>
+            <span className="font-mono text-[9.5px] bg-white/80 px-1 rounded border border-sky-200 text-sky-800">
+              {activeCaretWordSpacing.value === 0 ? '0' : `${activeCaretWordSpacing.value}${activeCaretWordSpacing.unit}`}
+            </span>
+            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+          </button>
+
+          {activeDropdown === 'wordSpacing' && (
+            <div
+              style={{
+                ...(dropdownCoords.top !== undefined
+                  ? { top: dropdownCoords.top }
+                  : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
+                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 260)),
+              }}
+              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[250px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+              dir="rtl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                <span className="font-bold text-slate-800 text-[11px]">تباعد الكلمات</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => applyTypographySpacing('wordSpacing', 0, activeCaretWordSpacing.unit, wordSpacingScope)}
+                  className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
+                >
+                  إعادة تعيين (0)
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 bg-slate-100 p-0.5 rounded-lg text-[9.5px] font-bold">
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => setWordSpacingScope('selected')}
+                  className={`py-0.5 rounded text-center cursor-pointer ${wordSpacingScope === 'selected' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
+                >
+                  المحدد
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => setWordSpacingScope('paragraph')}
+                  className={`py-0.5 rounded text-center cursor-pointer ${wordSpacingScope === 'paragraph' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
+                >
+                  الفقرة
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => setWordSpacingScope('wholeDoc')}
+                  className={`py-0.5 rounded text-center cursor-pointer ${wordSpacingScope === 'wholeDoc' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
+                >
+                  المستند
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onMouseDown={handleBtnMouseDown}
+                  onClick={() => {
+                    const step = activeCaretWordSpacing.unit === 'em' ? 0.05 : 1;
+                    applyTypographySpacing('wordSpacing', Math.max(-4, activeCaretWordSpacing.value - step), activeCaretWordSpacing.unit, wordSpacingScope);
+                  }}
+                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  step={activeCaretWordSpacing.unit === 'em' ? 0.05 : 0.5}
+                  min={-4}
+                  max={40}
+                  value={activeCaretWordSpacing.value}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value);
+                    if (Number.isFinite(n)) {
+                      applyTypographySpacing('wordSpacing', Math.max(-4, Math.min(40, n)), activeCaretWordSpacing.unit, wordSpacingScope);
+                    }
+                  }}
+                  className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded px-1 py-1 bg-white"
+                />
+                <button
+                  type="button"
+                  onMouseDown={handleBtnMouseDown}
+                  onClick={() => {
+                    const step = activeCaretWordSpacing.unit === 'em' ? 0.05 : 1;
+                    applyTypographySpacing('wordSpacing', Math.min(40, activeCaretWordSpacing.value + step), activeCaretWordSpacing.unit, wordSpacingScope);
+                  }}
+                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
+                >
+                  +
+                </button>
+                <select
+                  value={activeCaretWordSpacing.unit}
+                  onChange={(e) => {
+                    const nextUnit = e.target.value as 'px' | 'em' | 'pt';
+                    applyTypographySpacing('wordSpacing', activeCaretWordSpacing.value, nextUnit, wordSpacingScope);
+                  }}
+                  className="border border-slate-300 rounded px-1 py-1 text-[10.5px] font-bold bg-white cursor-pointer"
+                >
+                  <option value="px">px</option>
+                  <option value="pt">pt</option>
+                  <option value="em">em</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-100">
+                {[
+                  { label: 'عادي (0)', val: 0, unit: 'px' as const },
+                  { label: 'متوسط (2px)', val: 2, unit: 'px' as const },
+                  { label: 'مريح (4px)', val: 4, unit: 'px' as const },
+                  { label: 'واسع (6px)', val: 6, unit: 'px' as const },
+                  { label: '0.15em', val: 0.15, unit: 'em' as const },
+                  { label: '0.3em', val: 0.3, unit: 'em' as const },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyTypographySpacing('wordSpacing', preset.val, preset.unit, wordSpacingScope)}
+                    className={`py-1 px-1 rounded border text-[9.5px] font-bold cursor-pointer transition ${
+                      activeCaretWordSpacing.value === preset.val && activeCaretWordSpacing.unit === preset.unit
+                        ? 'bg-amber-100 border-amber-400 text-amber-950'
+                        : 'bg-slate-50 border-slate-200 hover:bg-sky-50 text-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Letter Spacing (تباعد الأحرف) */}
+        <div className="relative inline-flex items-center h-full">
+          <button
+            type="button"
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => toggleDropdown('letterSpacing', e)}
+            className={`px-2 h-full rounded-md border flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer home-ribbon-trigger whitespace-nowrap ${
+              activeDropdown === 'letterSpacing' || activeCaretLetterSpacing.value !== 0
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+            }`}
+            title="تباعد الأحرف (Letter Spacing) — افتراضي 0 لحفظ اتصال الحروف العربية"
+          >
+            <span>تباعد الأحرف</span>
+            <span className="font-mono text-[9.5px] bg-white/80 px-1 rounded border border-sky-200 text-sky-800">
+              {activeCaretLetterSpacing.value === 0 ? '0' : `${activeCaretLetterSpacing.value}${activeCaretLetterSpacing.unit}`}
+            </span>
+            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+          </button>
+
+          {activeDropdown === 'letterSpacing' && (
+            <div
+              style={{
+                ...(dropdownCoords.top !== undefined
+                  ? { top: dropdownCoords.top }
+                  : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
+                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 260)),
+              }}
+              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[250px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+              dir="rtl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                <span className="font-bold text-slate-800 text-[11px]">تباعد الأحرف</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => applyTypographySpacing('letterSpacing', 0, activeCaretLetterSpacing.unit, letterSpacingScope)}
+                  className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
+                >
+                  افتراضي (0 متصل)
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 bg-slate-100 p-0.5 rounded-lg text-[9.5px] font-bold">
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => setLetterSpacingScope('selected')}
+                  className={`py-0.5 rounded text-center cursor-pointer ${letterSpacingScope === 'selected' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
+                >
+                  المحدد
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => setLetterSpacingScope('paragraph')}
+                  className={`py-0.5 rounded text-center cursor-pointer ${letterSpacingScope === 'paragraph' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
+                >
+                  الفقرة
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => setLetterSpacingScope('wholeDoc')}
+                  className={`py-0.5 rounded text-center cursor-pointer ${letterSpacingScope === 'wholeDoc' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
+                >
+                  المستند
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onMouseDown={handleBtnMouseDown}
+                  onClick={() => {
+                    const step = activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.5;
+                    applyTypographySpacing('letterSpacing', Math.max(-2, activeCaretLetterSpacing.value - step), activeCaretLetterSpacing.unit, letterSpacingScope);
+                  }}
+                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
+                >
+                  −
+                </button>
+                <input
+                  type="number"
+                  step={activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.25}
+                  min={-2}
+                  max={20}
+                  value={activeCaretLetterSpacing.value}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value);
+                    if (Number.isFinite(n)) {
+                      applyTypographySpacing('letterSpacing', Math.max(-2, Math.min(20, n)), activeCaretLetterSpacing.unit, letterSpacingScope);
+                    }
+                  }}
+                  className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded px-1 py-1 bg-white"
+                />
+                <button
+                  type="button"
+                  onMouseDown={handleBtnMouseDown}
+                  onClick={() => {
+                    const step = activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.5;
+                    applyTypographySpacing('letterSpacing', Math.min(20, activeCaretLetterSpacing.value + step), activeCaretLetterSpacing.unit, letterSpacingScope);
+                  }}
+                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
+                >
+                  +
+                </button>
+                <select
+                  value={activeCaretLetterSpacing.unit}
+                  onChange={(e) => {
+                    const nextUnit = e.target.value === 'em' ? 'em' : 'px';
+                    applyTypographySpacing('letterSpacing', activeCaretLetterSpacing.value, nextUnit, letterSpacingScope);
+                  }}
+                  className="border border-slate-300 rounded px-1 py-1 text-[10.5px] font-bold bg-white cursor-pointer"
+                >
+                  <option value="px">px</option>
+                  <option value="em">em</option>
+                </select>
+              </div>
+
+              <div className="text-[9.5px] text-amber-800 bg-amber-50/80 border border-amber-200/70 rounded px-1.5 py-1 leading-snug">
+                القيمة 0 تحفظ اتصال الحروف العربية؛ التباعد الموجب يُنصح به للنصوص اللاتينية أو العناوين المتفرقة.
+              </div>
+
+              <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-100">
+                {[
+                  { label: 'متصل (0)', val: 0, unit: 'px' as const },
+                  { label: '0.5px', val: 0.5, unit: 'px' as const },
+                  { label: '1px', val: 1, unit: 'px' as const },
+                  { label: '2px', val: 2, unit: 'px' as const },
+                  { label: '0.05em', val: 0.05, unit: 'em' as const },
+                  { label: '0.1em', val: 0.1, unit: 'em' as const },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyTypographySpacing('letterSpacing', preset.val, preset.unit, letterSpacingScope)}
+                    className={`py-1 px-1 rounded border text-[9.5px] font-bold cursor-pointer transition ${
+                      activeCaretLetterSpacing.value === preset.val && activeCaretLetterSpacing.unit === preset.unit
+                        ? 'bg-amber-100 border-amber-400 text-amber-950'
+                        : 'bg-slate-50 border-slate-200 hover:bg-sky-50 text-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="w-px h-3.5 bg-sky-300/55" />
+
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
@@ -4095,6 +4682,132 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
         <div className="w-px h-3.5 bg-sky-300/55" />
 
+        {/* Live Spell Check Toggle & Custom Dictionary Manager */}
+        <div className="relative inline-flex items-center h-full gap-0.5">
+          <button
+            type="button"
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => onUpdateDoc({ spellCheckEnabled: docState.spellCheckEnabled === false })}
+            aria-pressed={docState.spellCheckEnabled !== false}
+            className={`flex items-center gap-1 px-2 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+              docState.spellCheckEnabled !== false
+                ? 'bg-gradient-to-b from-emerald-50 to-teal-100 text-emerald-950 border-emerald-400 font-bold shadow-2xs'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
+            }`}
+            title={
+              docState.spellCheckEnabled !== false
+                ? 'إيقاف التدقيق الإملائي التلقائي المباشر'
+                : 'تفعيل التدقيق الإملائي التلقائي المباشر'
+            }
+          >
+            <SpellCheck className={`w-3.5 h-3.5 ${docState.spellCheckEnabled !== false ? 'text-emerald-700' : 'text-slate-500'}`} />
+            <span>التدقيق الإملائي</span>
+          </button>
+          <button
+            type="button"
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => toggleDropdown('spellCheckDict', e)}
+            className={`home-ribbon-trigger px-1.5 h-full rounded-md border flex items-center gap-0.5 text-[10px] font-bold transition cursor-pointer ${
+              activeDropdown === 'spellCheckDict'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
+            }`}
+            title="إدارة القاموس المخصص للمستخدم"
+          >
+            <BookOpen className="w-3 h-3 text-sky-700" />
+            {userDictWords.length > 0 && (
+              <span className="font-mono text-[9.5px] text-sky-800">{userDictWords.length}</span>
+            )}
+            <ChevronDown className="w-2.5 h-2.5" />
+          </button>
+
+          {activeDropdown === 'spellCheckDict' && (
+            <div
+              style={{
+                ...(dropdownCoords.top !== undefined
+                  ? { top: dropdownCoords.top }
+                  : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
+                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 280)),
+              }}
+              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[270px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5 text-right"
+              dir="rtl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                <span className="font-bold text-slate-800 text-[11px]">القاموس الشخصي ({userDictWords.length})</span>
+                {userDictWords.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearUserDictionary();
+                      setUserDictWords([]);
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    مسح الكل
+                  </button>
+                )}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const w = newDictWord.trim();
+                  if (w) {
+                    addWordToDictionary(w);
+                    setUserDictWords(getUserDictionaryWords());
+                    setNewDictWord('');
+                  }
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  value={newDictWord}
+                  onChange={(e) => setNewDictWord(e.target.value)}
+                  placeholder="أضف كلمة صحيحة للقاموس..."
+                  className="flex-1 border border-slate-300 rounded-md px-2 py-1 text-[11px] bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-bold cursor-pointer"
+                >
+                  إضافة
+                </button>
+              </form>
+
+              <div className="max-h-36 overflow-y-auto space-y-1">
+                {userDictWords.length === 0 ? (
+                  <div className="text-[10.5px] text-slate-400 text-center py-2">
+                    لا توجد كلمات مضافة بعد. انقر على أي كلمة مسطّرة واختر «إضافة إلى القاموس».
+                  </div>
+                ) : (
+                  userDictWords.map((w) => (
+                    <div
+                      key={w}
+                      className="flex items-center justify-between px-2 py-1 rounded-md bg-slate-50 border border-slate-200/70"
+                    >
+                      <span className="text-[11px] font-medium text-slate-800 truncate">{w}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeWordFromDictionary(w);
+                          setUserDictWords(getUserDictionaryWords());
+                        }}
+                        className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        title="إزالة من القاموس"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="w-px h-3.5 bg-sky-300/55" />
+
         <div className="relative inline-flex items-center h-full">
           <button
             type="button"
@@ -4210,6 +4923,7 @@ export const WordHomeTab = React.memo(WordHomeTabComponent, (prev, next) => {
   return (
     p.fontFamily === n.fontFamily &&
     p.fontSize === n.fontSize &&
+    p.fontWeight === n.fontWeight &&
     p.isBold === n.isBold &&
     p.isItalic === n.isItalic &&
     p.isUnderline === n.isUnderline &&
@@ -4218,6 +4932,11 @@ export const WordHomeTab = React.memo(WordHomeTabComponent, (prev, next) => {
     p.direction === n.direction &&
     p.firstLineIndent === n.firstLineIndent &&
     p.lineSpacing === n.lineSpacing &&
+    p.wordSpacing === n.wordSpacing &&
+    p.wordSpacingUnit === n.wordSpacingUnit &&
+    p.letterSpacing === n.letterSpacing &&
+    p.letterSpacingUnit === n.letterSpacingUnit &&
+    p.spellCheckEnabled === n.spellCheckEnabled &&
     p.textAlign === n.textAlign &&
     p.showPageBreaks === n.showPageBreaks &&
     p.orientation === n.orientation

@@ -129,6 +129,8 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
   const savedInputPosRef = useRef<{ start: number; end: number } | null>(null);
   const summonFallbackTimerRef = useRef<number | null>(null);
   const caretRestoreTimerRef = useRef<number | null>(null);
+  const lastImePaddingRef = useRef<string>('');
+  const lastViewportDiffRef = useRef<number>(-1);
 
   const clearTimers = useCallback(() => {
     if (summonFallbackTimerRef.current !== null) {
@@ -266,7 +268,11 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
     if (!container) return;
 
     if (keyboardHeightPx > 60) {
-      container.style.paddingBottom = `${Math.min(keyboardHeightPx + 40, window.innerHeight * 0.6)}px`;
+      const nextPad = `${Math.round(Math.min(keyboardHeightPx + 40, window.innerHeight * 0.6))}px`;
+      if (lastImePaddingRef.current !== nextPad) {
+        lastImePaddingRef.current = nextPad;
+        container.style.paddingBottom = nextPad;
+      }
       requestAnimationFrame(() => {
         try {
           const sel = window.getSelection();
@@ -274,20 +280,23 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
             const range = sel.getRangeAt(0);
             const rect = range.getBoundingClientRect();
             const contRect = container.getBoundingClientRect();
-            const targetCenterY = contRect.top + container.clientHeight / 2;
-            const caretY = (rect.top + rect.bottom) / 2;
-            const delta = caretY - targetCenterY;
-            if (Math.abs(delta) > 20) {
-              container.scrollBy({ top: delta, behavior: 'smooth' });
+            if (rect.height > 0 && (rect.top < contRect.top + 32 || rect.bottom > contRect.bottom - 36)) {
+              const targetCenterY = contRect.top + container.clientHeight / 2;
+              const caretY = (rect.top + rect.bottom) / 2;
+              const delta = caretY - targetCenterY;
+              if (Math.abs(delta) > 24) {
+                container.scrollBy({ top: delta, behavior: 'auto' });
+              }
             }
           } else if (document.activeElement && container.contains(document.activeElement)) {
-            (document.activeElement as HTMLElement).scrollIntoView({ behavior: 'smooth', block: 'center' });
+            (document.activeElement as HTMLElement).scrollIntoView({ behavior: 'auto', block: 'nearest' });
           }
         } catch {
           // safe fallback
         }
       });
-    } else {
+    } else if (lastImePaddingRef.current !== '40px') {
+      lastImePaddingRef.current = '40px';
       container.style.paddingBottom = '40px';
     }
   }, []);
@@ -498,11 +507,42 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
 
   // المراقب الموحد لأحداث كيبورد أندرويد (Capacitor Keyboard + VisualViewport + Focus + Typing Auto-Switch + DOM Mutations)
   useEffect(() => {
-    const syncObserver = new MutationObserver(() => {
-      const shouldSuppress =
-        activeSurfaceRef.current === 'custom_keyboard' ||
-        (activeSurfaceRef.current !== 'system_keyboard' && preferredKeyboardModeRef.current !== 'system');
-      syncEditorInputModeDom(shouldSuppress);
+    let syncInputModeRaf: number | null = null;
+    const syncObserver = new MutationObserver((mutations) => {
+      let needsSync = false;
+      for (let i = 0; i < mutations.length && !needsSync; i++) {
+        const m = mutations[i];
+        if (m.type !== 'childList' || m.addedNodes.length === 0) continue;
+        const targetEl = m.target instanceof Element ? m.target : m.target.parentElement;
+        if (
+          targetEl &&
+          (targetEl.closest('#unified-status-bar') ||
+            targetEl.closest('[data-virtual-keyboard-strip="true"]') ||
+            targetEl.id === 'app-non-text-focus-sandbox')
+        ) {
+          continue;
+        }
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          const node = m.addedNodes[j];
+          if (node.nodeType !== Node.ELEMENT_NODE) continue;
+          const el = node as Element;
+          if (
+            el.matches?.(`${EDITOR_EDITABLE_SELECTOR}, input, textarea`) ||
+            el.querySelector?.(`${EDITOR_EDITABLE_SELECTOR}, input, textarea`)
+          ) {
+            needsSync = true;
+            break;
+          }
+        }
+      }
+      if (!needsSync || syncInputModeRaf !== null) return;
+      syncInputModeRaf = requestAnimationFrame(() => {
+        syncInputModeRaf = null;
+        const shouldSuppress =
+          activeSurfaceRef.current === 'custom_keyboard' ||
+          (activeSurfaceRef.current !== 'system_keyboard' && preferredKeyboardModeRef.current !== 'system');
+        syncEditorInputModeDom(shouldSuppress);
+      });
     });
     syncObserver.observe(document.body, { childList: true, subtree: true });
 
@@ -681,10 +721,16 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
 
     const handleViewportChange = () => {
       if (!window.visualViewport) return;
-      const diff = Math.max(
-        0,
-        window.innerHeight - (window.visualViewport.height + window.visualViewport.offsetTop)
+      const diff = Math.round(
+        Math.max(
+          0,
+          window.innerHeight - (window.visualViewport.height + window.visualViewport.offsetTop)
+        )
       );
+      if (lastViewportDiffRef.current >= 0 && Math.abs(diff - lastViewportDiffRef.current) < 4) {
+        return;
+      }
+      lastViewportDiffRef.current = diff;
       if (diff > 140) {
         handleImeShown(diff, 'viewport');
       } else {
@@ -743,6 +789,9 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
 
     return () => {
       clearTimers();
+      if (syncInputModeRaf !== null) {
+        cancelAnimationFrame(syncInputModeRaf);
+      }
       syncObserver.disconnect();
       window.visualViewport?.removeEventListener('resize', handleViewportChange);
       window.visualViewport?.removeEventListener('scroll', handleViewportChange);

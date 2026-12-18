@@ -44,6 +44,7 @@ import { OfflineModeModal } from './OfflineModeModal';
 import { useOfflineMode } from '../hooks/useOfflineMode';
 import { AppMode } from '../types';
 import { Collaborator } from '../hooks/useRealtimeCollaboration';
+import { Capacitor } from '@capacitor/core';
 
 interface TopHeaderProps {
   mode: AppMode;
@@ -392,21 +393,32 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
           <PWAInstallButton />
 
           {/* Live Real-Time Collaboration Presence Indicator */}
-          <div 
-            className="flex items-center gap-1 px-2 h-[24px] rounded bg-slate-800/90 border border-slate-700 text-[10.5px] font-bold text-slate-200 shrink-0 cursor-default select-none"
-            title={
-              isConnected 
-                ? `متصل بالخادم التشاركي المباشر (المشاركون النشطون: ${activeUsers.length || 1})`
-                : 'جاري الاتصال بقناة التشارك المباشر WebSocket...'
-            }
-          >
-            <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-            <Users className="w-3.5 h-3.5 text-blue-300 shrink-0" />
-            <span className="hidden md:inline">التشارك الحي</span>
-            <span className="bg-blue-600 text-white px-1.5 py-0.2 rounded-full font-mono text-[9.5px]">
-              {Math.max(activeUsers.length, isConnected ? 1 : 0)}
-            </span>
-          </div>
+          {Capacitor.isNativePlatform() || isOffline ? (
+            <div 
+              className="flex items-center gap-1 px-2 h-[24px] rounded bg-slate-800/90 border border-slate-700 text-[10.5px] font-bold text-slate-300 shrink-0 cursor-default select-none"
+              title="وضع محلي مستقل — التشارك الحي متاح عند الاتصال بالإنترنت عبر الويب"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="hidden md:inline">عمل محلي</span>
+            </div>
+          ) : (
+            <div 
+              className="flex items-center gap-1 px-2 h-[24px] rounded bg-slate-800/90 border border-slate-700 text-[10.5px] font-bold text-slate-200 shrink-0 cursor-default select-none"
+              title={
+                isConnected 
+                  ? `متصل بالخادم التشاركي المباشر (المشاركون النشطون: ${activeUsers.length || 1})`
+                  : 'جاري الاتصال بقناة التشارك المباشر WebSocket...'
+              }
+            >
+              <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
+              <Users className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+              <span className="hidden md:inline">التشارك الحي</span>
+              <span className="bg-blue-600 text-white px-1.5 py-0.2 rounded-full font-mono text-[9.5px]">
+                {Math.max(activeUsers.length, isConnected ? 1 : 0)}
+              </span>
+            </div>
+          )}
 
           {/* Cloud Storage Main Button */}
           {onOpenCloudStorage && (
@@ -859,30 +871,32 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
                   </>
                 )}
 
-                {/* App Download Links */}
-                <div className="border-t border-slate-200 mt-1 pt-1 space-y-1">
-                  <div className="px-3 py-0.5 font-bold text-slate-400 text-[10px] uppercase tracking-wider">
-                    تحميل التطبيق
+                {/* App Download Links (Web Online Only) */}
+                {!Capacitor.isNativePlatform() && !isOffline && (
+                  <div className="border-t border-slate-200 mt-1 pt-1 space-y-1">
+                    <div className="px-3 py-0.5 font-bold text-slate-400 text-[10px] uppercase tracking-wider">
+                      تحميل التطبيق
+                    </div>
+                    <a
+                      id="header-download-apk-btn"
+                      href="https://github.com/YENENIDCRAD26/word-xlsx-mazen-docx/releases/download/apk-latest/Word-Excel-Suite.apk"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full text-right px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-between rounded transition text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <span>📱 تطبيق أندرويد (.apk)</span>
+                      <span className="text-[10px] bg-white text-emerald-800 px-1.5 py-0.5 rounded font-mono font-black">APK</span>
+                    </a>
+                    <a
+                      href="/api/download-app"
+                      download="word-excel-pro-app.zip"
+                      className="w-full text-right px-3 py-1.5 bg-slate-100 hover:bg-slate-200 flex items-center justify-between text-slate-800 transition text-xs font-semibold rounded cursor-pointer"
+                    >
+                      <span>📦 حزمة الكود كاملة (.zip)</span>
+                      <span className="text-[10px] bg-slate-300 text-slate-700 px-1.5 py-0.5 rounded font-mono">ZIP</span>
+                    </a>
                   </div>
-                  <a
-                    id="header-download-apk-btn"
-                    href="https://github.com/YENENIDCRAD26/word-xlsx-mazen-docx/releases/download/apk-latest/Word-Excel-Suite.apk"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="w-full text-right px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-between rounded transition text-xs font-bold shadow-xs cursor-pointer"
-                  >
-                    <span>📱 تطبيق أندرويد (.apk)</span>
-                    <span className="text-[10px] bg-white text-emerald-800 px-1.5 py-0.5 rounded font-mono font-black">APK</span>
-                  </a>
-                  <a
-                    href="/api/download-app"
-                    download="word-excel-pro-app.zip"
-                    className="w-full text-right px-3 py-1.5 bg-slate-100 hover:bg-slate-200 flex items-center justify-between text-slate-800 transition text-xs font-semibold rounded cursor-pointer"
-                  >
-                    <span>📦 حزمة الكود كاملة (.zip)</span>
-                    <span className="text-[10px] bg-slate-300 text-slate-700 px-1.5 py-0.5 rounded font-mono">ZIP</span>
-                  </a>
-                </div>
+                )}
               </div>
             )}
           </div>

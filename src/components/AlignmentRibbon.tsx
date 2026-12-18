@@ -9,14 +9,24 @@ import {
   Sparkles,
   Check,
   Eraser,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 import {
   applyWordParagraphAlignment,
   applyArabicKashida,
   getActiveParagraphAlignment,
+  recalculateActiveKashidaBlocks,
   WordAlignmentType,
   KashidaLevel,
 } from '../utils/paragraphAlignmentEngine';
+import {
+  AdaptiveKashidaConfig,
+  AdaptiveKashidaMode,
+  DEFAULT_ADAPTIVE_KASHIDA_CONFIG,
+  loadAdaptiveKashidaConfig,
+  saveAdaptiveKashidaConfig,
+} from '../utils/paperDimensions';
 
 export interface AlignmentRibbonProps {
   activeAlignment: WordAlignmentType;
@@ -85,10 +95,27 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
   onAfterAction,
 }) => {
   const [showKashidaMenu, setShowKashidaMenu] = useState<boolean>(false);
+  const [showThresholdSettings, setShowThresholdSettings] = useState<boolean>(false);
+  const [adaptiveConfig, setAdaptiveConfig] = useState<AdaptiveKashidaConfig>(() =>
+    loadAdaptiveKashidaConfig()
+  );
+  const [activeGapInfo, setActiveGapInfo] = useState<{
+    mode?: AdaptiveKashidaMode;
+    gapRatio?: number;
+  } | null>(null);
   const [menuCoords, setMenuCoords] = useState<MenuCoords>({ top: 0, left: 8, maxHeight: 360 });
   const kashidaBtnRef = useRef<HTMLButtonElement>(null);
   const menuPortalRef = useRef<HTMLDivElement>(null);
   const savedLocalRangeRef = useRef<Range | null>(null);
+
+  const syncAdaptiveToolbarInfo = useCallback(() => {
+    setAdaptiveConfig(loadAdaptiveKashidaConfig());
+    const state = getActiveParagraphAlignment();
+    setActiveGapInfo({
+      mode: state.kashidaMode,
+      gapRatio: state.gapRatio,
+    });
+  }, []);
 
   const captureLocalSelection = useCallback(() => {
     const sel = window.getSelection();
@@ -159,6 +186,7 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
   useEffect(() => {
     if (!showKashidaMenu) return;
 
+    syncAdaptiveToolbarInfo();
     computeMenuCoords();
 
     const handlePointerDownOutside = (e: PointerEvent) => {
@@ -241,6 +269,7 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
     }
 
     captureLocalSelection();
+    syncAdaptiveToolbarInfo();
     onAfterAction?.();
     onAlignmentChange(resolvedAlign, level);
     setShowKashidaMenu(false);
@@ -249,6 +278,28 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
   const handleToggleQuickKashida = (e: React.MouseEvent) => {
     const nextLevel: KashidaLevel = activeKashida === 'none' ? 'medium' : 'none';
     handleSelectKashidaLevel(e, nextLevel, false);
+  };
+
+  const handleUpdateAdaptiveConfig = (
+    patch: Partial<AdaptiveKashidaConfig>,
+    reapplyNow: boolean = false
+  ) => {
+    const next = saveAdaptiveKashidaConfig(patch);
+    setAdaptiveConfig(next);
+    if (reapplyNow) {
+      restoreBestSelection();
+      const updated = recalculateActiveKashidaBlocks();
+      const latest = getActiveParagraphAlignment();
+      setActiveGapInfo({ mode: latest.kashidaMode, gapRatio: latest.gapRatio });
+      if (updated) {
+        captureLocalSelection();
+        onAfterAction?.();
+        onAlignmentChange(
+          latest.alignment || activeAlignment,
+          latest.kashidaLevel !== 'none' ? latest.kashidaLevel : activeKashida
+        );
+      }
+    }
   };
 
   const alignButtons: {
@@ -355,7 +406,10 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
               dir="rtl"
               role="menu"
               onMouseDown={(e) => {
-                e.preventDefault();
+                const targetEl = e.target as HTMLElement | null;
+                if (!targetEl || !['INPUT', 'LABEL'].includes(targetEl.tagName)) {
+                  e.preventDefault();
+                }
                 e.stopPropagation();
               }}
               style={{
@@ -364,7 +418,7 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
                 bottom: menuCoords.bottom !== undefined ? `${menuCoords.bottom}px` : undefined,
                 left: `${menuCoords.left}px`,
                 maxHeight: `${menuCoords.maxHeight}px`,
-                width: 'min(288px, calc(100vw - 16px))',
+                width: 'min(308px, calc(100vw - 16px))',
               }}
               className="z-[9999] bg-white/92 dark:bg-slate-900/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 dark:border-slate-700 p-2 text-right overflow-y-auto ring-1 ring-sky-950/5 select-none"
             >
@@ -386,6 +440,21 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
                   {isKashidaActive ? KASHIDA_SHORT_LABELS[activeKashida] : 'غير مفعّلة'}
                 </span>
               </div>
+
+              {activeGapInfo?.gapRatio !== undefined && (
+                <div className="mb-1.5 px-2 py-1 rounded-lg bg-sky-50/90 dark:bg-slate-800/80 border border-sky-200/80 dark:border-slate-700 flex items-center justify-between text-[10px]">
+                  <span className="text-slate-600 dark:text-slate-300 font-semibold">
+                    فراغ السطر الأخير: <strong className="text-sky-800 dark:text-sky-300">{Math.round(activeGapInfo.gapRatio * 100)}%</strong>
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-sky-200 dark:border-slate-600 font-bold text-slate-700 dark:text-slate-200">
+                    {activeGapInfo.mode === 'reduced_gentle'
+                      ? 'تقليص معتدل'
+                      : activeGapInfo.mode === 'balanced_boost'
+                      ? 'تمديد متوازن'
+                      : 'تعبئة طبيعية'}
+                  </span>
+                </div>
+              )}
 
               {/* زر التفعيل أو الإلغاء السريع بضغطة واحدة */}
               <button
@@ -467,8 +536,8 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
                 })}
               </div>
 
-              {/* خيار التفعيل مع الضبط الكلي للسطر (Justify) */}
-              <div className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+              {/* خيار التفعيل مع الضبط الكلي للسطر (Justify) + ضبط عتبات الكشيدة التكيفية */}
+              <div className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
                 <button
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
@@ -486,6 +555,97 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
                     <span>تطبيق مع ضبط الحواف الكلي (Justify)</span>
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setShowThresholdSettings((v) => !v)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[11px] font-bold flex items-center justify-between transition cursor-pointer touch-manipulation"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600" />
+                    <span>
+                      عتبات الكشيدة التكيفية ({Math.round(adaptiveConfig.largeGapThreshold * 100)}% /{' '}
+                      {Math.round(adaptiveConfig.mediumGapThreshold * 100)}%)
+                    </span>
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${showThresholdSettings ? 'rotate-180' : ''}`}
+                  />
+                </button>
+
+                {showThresholdSettings && (
+                  <div className="p-2 rounded-lg bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 space-y-2 text-[10.5px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        فراغ كبير (تقليص): {Math.round(adaptiveConfig.largeGapThreshold * 100)}%
+                      </span>
+                      <input
+                        type="range"
+                        min={45}
+                        max={92}
+                        step={5}
+                        value={Math.round(adaptiveConfig.largeGapThreshold * 100)}
+                        onChange={(e) =>
+                          handleUpdateAdaptiveConfig({ largeGapThreshold: Number(e.target.value) / 100 }, true)
+                        }
+                        className="w-24 accent-sky-600 cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                        فراغ متوسط (تمديد): {Math.round(adaptiveConfig.mediumGapThreshold * 100)}%
+                      </span>
+                      <input
+                        type="range"
+                        min={20}
+                        max={85}
+                        step={5}
+                        value={Math.round(adaptiveConfig.mediumGapThreshold * 100)}
+                        onChange={(e) =>
+                          handleUpdateAdaptiveConfig({ mediumGapThreshold: Number(e.target.value) / 100 }, true)
+                        }
+                        className="w-24 accent-amber-600 cursor-pointer"
+                      />
+                    </div>
+
+                    <label className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700 cursor-pointer">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        عكس العتبات للاختبار
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={adaptiveConfig.invertThresholds}
+                        onChange={(e) =>
+                          handleUpdateAdaptiveConfig({ invertThresholds: e.target.checked }, true)
+                        }
+                        className="accent-amber-600 cursor-pointer"
+                      />
+                    </label>
+
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleUpdateAdaptiveConfig({}, true)}
+                        className="flex-1 px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-bold text-[10px] cursor-pointer"
+                      >
+                        تطبيق وإعادة الحساب
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => handleUpdateAdaptiveConfig(DEFAULT_ADAPTIVE_KASHIDA_CONFIG, true)}
+                        title="استعادة 70% / 50%"
+                        className="px-2 py-1 rounded bg-white hover:bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 font-bold text-[10px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>70/50</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>,
             document.body

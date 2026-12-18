@@ -134,12 +134,20 @@ export const initAutoSync = (onSyncProgress?: (msg: string) => void) => {
     }
   };
 
-  // مراقبة حدث العودة للاتصال
+  const handleOfflineModeChanged = (event: Event) => {
+    const detail = (event as CustomEvent<{ isOffline?: boolean }>)?.detail;
+    if (!detail?.isOffline) {
+      void processQueue();
+    }
+  };
+
+  // مراقبة حدث العودة للاتصال وتغيير وضع عدم الاتصال
   window.addEventListener('online', processQueue);
+  window.addEventListener('app-offline-mode-changed', handleOfflineModeChanged);
 
   // تشغيل فحص مؤجل قليلاً في حال كان متصلاً بالإنترنت بالفعل
   const startupTimer = window.setTimeout(() => {
-    if (navigator.onLine) {
+    if (navigator.onLine && localStorage.getItem('app_force_offline_mode') !== 'true') {
       void processQueue();
     }
   }, 2500);
@@ -147,5 +155,6 @@ export const initAutoSync = (onSyncProgress?: (msg: string) => void) => {
   return () => {
     window.clearTimeout(startupTimer);
     window.removeEventListener('online', processQueue);
+    window.removeEventListener('app-offline-mode-changed', handleOfflineModeChanged);
   };
 };

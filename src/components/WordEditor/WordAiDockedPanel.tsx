@@ -34,25 +34,40 @@ import {
   AlertCircle,
   Eraser,
   RotateCcw,
+  Hash,
+  AlignJustify,
+  ListOrdered,
+  Heading2,
+  LayoutTemplate,
+  Expand,
+  Columns2,
 } from 'lucide-react';
-import { callWordAi } from '../../services/wordAiClient';
+import { callWordAi, callWordAiChunked, type WordAiChunkProgress } from '../../services/wordAiClient';
 import { plainTextToPrintHtml, sanitizeAiPrintHtml } from '../../utils/aiHtmlSanitizer';
 import {
   EXTERNAL_AI_PLATFORMS,
   ExternalAiPlatformId,
+  StudioTargetScope,
   getExternalAiPlatformConfig,
   isExternalAiPlatformId,
   launchExternalAiPlatform,
   isPreparedExternalPromptWrapper,
 } from '../../utils/externalAiPlatforms';
 import {
+  STUDIO_SINGLE_ROW_HEIGHT_CSS,
+  correctArabicNumbersAndAmounts,
   extractStructuredRtlSelection,
+  formatHtmlWithPaperLayout,
   normalizeCanvaImportedHtml,
+  normalizePaperSize,
+  stripRandomKashidaAndNormalizeArabic,
+  suggestPageLayoutForPaper,
+  type SupportedPaperKey,
 } from '../../utils/paperDimensions';
 
 export type WordAiPanelTab = 'rewrite' | 'draft' | 'chat' | 'extract' | 'external';
-export type WordAiApplyMode = 'replaceDocument' | 'replacePage' | 'replace' | 'insert' | 'newPage';
-export type WordAiTargetScope = 'selection' | 'page' | 'document';
+export type WordAiApplyMode = 'replaceDocument' | 'replacePage' | 'replaceParagraph' | 'replace' | 'insert' | 'newPage';
+export type WordAiTargetScope = 'paragraph' | 'selection' | 'page' | 'document';
 
 export interface WordAiDockedPanelProps {
   isOpen: boolean;
@@ -65,6 +80,16 @@ export interface WordAiDockedPanelProps {
   documentText?: string;
   documentTitle?: string;
   hasActiveSelectionOrParagraph?: boolean;
+  activePageIndex?: number;
+  totalPagesCount?: number;
+  paperSize?: string;
+  lineSpacing?: number;
+  getScopedEditorData?: (scope: StudioTargetScope) => {
+    text: string;
+    pageIndex: number;
+    totalPages: number;
+    hasSelection: boolean;
+  };
   onApplyText: (text: string, mode: WordAiApplyMode, isHtml?: boolean, targetPageIndex?: number) => void;
   onUndo?: () => void;
   canUndo?: boolean;
@@ -134,6 +159,11 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
   documentText = '',
   documentTitle = '',
   hasActiveSelectionOrParagraph = false,
+  activePageIndex = 0,
+  totalPagesCount = 1,
+  paperSize = 'A4',
+  lineSpacing = 1.6,
+  getScopedEditorData,
   onApplyText,
   onUndo,
   canUndo = false,
@@ -152,9 +182,10 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
   const [activeTab, setActiveTab] = useState<WordAiPanelTab>(initialTab);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isExpandedSize, setIsExpandedSize] = useState(false);
+  const normalizedPaper: SupportedPaperKey = normalizePaperSize(paperSize);
 
   // Rewrite, Command & Cleanup State
-  const [targetScope, setTargetScope] = useState<WordAiTargetScope>('selection');
+  const [targetScope, setTargetScope] = useState<WordAiTargetScope>('paragraph');
   const [freeformCommand, setFreeformCommand] = useState('');
   const [inputText, setInputText] = useState('');
   const [selectedStyle, setSelectedStyle] = useState<'legal' | 'formal' | 'eloquent' | 'simplified' | 'concise'>('legal');
@@ -163,6 +194,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
     | 'format_paragraphs'
     | 'create_table'
     | 'clean_spaces'
+    | 'correct_numbers'
     | 'custom_command'
     | 'rewrite'
     | 'proofread'
@@ -173,6 +205,8 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
     | 'continue'
   >('enhance_text');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [chunkProgress, setChunkProgress] = useState<WordAiChunkProgress | null>(null);
+  const [numberingToggle, setNumberingToggle] = useState<'ordered' | 'bullet'>('ordered');
   const [aiResult, setAiResult] = useState('');
   const [aiResultHtml, setAiResultHtml] = useState('');
   const [resultViewMode, setResultViewMode] = useState<'preview' | 'raw'>('preview');
@@ -180,6 +214,8 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
   const [isErrorNote, setIsErrorNote] = useState(false);
   const [copied, setCopied] = useState(false);
   const [appliedMode, setAppliedMode] = useState<string | null>(null);
+  const scopedPageIndexRef = useRef<number>(activePageIndex);
+  scopedPageIndexRef.current = activePageIndex;
 
   // Smart Drafter State
   const [draftCategory, setDraftCategory] = useState<
@@ -229,6 +265,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
     | 'format_paragraphs'
     | 'create_table'
     | 'clean_spaces'
+    | 'correct_numbers'
     | 'custom_command'
     | 'rewrite'
     | 'proofread'
@@ -238,17 +275,53 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
     | 'expand'
     | 'continue';
 
-  const resolveScopeText = useCallback(
-    (scope: WordAiTargetScope): string => {
+  const toStudioScope = (scope: WordAiTargetScope): StudioTargetScope => {
+    if (scope === 'page') return 'currentPage';
+    if (scope === 'document') return 'allPages';
+    return scope;
+  };
+
+  const resolveApplyModeForScope = (scope: WordAiTargetScope): WordAiApplyMode => {
+    if (scope === 'document') return 'replaceDocument';
+    if (scope === 'page') return 'replacePage';
+    if (scope === 'paragraph') return 'replaceParagraph';
+    return 'replace';
+  };
+
+  const fetchScopeSnapshot = useCallback(
+    (scope: WordAiTargetScope) => {
+      if (getScopedEditorData) {
+        return getScopedEditorData(toStudioScope(scope));
+      }
       const liveSel =
         extractStructuredRtlSelection() ||
         window.getSelection()?.toString()?.trim() ||
         selectedText.trim();
-      if (scope === 'selection') return liveSel;
-      if (scope === 'page') return activePageText.trim() || documentText.slice(0, 18000).trim();
-      return documentText.slice(0, 24000).trim();
+      const text =
+        scope === 'selection'
+          ? liveSel
+          : scope === 'paragraph'
+          ? liveSel || activePageText.trim().split('\n')[0] || ''
+          : scope === 'page'
+          ? activePageText.trim() || documentText.slice(0, 18000).trim()
+          : documentText.slice(0, 36000).trim();
+      return {
+        text,
+        pageIndex: activePageIndex,
+        totalPages: totalPagesCount,
+        hasSelection: Boolean(liveSel),
+      };
     },
-    [activePageText, documentText, selectedText]
+    [activePageIndex, activePageText, documentText, getScopedEditorData, selectedText, totalPagesCount]
+  );
+
+  const resolveScopeText = useCallback(
+    (scope: WordAiTargetScope): string => {
+      const snap = fetchScopeSnapshot(scope);
+      scopedPageIndexRef.current = snap.pageIndex;
+      return snap.text;
+    },
+    [fetchScopeSnapshot]
   );
 
   const runAiActionInternal = useCallback(
@@ -260,25 +333,22 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
       explicitScope?: WordAiTargetScope
     ) => {
       const scopeToUse = explicitScope || targetScope;
-      const liveSelection = window.getSelection()?.toString()?.trim() || '';
-      const scopedText =
-        scopeToUse === 'selection'
-          ? liveSelection || selectedText.trim()
-          : scopeToUse === 'page'
-          ? activePageText.trim() || documentText.trim()
-          : documentText.trim();
+      const scopeSnap = fetchScopeSnapshot(scopeToUse);
+      if (scopeSnap.pageIndex >= 0) {
+        scopedPageIndexRef.current = scopeSnap.pageIndex;
+      }
 
       const effectiveText =
         sourceText.trim() ||
-        scopedText ||
+        scopeSnap.text.trim() ||
         (actionToRun === 'custom_command' ? '' : selectedText.trim() || activePageText.trim() || documentText.trim());
 
       if (!effectiveText && actionToRun !== 'custom_command') {
         setIsErrorNote(true);
         setStatusNote(
           scopeToUse === 'selection'
-            ? 'لم يتم تحديد نص في المستند حالياً — حدد نصاً في الصفحة أو اختر «كامل المستند».'
-            : 'اكتب أو حدد نصاً في صفحة المستند أولاً ليتم معالجته.'
+            ? 'لم يتم تحديد نص في المستند حالياً — حدد نصاً في الصفحة أو اختر «الفقرة المحددة» / «الصفحة الحالية».'
+            : 'اكتب أو اجلب نصاً من حاوية المحرر أولاً ليتم معالجته.'
         );
         return;
       }
@@ -294,18 +364,50 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
       }
 
       setIsProcessing(true);
+      setChunkProgress(null);
       setIsErrorNote(false);
       setStatusNote('');
       setAppliedMode(null);
 
+      // Instant deterministic numeric/amount correction (<10ms)
+      if (actionToRun === 'correct_numbers') {
+        const corr = correctArabicNumbersAndAmounts(effectiveText);
+        const cleanText = stripRandomKashidaAndNormalizeArabic(corr.text);
+        const normalizedHtml = stripRandomKashidaAndNormalizeArabic(
+          normalizeCanvaImportedHtml(sanitizeAiPrintHtml(corr.html), lineSpacing) || corr.html
+        );
+        setAiResult(cleanText);
+        setAiResultHtml(normalizedHtml);
+        setResultViewMode('preview');
+        onLatestEnhancementChange?.(normalizedHtml);
+        setIsErrorNote(false);
+        setStatusNote(
+          `تم تصحيح الأرقام والمبالغ وفواصل الآلاف وحماية تسلسل «لا» (${corr.correctionsCount} تعديل) ✓`
+        );
+        setIsProcessing(false);
+        return;
+      }
+
       try {
-        const res = await callWordAi({
-          action: actionToRun,
-          text: effectiveText,
-          style: styleToUse,
-          prompt: actionToRun === 'custom_command' ? (customPrompt ?? freeformCommand).trim() : undefined,
-          documentContext: documentText,
-        });
+        const res = await callWordAiChunked(
+          {
+            action: actionToRun,
+            text: effectiveText,
+            style: styleToUse,
+            prompt: actionToRun === 'custom_command' ? (customPrompt ?? freeformCommand).trim() : undefined,
+            documentContext: documentText.slice(0, 6000),
+          },
+          (prog) => {
+            setChunkProgress(prog);
+            const partialNormalized = stripRandomKashidaAndNormalizeArabic(
+              normalizeCanvaImportedHtml(sanitizeAiPrintHtml(prog.partialHtml), lineSpacing) ||
+                prog.partialHtml
+            );
+            setAiResult(stripRandomKashidaAndNormalizeArabic(prog.partialText));
+            setAiResultHtml(partialNormalized);
+            setResultViewMode('preview');
+          }
+        );
 
         if (res.error) {
           setIsErrorNote(true);
@@ -313,10 +415,14 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
           return;
         }
 
-        const formattedHtml = res.resultHtml
+        const cleanResult = stripRandomKashidaAndNormalizeArabic(res.result);
+        const rawHtml = res.resultHtml
           ? sanitizeAiPrintHtml(res.resultHtml)
-          : plainTextToPrintHtml(res.result);
-        setAiResult(res.result);
+          : plainTextToPrintHtml(cleanResult, lineSpacing);
+        const formattedHtml = stripRandomKashidaAndNormalizeArabic(
+          normalizeCanvaImportedHtml(rawHtml, lineSpacing) || rawHtml
+        );
+        setAiResult(cleanResult);
         setAiResultHtml(formattedHtml);
         setResultViewMode('preview');
         onLatestEnhancementChange?.(formattedHtml);
@@ -324,16 +430,27 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
         if (res.metadata?.summaryNote) {
           setStatusNote(res.metadata.summaryNote);
         } else {
-          setStatusNote('تمت المعالجة بصيغة RTL جاهزة للطباعة — راجع النتيجة ثم طبّقها مع إمكانية التراجع الفوري.');
+          setStatusNote(`تمت المعالجة السريعة بصيغة RTL متوافقة مع ورقة ${normalizedPaper} ✓`);
         }
       } catch (err: any) {
         setIsErrorNote(true);
         setStatusNote(err?.message || 'تعذّر إتمام المعالجة، يرجى المحاولة مجدداً.');
       } finally {
         setIsProcessing(false);
+        setChunkProgress(null);
       }
     },
-    [activePageText, documentText, freeformCommand, onLatestEnhancementChange, selectedText, targetScope]
+    [
+      activePageText,
+      documentText,
+      fetchScopeSnapshot,
+      freeformCommand,
+      lineSpacing,
+      normalizedPaper,
+      onLatestEnhancementChange,
+      selectedText,
+      targetScope,
+    ]
   );
 
   // Sync on open or new trigger from ribbon/top bar
@@ -342,10 +459,18 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
 
     setIsCollapsed(false);
     setIsErrorNote(false);
-    const liveSel = window.getSelection()?.toString()?.trim() || selectedText.trim();
-    const initialScope: WordAiTargetScope = liveSel ? 'selection' : activePageText.trim() ? 'page' : 'document';
+    const selSnap = fetchScopeSnapshot('selection');
+    const initialScope: WordAiTargetScope = selSnap.hasSelection
+      ? 'selection'
+      : fetchScopeSnapshot('paragraph').text.trim()
+      ? 'paragraph'
+      : activePageText.trim()
+      ? 'page'
+      : 'document';
     setTargetScope(initialScope);
-    const initial = liveSel || activePageText.trim() || documentText.slice(0, 18000).trim();
+    const scopedSnap = fetchScopeSnapshot(initialScope);
+    scopedPageIndexRef.current = scopedSnap.pageIndex;
+    const initial = scopedSnap.text || activePageText.trim() || documentText.slice(0, 18000).trim();
     setInputText(initial);
 
     if (initialTab) {
@@ -388,6 +513,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
           'format_paragraphs',
           'create_table',
           'clean_spaces',
+          'correct_numbers',
           'proofread',
           'restructure',
           'tashkeel',
@@ -406,7 +532,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
         : activeExternalPlatform;
       const payload = launchExternalAiPlatform({
         platform: targetPlatform,
-        selectedText: liveSel,
+        selectedText: selSnap.text,
         inputText: initial,
         documentText,
         documentTitle,
@@ -432,20 +558,28 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
 
   const handleScopeChange = (nextScope: WordAiTargetScope) => {
     setTargetScope(nextScope);
-    const scoped = resolveScopeText(nextScope);
+    const snap = fetchScopeSnapshot(nextScope);
+    scopedPageIndexRef.current = snap.pageIndex;
+    const scoped = snap.text;
+    const wc = scoped.split(/\s+/).filter(Boolean).length;
     setIsErrorNote(false);
     if (scoped) {
       setInputText(scoped);
       setStatusNote(
-        nextScope === 'selection'
-          ? `تم تحديد نطاق «النص المحدد حالياً» (${scoped.split(/\s+/).filter(Boolean).length} كلمة).`
+        nextScope === 'paragraph'
+          ? `تم جلب «الفقرة المحددة» مباشرة من حاوية المحرر (${wc} كلمة) ✓`
+          : nextScope === 'selection'
+          ? `تم جلب «النص المحدد» من حاوية المحرر (${wc} كلمة) ✓`
           : nextScope === 'page'
-          ? `تم تحديد نطاق «الصفحة الحالية» (${scoped.split(/\s+/).filter(Boolean).length} كلمة).`
-          : `تم تحديد نطاق «كامل المستند» (${scoped.split(/\s+/).filter(Boolean).length} كلمة).`
+          ? `تم جلب «الصفحة الحالية» (صفحة ${snap.pageIndex + 1} من ${snap.totalPages} — ${wc} كلمة) ✓`
+          : `تم جلب «كل المستند» بالترتيب (${snap.totalPages} صفحة — ${wc} كلمة) ✓`
       );
     } else if (nextScope === 'selection') {
       setInputText('');
-      setStatusNote('لا يوجد نص محدد في الصفحة حالياً — حدد نصاً في المستند أو اختر «كامل المستند».');
+      setStatusNote('لا يوجد نص محدد في الصفحة حالياً — حدد نصاً أو اختر «الفقرة المحددة» / «الصفحة الحالية».');
+    } else if (nextScope === 'paragraph') {
+      setInputText('');
+      setStatusNote('ضع المؤشر داخل فقرة في صفحة المحرر ليتم جلبها مباشرة.');
     }
   };
 
@@ -621,7 +755,88 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
     copiedTimerRef.current = window.setTimeout(() => setCopiedPlatform(null), 3500);
   };
 
-  const handleImportOrPasteEnhancement = async (applyMode?: 'replaceDocument' | 'replace' | 'insert' | 'newPage') => {
+  const handleInstantLayoutFormat = (
+    kind: 'justify' | 'numbering' | 'headings' | 'table' | 'columns' | 'paperLayout',
+    overrideNumbering?: 'ordered' | 'bullet'
+  ) => {
+    const sourceToFormat =
+      aiResult.trim() || inputText.trim() || resolveScopeText(targetScope);
+    if (!sourceToFormat) {
+      setIsErrorNote(true);
+      setStatusNote('يرجى جلب نص من المحرر أو كتابته أولاً لتنسيقه.');
+      return;
+    }
+
+    if (!inputText.trim()) {
+      setInputText(sourceToFormat);
+    }
+
+    if (kind === 'headings') {
+      setActiveAction('restructure');
+      void runAiActionInternal(sourceToFormat, 'restructure', selectedStyle, undefined, targetScope);
+      return;
+    }
+    if (kind === 'table') {
+      setActiveAction('create_table');
+      void runAiActionInternal(sourceToFormat, 'create_table', selectedStyle, undefined, targetScope);
+      return;
+    }
+    if (kind === 'columns') {
+      const colFormatted = formatHtmlWithPaperLayout(sourceToFormat, {
+        alignment: 'justify',
+        paperSize: normalizedPaper,
+        lineSpacing,
+        columnCount: 2,
+      });
+      const colNormalized = stripRandomKashidaAndNormalizeArabic(
+        normalizeCanvaImportedHtml(sanitizeAiPrintHtml(colFormatted.html), lineSpacing) ||
+          colFormatted.html
+      );
+      setAiResult(colFormatted.text);
+      setAiResultHtml(colNormalized);
+      setResultViewMode('preview');
+      onLatestEnhancementChange?.(colNormalized);
+      setIsErrorNote(false);
+      setStatusNote(`تم تنسيق المحتوى بنظام الأعمدة المتوازنة مع ورقة ${normalizedPaper} ✓`);
+      return;
+    }
+    if (kind === 'paperLayout') {
+      const layout = suggestPageLayoutForPaper(normalizedPaper, sourceToFormat);
+      const normalized = stripRandomKashidaAndNormalizeArabic(
+        normalizeCanvaImportedHtml(sanitizeAiPrintHtml(layout.html), lineSpacing) || layout.html
+      );
+      setAiResult(layout.text);
+      setAiResultHtml(normalized);
+      setResultViewMode('preview');
+      onLatestEnhancementChange?.(normalized);
+      setIsErrorNote(false);
+      setStatusNote(layout.summaryNote);
+      return;
+    }
+
+    const nextNumStyle = overrideNumbering ?? numberingToggle;
+    const formatted = formatHtmlWithPaperLayout(sourceToFormat, {
+      alignment: 'justify',
+      numberingStyle: kind === 'numbering' ? nextNumStyle : 'none',
+      paperSize: normalizedPaper,
+      lineSpacing,
+    });
+    const normalized = stripRandomKashidaAndNormalizeArabic(
+      normalizeCanvaImportedHtml(sanitizeAiPrintHtml(formatted.html), lineSpacing) || formatted.html
+    );
+    setAiResult(stripRandomKashidaAndNormalizeArabic(formatted.text));
+    setAiResultHtml(normalized);
+    setResultViewMode('preview');
+    onLatestEnhancementChange?.(normalized);
+    setIsErrorNote(false);
+    setStatusNote(
+      kind === 'justify'
+        ? 'تم ضبط الفقرات ومحاذاة RTL بنجاح ✓'
+        : `تم تطبيق ${nextNumStyle === 'ordered' ? 'ترقيم البنود (1، 2، 3)' : 'التعداد النقطي'} بنجاح ✓`
+    );
+  };
+
+  const handleImportOrPasteEnhancement = async (applyMode?: WordAiApplyMode) => {
     const activePlatformCfg = getExternalAiPlatformConfig(activeExternalPlatform);
     const resolvedMode: WordAiApplyMode =
       applyMode ?? (hasActiveSelectionOrParagraph ? 'replace' : 'insert');
@@ -645,7 +860,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
       const candidateRaw = clipHtml || clipText;
       if (candidateRaw && !isPreparedExternalPromptWrapper(clipText || candidateRaw)) {
         if (clipHtml) {
-          const normalizedHtml = normalizeCanvaImportedHtml(clipHtml);
+          const normalizedHtml = normalizeCanvaImportedHtml(clipHtml, lineSpacing);
           if (normalizedHtml) {
             setExternalResultHtml(normalizedHtml);
             textToApply = normalizedHtml;
@@ -676,22 +891,29 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
     if (!textToApply) {
       setActiveTab('external');
       setIsCollapsed(false);
-      setImportFeedback(`الصق النتيجة المحسنة في المربع أدناه أو شغّل «معالجة وتحسين النص الآن» ثم انقر «استيراد/لصق التحسين».`);
+      setImportFeedback(`الصق النتيجة المحسنة في المربع أدناه أو شغّل «معالجة وتحسين النص الآن» ثم انقر «تطبيق مباشر».`);
       return;
     }
 
     const finalIsHtml = isHtmlContent || /<\s*(?:p|h[1-6]|ol|ul|table|div)\b/i.test(textToApply);
-    const payloadToApply = finalIsHtml ? normalizeCanvaImportedHtml(textToApply) || textToApply : textToApply;
-    onApplyText(payloadToApply, resolvedMode, finalIsHtml);
+    const cleanedApply = stripRandomKashidaAndNormalizeArabic(textToApply);
+    const payloadToApply = finalIsHtml ? normalizeCanvaImportedHtml(cleanedApply, lineSpacing) || cleanedApply : cleanedApply;
+    const snap = fetchScopeSnapshot(targetScope);
+    const targetIdx = snap.pageIndex >= 0 ? snap.pageIndex : scopedPageIndexRef.current;
+    onApplyText(payloadToApply, resolvedMode, finalIsHtml, targetIdx);
     setIsErrorNote(false);
     const doneMsg =
       resolvedMode === 'replaceDocument'
-        ? `تم تطبيق تنسيق ${activePlatformCfg.name} على كامل المستند بنجاح ✓`
+        ? `تم تطبيق تنسيق ${activePlatformCfg.name} على كل المستند بنجاح ✓`
+        : resolvedMode === 'replacePage'
+        ? `تم تطبيق تنسيق ${activePlatformCfg.name} على الصفحة ${targetIdx + 1} بنجاح ✓`
+        : resolvedMode === 'replaceParagraph'
+        ? `تم استبدال الفقرة النشطة بتنسيق ${activePlatformCfg.name} مع حفظ نقطة التراجع ✓`
         : resolvedMode === 'replace'
-        ? `تم استبدال الفقرة/التحديد بتنسيق ${activePlatformCfg.name} مع الحفاظ على RTL والترقيم ✓`
+        ? `تم استبدال التحديد بتنسيق ${activePlatformCfg.name} مع الحفاظ على RTL والترقيم ✓`
         : resolvedMode === 'newPage'
         ? `تمت إضافة نتيجة ${activePlatformCfg.name} في صفحة جديدة ✓`
-        : `تم إدراج تنسيق ${activePlatformCfg.name} مباشرة داخل حاوية الصفحة عند المؤشر ✓`;
+        : `تم إدراج تنسيق ${activePlatformCfg.name} مباشرة عند المؤشر ✓`;
     setImportFeedback(doneMsg);
     setStatusNote(doneMsg);
     onSyncExternalStatus?.(doneMsg);
@@ -706,15 +928,23 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
 
   const handleApply = (text: string, mode: WordAiApplyMode, isHtml: boolean = false) => {
     if (!text.trim()) return;
-    onApplyText(text, mode, isHtml);
+    const snap = fetchScopeSnapshot(targetScope);
+    const targetIdx = snap.pageIndex >= 0 ? snap.pageIndex : scopedPageIndexRef.current;
+    const cleaned = stripRandomKashidaAndNormalizeArabic(text);
+    const normalizedPayload = isHtml ? normalizeCanvaImportedHtml(cleaned, lineSpacing) || cleaned : cleaned;
+    onApplyText(normalizedPayload, mode, isHtml, targetIdx);
     setAppliedMode(mode);
     setIsErrorNote(false);
     setStatusNote(
       mode === 'replaceDocument'
-        ? '✓ تم تطبيق التنسيق والنتيجة على كامل المستند مع إعادة تقسيم الصفحات.'
+        ? '✓ تم التطبيق على كل المستند مع إعادة توزيع الصفحات وحفظ نقطة التراجع.'
+        : mode === 'replacePage'
+        ? `✓ تم التطبيق على الصفحة الحالية (صفحة ${targetIdx + 1}) وتحديث تدفق الصفحات.`
+        : mode === 'replaceParagraph'
+        ? '✓ تم استبدال الفقرة النشطة مباشرة مع الحفاظ على RTL والترقيم.'
         : mode === 'replace'
-        ? '✓ تم استبدال التحديد/الفقرة مباشرة مع الحفاظ على التنسيق واتجاه RTL.'
-        : '✓ تم إدراج المخرج المنسق عند موضع المؤشر مع تحديث الترقيم والمسطرة.'
+        ? '✓ تم استبدال التحديد مباشرة مع الحفاظ على التنسيق واتجاه RTL.'
+        : '✓ تم الإدراج عند موضع المؤشر مع تحديث الترقيم والمسطرة.'
     );
     setTimeout(() => {
       setAppliedMode(null);
@@ -722,19 +952,30 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
   };
 
   const refreshFromDocument = () => {
-    const sel = window.getSelection()?.toString()?.trim() || selectedText.trim();
-    if (sel) {
-      setInputText(sel);
+    const snap = fetchScopeSnapshot(targetScope);
+    scopedPageIndexRef.current = snap.pageIndex;
+    const fetched = snap.text;
+    if (fetched) {
+      setInputText(fetched);
       setIsErrorNote(false);
-      setStatusNote(`تم جلب النص المحدد (${sel.split(/\s+/).filter(Boolean).length} كلمة).`);
+      const wc = fetched.split(/\s+/).filter(Boolean).length;
+      setStatusNote(
+        targetScope === 'paragraph'
+          ? `تم جلب «الفقرة المحددة» من حاوية المحرر (${wc} كلمة) ✓`
+          : targetScope === 'selection'
+          ? `تم جلب «النص المحدد» من حاوية المحرر (${wc} كلمة) ✓`
+          : targetScope === 'page'
+          ? `تم جلب «الصفحة الحالية» (${snap.pageIndex + 1}/${snap.totalPages} — ${wc} كلمة) ✓`
+          : `تم جلب «كل المستند» (${snap.totalPages} صفحة — ${wc} كلمة) ✓`
+      );
     } else if (activePageText.trim()) {
       setInputText(activePageText.trim());
       setIsErrorNote(false);
-      setStatusNote(`تم جلب محتوى الصفحة النشطة (${activePageText.trim().split(/\s+/).filter(Boolean).length} كلمة).`);
+      setStatusNote(`تم جلب محتوى الصفحة النشطة (${activePageText.trim().split(/\s+/).filter(Boolean).length} كلمة) ✓`);
     } else if (documentText) {
-      setInputText(documentText.slice(0, 18000).trim());
+      setInputText(documentText.slice(0, 36000).trim());
       setIsErrorNote(false);
-      setStatusNote(`تم جلب نص المستند النشط (${documentText.split(/\s+/).filter(Boolean).length} كلمة).`);
+      setStatusNote(`تم جلب نص المستند النشط (${documentText.split(/\s+/).filter(Boolean).length} كلمة) ✓`);
     }
   };
 
@@ -762,21 +1003,25 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
           : 'w-full h-[43dvh] min-h-[290px] max-h-[440px] lg:max-h-none lg:h-full lg:w-[390px] xl:w-[425px] border-b lg:border-b-0 lg:border-r shadow-xl'
       }`}
     >
-      {/* Docked Panel Header */}
-      <div className="flex items-center justify-between px-2.5 py-1.5 bg-gradient-to-l from-blue-700 via-indigo-700 to-purple-800 text-white shrink-0 gap-1.5">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Docked Panel Header: Single-Row 1.0cm Scrollable Top Edge */}
+      <div
+        dir="rtl"
+        style={{
+          height: STUDIO_SINGLE_ROW_HEIGHT_CSS,
+          minHeight: STUDIO_SINGLE_ROW_HEIGHT_CSS,
+          maxHeight: STUDIO_SINGLE_ROW_HEIGHT_CSS,
+        }}
+        className="flex flex-row flex-nowrap items-center justify-between px-2 bg-gradient-to-l from-blue-700 via-indigo-700 to-purple-800 text-white shrink-0 gap-1.5 overflow-hidden"
+      >
+        <div className="flex flex-row flex-nowrap items-center gap-1.5 min-w-0 overflow-x-auto scrollbar-none whitespace-nowrap touch-pan-x flex-1">
           <div className="w-6 h-6 rounded-lg bg-white/20 flex items-center justify-center shrink-0">
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
           </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
-              <h2 className="text-xs font-extrabold truncate">مساعد تحسين المستند</h2>
-              <span className="inline-flex items-center gap-1 text-[9.5px] bg-emerald-400/20 text-emerald-100 border border-emerald-300/40 px-1.5 py-0.2 rounded-full font-bold shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-300" />
-                جاهز
-              </span>
-            </div>
-          </div>
+          <h2 className="text-[11px] font-extrabold whitespace-nowrap shrink-0">مساعد تحسين المستند</h2>
+          <span className="inline-flex items-center gap-1 text-[9.5px] bg-emerald-400/20 text-emerald-100 border border-emerald-300/40 px-1.5 py-0.2 rounded-full font-bold shrink-0 whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-300" />
+            جاهز
+          </span>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -785,7 +1030,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
               type="button"
               onClick={onUndo}
               disabled={!canUndo}
-              className="px-1.5 py-1 rounded-md bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer disabled:cursor-not-allowed transition"
+              className="h-[26px] px-1.5 rounded-md bg-white/15 hover:bg-white/25 disabled:opacity-40 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer disabled:cursor-not-allowed transition whitespace-nowrap"
               title="تراجع فوري عن آخر تعديل (Ctrl + Z)"
             >
               <RotateCcw className="w-3 h-3" />
@@ -795,7 +1040,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
           <button
             type="button"
             onClick={() => setIsCollapsed((prev) => !prev)}
-            className="px-1.5 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer transition"
+            className="h-[26px] px-1.5 rounded-md bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold flex items-center gap-0.5 cursor-pointer transition whitespace-nowrap"
             title={isCollapsed ? 'توسيع لوحة الذكاء الاصطناعي' : 'طي اللوحة لإتاحة كامل المساحة للصفحة'}
           >
             {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
@@ -806,7 +1051,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
             <button
               type="button"
               onClick={() => setIsExpandedSize((prev) => !prev)}
-              className="p-1 rounded-md hover:bg-white/20 text-white cursor-pointer transition"
+              className="h-[26px] w-[26px] flex items-center justify-center rounded-md hover:bg-white/20 text-white cursor-pointer transition"
               title={isExpandedSize ? 'حجم قياسي مدمج' : 'توسيع مساحة اللوحة الجانبية'}
             >
               {isExpandedSize ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -816,7 +1061,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-md hover:bg-rose-500/80 text-white cursor-pointer transition"
+            className="h-[26px] w-[26px] flex items-center justify-center rounded-md hover:bg-rose-500/80 text-white cursor-pointer transition"
             title="إغلاق لوحة المساعد"
           >
             <X className="w-4 h-4" />
@@ -1082,28 +1327,51 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
               </div>
             )}
 
-            {/* TAB 1: REWRITE, FREEFORM COMMANDS, PARAGRAPHS, TABLES & SPACE CLEANUP */}
+            {/* TAB 1: REWRITE, FREEFORM COMMANDS, PARAGRAPHS, TABLES & LAYOUT */}
             {activeTab === 'rewrite' && (
               <div className="space-y-2.5">
-                {/* 1. Target Scope Selector */}
-                <div className="flex items-center justify-between gap-1.5 bg-slate-100/90 dark:bg-slate-800/70 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
-                  <span className="text-[10.5px] font-extrabold text-slate-600 dark:text-slate-300 px-1.5 shrink-0">
-                    نطاق التطبيق:
-                  </span>
-                  <div className="flex items-center gap-1 flex-1 justify-end overflow-x-auto scrollbar-none">
+                {/* 1. شريط النطاق والمصدر (الفقرة المحددة / النص المحدد / الصفحة الحالية / كل المستند + جلب) */}
+                <div
+                  dir="rtl"
+                  className="p-2 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      1. النطاق والمصدر:
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[10px] font-extrabold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        {inputText.trim() ? inputText.trim().split(/\s+/).filter(Boolean).length : 0} كلمة
+                      </span>
+                      <button
+                        type="button"
+                        onClick={refreshFromDocument}
+                        className="h-[26px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap shadow-2xs transition"
+                        title="جلب النص مباشرة من حاوية المحرر وفق النطاق المحدد"
+                      >
+                        <RefreshCw className="w-3 h-3 shrink-0" />
+                        <span>جلب</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-row flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5 touch-pan-x">
                     {[
+                      { id: 'paragraph' as const, label: 'الفقرات المحددة' },
                       { id: 'selection' as const, label: 'النص المحدد' },
-                      { id: 'page' as const, label: 'الصفحة الحالية' },
-                      { id: 'document' as const, label: 'كامل المستند' },
+                      {
+                        id: 'page' as const,
+                        label: `الصفحة الحالية (${scopedPageIndexRef.current + 1}/${totalPagesCount})`,
+                      },
+                      { id: 'document' as const, label: 'كل المستند' },
                     ].map((scopeOpt) => (
                       <button
                         key={scopeOpt.id}
                         type="button"
                         onClick={() => handleScopeChange(scopeOpt.id)}
-                        className={`px-2 py-1 rounded-lg text-[10.5px] font-bold transition cursor-pointer shrink-0 whitespace-nowrap ${
+                        className={`h-[28px] px-2.5 rounded-lg text-[10.5px] font-extrabold border transition cursor-pointer shrink-0 whitespace-nowrap ${
                           targetScope === scopeOpt.id
-                            ? 'bg-blue-600 text-white shadow-2xs'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-blue-50 border border-slate-200 dark:border-slate-700'
+                            ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-blue-50 border-slate-300 dark:border-slate-700'
                         }`}
                       >
                         {scopeOpt.label}
@@ -1112,290 +1380,359 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
                   </div>
                 </div>
 
-                {/* 2. Freeform Command Input ("أمر حر") */}
-                <div className="p-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/70 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-                      <span>أمر حر للمساعد:</span>
-                    </label>
-                    <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-300">
-                      موجّه إلى: {targetScope === 'selection' ? 'التحديد' : targetScope === 'page' ? 'الصفحة' : 'كامل المستند'}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={freeformCommand}
-                      onChange={(e) => setFreeformCommand(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.shiftKey) {
-                          e.preventDefault();
-                          void handleRunFreeformCommand();
-                        }
-                      }}
-                      placeholder="اكتب أي أمر مثل: اختصر الفقرة مع إبقاء التواريخ، أو نظّمها بنقاط..."
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 text-xs font-sans text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none select-text"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleRunFreeformCommand()}
-                      disabled={isProcessing || !freeformCommand.trim()}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 transition"
-                    >
-                      <Send className="w-3 h-3 rotate-180" />
-                      <span>تنفيذ</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 3. Quick Actions Strip (The 5 Primary Requested Actions + Secondary Tools) */}
+                {/* 2. شريط أوامر التحسين والتحرير */}
                 <div
                   dir="rtl"
-                  className="flex flex-row flex-nowrap items-center whitespace-nowrap overflow-x-auto gap-1.5 pb-1 scrollbar-none"
+                  className="p-2 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-800/70 space-y-1.5"
                 >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('rewrite');
-                      void handleRunAiAction('rewrite', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'rewrite'
-                        ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-blue-50'
-                    }`}
-                  >
-                    <Scale className="w-3 h-3 shrink-0" />
-                    <span>إعادة صياغة</span>
-                  </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-indigo-900 dark:text-indigo-200 whitespace-nowrap">
+                      2. أوامر التحسين والتحرير:
+                    </span>
+                    <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-300 whitespace-nowrap">
+                      {targetScope === 'paragraph'
+                        ? 'الفقرة النشطة'
+                        : targetScope === 'selection'
+                        ? 'النص المحدد'
+                        : targetScope === 'page'
+                        ? `صفحة ${scopedPageIndexRef.current + 1}`
+                        : 'كل المستند'}
+                    </span>
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('enhance_text');
-                      void handleRunAiAction('enhance_text', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'enhance_text'
-                        ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white border-indigo-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-indigo-50'
-                    }`}
-                  >
-                    <Wand2 className="w-3 h-3 shrink-0" />
-                    <span>تحسين الأسلوب واللغة</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('format_paragraphs');
-                      void handleRunAiAction('format_paragraphs', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'format_paragraphs'
-                        ? 'bg-cyan-600 text-white border-cyan-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-cyan-50'
-                    }`}
-                  >
-                    <LayoutList className="w-3 h-3 shrink-0" />
-                    <span>تنسيق العناوين والفقرات</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('create_table');
-                      void handleRunAiAction('create_table', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'create_table'
-                        ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-teal-50'
-                    }`}
-                  >
-                    <Table2 className="w-3 h-3 shrink-0" />
-                    <span>تنظيم الجداول</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('clean_spaces');
-                      void handleRunAiAction('clean_spaces', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'clean_spaces'
-                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-emerald-50'
-                    }`}
-                  >
-                    <Eraser className="w-3 h-3 shrink-0" />
-                    <span>تنظيف المسافات الزائدة</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('proofread');
-                      void handleRunAiAction('proofread', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'proofread'
-                        ? 'bg-emerald-700 text-white border-emerald-800 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-emerald-50'
-                    }`}
-                  >
-                    <SpellCheck className="w-3 h-3 shrink-0" />
-                    <span>تدقيق لغوي</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('restructure');
-                      void handleRunAiAction('restructure', selectedStyle);
-                    }}
-                    className={`flex items-center gap-1 h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'restructure'
-                        ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-indigo-50'
-                    }`}
-                  >
-                    <LayoutList className="w-3 h-3 shrink-0" />
-                    <span>إعادة هيكلة</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('tashkeel');
-                      void handleRunAiAction('tashkeel', selectedStyle);
-                    }}
-                    className={`h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'tashkeel'
-                        ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-amber-50'
-                    }`}
-                  >
-                    <span>🔤 تشكيل</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('summarize');
-                      void handleRunAiAction('summarize', selectedStyle);
-                    }}
-                    className={`h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'summarize'
-                        ? 'bg-purple-600 text-white border-purple-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-purple-50'
-                    }`}
-                  >
-                    <span>📋 تلخيص</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAction('expand');
-                      void handleRunAiAction('expand', selectedStyle);
-                    }}
-                    className={`h-[28px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                      activeAction === 'expand'
-                        ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700 hover:bg-teal-50'
-                    }`}
-                  >
-                    <span>➕ توسيع</span>
-                  </button>
-                </div>
-
-                {/* Style Selector Pill for Rewrite */}
-                <div className="flex items-center gap-1 overflow-x-auto scrollbar-none">
-                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 shrink-0">الأسلوب:</span>
-                  {[
-                    { id: 'legal' as const, label: 'قضائي وقانوني' },
-                    { id: 'formal' as const, label: 'رسمي وإداري' },
-                    { id: 'eloquent' as const, label: 'فصيح وبليغ' },
-                    { id: 'simplified' as const, label: 'مبسط وواضح' },
-                    { id: 'concise' as const, label: 'مكثف ومختصر' },
-                  ].map((st) => (
+                  <div className="flex flex-row flex-wrap sm:flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
                     <button
-                      key={st.id}
                       type="button"
+                      disabled={isProcessing}
                       onClick={() => {
-                        setSelectedStyle(st.id);
                         setActiveAction('rewrite');
+                        void handleRunAiAction('rewrite', selectedStyle);
                       }}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
-                        selectedStyle === st.id
-                          ? 'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-200 border-blue-400'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-extrabold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'rewrite'
+                          ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-blue-50'
                       }`}
                     >
-                      {st.label}
+                      <Scale className="w-3.5 h-3.5 shrink-0" />
+                      <span>إعادة الصياغة</span>
                     </button>
-                  ))}
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('proofread');
+                        void handleRunAiAction('proofread', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-extrabold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'proofread'
+                          ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <SpellCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>التدقيق اللغوي والقانوني</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('summarize');
+                        void handleRunAiAction('summarize', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-extrabold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'summarize'
+                          ? 'bg-purple-600 text-white border-purple-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-purple-50'
+                      }`}
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span>التلخيص</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('expand');
+                        void handleRunAiAction('expand', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-extrabold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'expand'
+                          ? 'bg-teal-600 text-white border-teal-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-teal-50'
+                      }`}
+                    >
+                      <Expand className="w-3.5 h-3.5 shrink-0" />
+                      <span>التوسيع</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('correct_numbers');
+                        void handleRunAiAction('correct_numbers', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-extrabold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'correct_numbers'
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-amber-50'
+                      }`}
+                    >
+                      <Hash className="w-3.5 h-3.5 shrink-0" />
+                      <span>تصحيح الأرقام والمبالغ</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('enhance_text');
+                        void handleRunAiAction('enhance_text', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'enhance_text'
+                          ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-indigo-50'
+                      }`}
+                    >
+                      <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>تحسين الأسلوب</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('tashkeel');
+                        void handleRunAiAction('tashkeel', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'tashkeel'
+                          ? 'bg-amber-600 text-white border-amber-700 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-amber-50'
+                      }`}
+                    >
+                      <span>🔤 تشكيل</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        setActiveAction('clean_spaces');
+                        void handleRunAiAction('clean_spaces', selectedStyle);
+                      }}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50 ${
+                        activeAction === 'clean_spaces'
+                          ? 'bg-emerald-700 text-white border-emerald-800 shadow-2xs'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <Eraser className="w-3 h-3 shrink-0" />
+                      <span>تنظيف المسافات</span>
+                    </button>
+                  </div>
+
+                  {/* Style Selector */}
+                  <div className="flex items-center gap-1 overflow-x-auto scrollbar-none pt-0.5">
+                    <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300 shrink-0">الأسلوب:</span>
+                    {[
+                      { id: 'legal' as const, label: 'قضائي وقانوني' },
+                      { id: 'formal' as const, label: 'رسمي وإداري' },
+                      { id: 'eloquent' as const, label: 'فصيح وبليغ' },
+                      { id: 'simplified' as const, label: 'مبسط وواضح' },
+                      { id: 'concise' as const, label: 'مكثف ومختصر' },
+                    ].map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedStyle(st.id);
+                          setActiveAction('rewrite');
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer shrink-0 whitespace-nowrap ${
+                          selectedStyle === st.id
+                            ? 'bg-blue-600 text-white border-blue-700'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 3. شريط التنسيق والتصميم وتخطيط الصفحة */}
+                <div
+                  dir="rtl"
+                  className="p-2 rounded-xl bg-cyan-50/70 dark:bg-cyan-950/25 border border-cyan-200 dark:border-cyan-800/70 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold text-cyan-900 dark:text-cyan-200 whitespace-nowrap">
+                      3. التنسيق والتصميم وتخطيط الصفحة ({normalizedPaper}):
+                    </span>
+                  </div>
+                  <div className="flex flex-row flex-wrap sm:flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => handleInstantLayoutFormat('justify')}
+                      className="h-[29px] px-2.5 rounded-lg text-[11px] font-bold border bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-cyan-100 flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+                    >
+                      <AlignJustify className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+                      <span>ضبط الفقرات</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => {
+                        const nextMode = numberingToggle === 'ordered' ? 'bullet' : 'ordered';
+                        setNumberingToggle(nextMode);
+                        handleInstantLayoutFormat('numbering', numberingToggle);
+                      }}
+                      className="h-[29px] px-2.5 rounded-lg text-[11px] font-bold border bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-cyan-100 flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+                    >
+                      <ListOrdered className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span>ترقيم البنود والنقاط</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => handleInstantLayoutFormat('headings')}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                        activeAction === 'restructure'
+                          ? 'bg-cyan-700 text-white border-cyan-800'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-cyan-100'
+                      }`}
+                    >
+                      <Heading2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>هيكلة العناوين</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => handleInstantLayoutFormat('table')}
+                      className={`h-[29px] px-2.5 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 transition cursor-pointer shrink-0 whitespace-nowrap ${
+                        activeAction === 'create_table'
+                          ? 'bg-teal-700 text-white border-teal-800'
+                          : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-teal-50'
+                      }`}
+                    >
+                      <Table2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>تنسيق الجداول والقوائم</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => handleInstantLayoutFormat('columns')}
+                      className="h-[29px] px-2.5 rounded-lg text-[11px] font-bold border bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-cyan-50 flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+                    >
+                      <Columns2 className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
+                      <span>الأعمدة المتناسقة</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => handleInstantLayoutFormat('paperLayout')}
+                      className="h-[29px] px-2.5 rounded-lg text-[11px] font-bold border bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-300 dark:border-slate-700 hover:bg-purple-50 flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition"
+                    >
+                      <LayoutTemplate className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                      <span>تخطيط الصفحة ({normalizedPaper})</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Freeform Command Input */}
+                <div className="p-2 rounded-xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={freeformCommand}
+                    onChange={(e) => setFreeformCommand(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleRunFreeformCommand();
+                      }
+                    }}
+                    placeholder="أمر حر للمساعد: مثلاً اختصر الفقرة مع إبقاء المبالغ والتواريخ..."
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-sans text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-indigo-500 focus:outline-none select-text"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleRunFreeformCommand()}
+                    disabled={isProcessing || !freeformCommand.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0 transition"
+                  >
+                    <Send className="w-3 h-3 rotate-180" />
+                    <span>تنفيذ</span>
+                  </button>
                 </div>
 
                 {/* Source Text */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                      النص المطلوب معالجته ({inputText.split(/\s+/).filter(Boolean).length} كلمة):
-                    </label>
-                    <button
-                      type="button"
-                      onClick={refreshFromDocument}
-                      className="text-[10.5px] text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer font-bold shrink-0"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>جلب من المستند</span>
-                    </button>
-                  </div>
-                  <AutoExpandTextarea
-                    value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    placeholder="اكتب هنا أو حدد نصاً مباشرة من صفحة المستند المجاورة..."
-                    minHeightPx={isExpandedSize ? 160 : 105}
-                    maxHeightPx={isExpandedSize ? 340 : 230}
-                    className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text overflow-y-auto"
-                  />
-                </div>
+                <AutoExpandTextarea
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder="النص المجلوب من حاوية المحرر (اكتب أو اختر النطاق أعلاه ثم انقر «جلب»)..."
+                  minHeightPx={isExpandedSize ? 140 : 96}
+                  maxHeightPx={isExpandedSize ? 300 : 210}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text overflow-y-auto"
+                />
 
-                <button
-                  type="button"
-                  onClick={() => void handleRunAiAction(activeAction, selectedStyle)}
-                  disabled={isProcessing}
-                  className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-extrabold text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {isProcessing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
-                      <span>جاري تنفيذ الأمر والمعالجة...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4 text-amber-300" />
-                      <span>معالجة وتحسين النص الآن</span>
-                    </>
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleRunAiAction(activeAction, selectedStyle)}
+                    disabled={isProcessing}
+                    className="w-full py-2 px-4 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-extrabold text-xs shadow-sm transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {isProcessing ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                        <span>
+                          {chunkProgress
+                            ? `جاري المعالجة الذكية (${chunkProgress.completedChunks}/${chunkProgress.totalChunks} — ${chunkProgress.percent}%)...`
+                            : 'جاري تنفيذ الأمر والمعالجة...'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-4 h-4 text-amber-300" />
+                        <span>معالجة وتحسين النص الآن</span>
+                      </>
+                    )}
+                  </button>
+
+                  {isProcessing && chunkProgress && chunkProgress.totalChunks > 1 && (
+                    <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-150"
+                        style={{ width: `${chunkProgress.percent}%` }}
+                      />
+                    </div>
                   )}
-                </button>
+                </div>
 
                 {(aiResult || aiResultHtml) && (
                   <div className="p-2.5 rounded-xl bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 space-y-2">
                     <div className="flex items-center justify-between gap-2 pb-1 border-b border-blue-200/60 dark:border-blue-900/60">
                       <span className="font-extrabold text-[11px] text-blue-900 dark:text-blue-300 flex items-center gap-1 truncate">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>المعاينة المنسقة (RTL):</span>
+                        <span>النتيجة / منطقة النقل المباشر للمحرر:</span>
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => setResultViewMode((m) => (m === 'preview' ? 'raw' : 'preview'))}
-                          className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 text-[10px] font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-blue-300 dark:border-blue-700 text-[10px] font-bold text-blue-700 dark:text-blue-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           {resultViewMode === 'preview' ? (
                             <>
@@ -1412,7 +1749,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
                         <button
                           type="button"
                           onClick={() => handleCopy(aiResult)}
-                          className="text-[10.5px] font-bold text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1 cursor-pointer"
+                          className="text-[10.5px] font-bold text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
                           <span>{copied ? 'تم النسخ ✓' : 'نسخ'}</span>
@@ -1423,7 +1760,7 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
                     {resultViewMode === 'preview' && aiResultHtml ? (
                       <div
                         dir="rtl"
-                        className="w-full p-3 bg-white dark:bg-slate-900 rounded-lg border border-blue-200 dark:border-blue-900 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-sans leading-relaxed max-h-[340px] overflow-y-auto select-text [&_h2]:text-sm [&_h2]:sm:text-base [&_h2]:font-extrabold [&_h2]:mb-2 [&_h3]:text-xs [&_h3]:sm:text-sm [&_h3]:font-bold [&_h3]:mb-1.5 [&_p]:mb-2 [&_ol]:list-decimal [&_ol]:pr-5 [&_ol]:mb-2 [&_ul]:list-disc [&_ul]:pr-5 [&_ul]:mb-2 [&_table]:w-full [&_table]:border-collapse [&_table]:my-2 [&_th]:border [&_th]:border-slate-500 [&_th]:bg-slate-100 [&_th]:dark:bg-slate-800 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-slate-400 [&_td]:px-2 [&_td]:py-1"
+                        className="w-full p-3 bg-white dark:bg-slate-900 rounded-lg border border-blue-200 dark:border-blue-900 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-sans leading-relaxed max-h-[320px] overflow-y-auto select-text [&_h2]:text-sm [&_h2]:sm:text-base [&_h2]:font-extrabold [&_h2]:mb-2 [&_h3]:text-xs [&_h3]:sm:text-sm [&_h3]:font-bold [&_h3]:mb-1.5 [&_p]:mb-2 [&_ol]:list-decimal [&_ol]:pr-5 [&_ol]:mb-2 [&_ul]:list-disc [&_ul]:pr-5 [&_ul]:mb-2 [&_table]:w-full [&_table]:border-collapse [&_table]:my-2 [&_th]:border [&_th]:border-slate-500 [&_th]:bg-slate-100 [&_th]:dark:bg-slate-800 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-slate-400 [&_td]:px-2 [&_td]:py-1"
                         dangerouslySetInnerHTML={{ __html: sanitizeAiPrintHtml(aiResultHtml) }}
                       />
                     ) : (
@@ -1432,89 +1769,73 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
                         onChange={(e) => {
                           const nextVal = e.target.value;
                           setAiResult(nextVal);
-                          setAiResultHtml(plainTextToPrintHtml(nextVal));
+                          setAiResultHtml(plainTextToPrintHtml(nextVal, lineSpacing));
                         }}
-                        minHeightPx={isExpandedSize ? 190 : 130}
-                        maxHeightPx={isExpandedSize ? 400 : 280}
+                        minHeightPx={isExpandedSize ? 180 : 120}
+                        maxHeightPx={isExpandedSize ? 380 : 260}
                         className="w-full p-2.5 bg-white dark:bg-slate-900 rounded-lg border border-blue-200 dark:border-blue-900 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-blue-500 focus:outline-none resize-y select-text overflow-y-auto"
                       />
                     )}
 
-                    <div className="flex flex-row flex-nowrap items-center gap-1.5 pt-0.5 overflow-x-auto scrollbar-none">
-                      {targetScope === 'selection' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleApply(aiResultHtml || aiResult, 'replace', Boolean(aiResultHtml))}
-                            className={`py-2 px-3 rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer shrink-0 whitespace-nowrap ${
-                              appliedMode === 'replace'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-blue-600 hover:bg-blue-700 text-white'
-                            }`}
-                          >
-                            <Replace className="w-3.5 h-3.5 shrink-0" />
-                            <span>{appliedMode === 'replace' ? 'تم التطبيق ✓' : 'تطبيق على النص المحدد'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleApply(aiResultHtml || aiResult, 'replaceDocument', Boolean(aiResultHtml))}
-                            className={`py-2 px-3 rounded-xl font-bold text-xs transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap ${
-                              appliedMode === 'replaceDocument'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-emerald-600/90 hover:bg-emerald-700 text-white'
-                            }`}
-                          >
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                            <span>تطبيق على كامل المستند</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => handleApply(aiResultHtml || aiResult, 'replaceDocument', Boolean(aiResultHtml))}
-                            className={`py-2 px-3 rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-1.5 shadow-sm cursor-pointer shrink-0 whitespace-nowrap ${
-                              appliedMode === 'replaceDocument'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-blue-600 hover:bg-blue-700 text-white'
-                            }`}
-                          >
-                            {appliedMode === 'replaceDocument' ? (
-                              <>
-                                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                                <span>تم التطبيق ✓</span>
-                              </>
-                            ) : (
-                              <>
-                                <Check className="w-4 h-4 shrink-0" />
-                                <span>تطبيق على كامل المستند</span>
-                              </>
-                            )}
-                          </button>
+                    {/* 4. شريط النقل والتطبيق المباشر */}
+                    <div className="space-y-1 pt-0.5">
+                      <span className="text-[10.5px] font-extrabold text-slate-700 dark:text-slate-200 block">
+                        4. النقل والتطبيق المباشر:
+                      </span>
+                      <div className="flex flex-row flex-wrap sm:flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleApply(
+                              aiResultHtml || aiResult,
+                              resolveApplyModeForScope(targetScope),
+                              Boolean(aiResultHtml)
+                            )
+                          }
+                          className="h-[30px] px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] transition flex items-center gap-1 shadow-2xs cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {appliedMode === resolveApplyModeForScope(targetScope) ? 'تم التطبيق ✓' : 'تطبيق مباشر'}
+                          </span>
+                        </button>
 
-                          <button
-                            type="button"
-                            onClick={() => handleApply(aiResultHtml || aiResult, 'replace', Boolean(aiResultHtml))}
-                            className={`py-2 px-3 rounded-xl font-bold text-xs transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap ${
-                              appliedMode === 'replace'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-emerald-600/90 hover:bg-emerald-700 text-white'
-                            }`}
-                          >
-                            <Replace className="w-3.5 h-3.5 shrink-0" />
-                            <span>إدراج / استبدال التحديد</span>
-                          </button>
-                        </>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => handleApply(aiResultHtml || aiResult, 'insert', Boolean(aiResultHtml))}
+                          className="h-[30px] px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{appliedMode === 'insert' ? 'أُدرج ✓' : 'إدراج عند المؤشر'}</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => handleApply(aiResultHtml || aiResult, 'insert', Boolean(aiResultHtml))}
-                        className="py-2 px-3 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-                      >
-                        <PlusCircle className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        <span>إدراج عند المؤشر</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => handleApply(aiResultHtml || aiResult, 'replaceParagraph', Boolean(aiResultHtml))}
+                          className="h-[30px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <Replace className="w-3.5 h-3.5 shrink-0" />
+                          <span>{appliedMode === 'replaceParagraph' ? 'استُبدلت ✓' : 'استبدال الفقرة'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleApply(aiResultHtml || aiResult, 'replacePage', Boolean(aiResultHtml))}
+                          className="h-[30px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                          <span>{appliedMode === 'replacePage' ? 'طُبّق ✓' : 'تطبيق على الصفحة'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleApply(aiResultHtml || aiResult, 'replaceDocument', Boolean(aiResultHtml))}
+                          className="h-[30px] px-3 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-[11px] transition flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{appliedMode === 'replaceDocument' ? 'طُبّق ✓' : 'تطبيق على الكل'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1976,35 +2297,51 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
                       className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm font-sans leading-relaxed focus:ring-2 focus:ring-amber-500 focus:outline-none resize-y select-text overflow-y-auto"
                     />
 
-                    <div className="flex flex-row flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none">
+                    <div className="flex flex-row flex-wrap sm:flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
                       <button
                         type="button"
-                        onClick={() => void handleImportOrPasteEnhancement('replaceDocument')}
-                        className="flex-1 min-w-[125px] py-2 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-extrabold text-xs transition flex items-center justify-center gap-1 shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+                        onClick={() => void handleImportOrPasteEnhancement(resolveApplyModeForScope(targetScope))}
+                        className="h-[30px] px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-extrabold text-[11px] transition flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
                       >
-                        <Check className="w-3.5 h-3.5 shrink-0" />
-                        <span>تطبيق على المستند</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleImportOrPasteEnhancement('replace')}
-                        className="py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center gap-1 shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
-                      >
-                        <Replace className="w-3.5 h-3.5 shrink-0" />
-                        <span>استبدال الفقرة المحددة</span>
+                        <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                        <span>تطبيق مباشر</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleImportOrPasteEnhancement('insert')}
-                        className="py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center gap-1 shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+                        className="h-[30px] px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-[11px] transition flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <PlusCircle className="w-3.5 h-3.5 shrink-0" />
                         <span>إدراج عند المؤشر</span>
                       </button>
                       <button
                         type="button"
+                        onClick={() => void handleImportOrPasteEnhancement('replaceParagraph')}
+                        className="h-[30px] px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold text-[11px] transition flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <Replace className="w-3.5 h-3.5 shrink-0" />
+                        <span>استبدال الفقرة</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleImportOrPasteEnhancement('replacePage')}
+                        className="h-[30px] px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px] transition flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>تطبيق على الصفحة</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleImportOrPasteEnhancement('replaceDocument')}
+                        className="h-[30px] px-3 bg-slate-700 hover:bg-slate-800 text-white rounded-lg font-bold text-[11px] transition flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>تطبيق على الكل</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleImportOrPasteEnhancement('newPage')}
-                        className="py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold text-xs transition flex items-center justify-center gap-1 shadow-sm cursor-pointer shrink-0 whitespace-nowrap"
+                        className="h-[30px] px-3 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold text-[11px] transition flex items-center justify-center gap-1 shadow-xs cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
                         <span>صفحة جديدة</span>
@@ -2016,20 +2353,73 @@ export const WordAiDockedPanel: React.FC<WordAiDockedPanelProps> = React.memo(({
             })()}
           </div>
 
-          {/* Safety & Instant Undo Footer */}
-          <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 flex items-center justify-between gap-2 text-[10px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
-            <span className="flex items-center gap-1 truncate">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span className="truncate">لا يغيّر إعدادات A4 — التراجع الفوري: Ctrl + Z</span>
-            </span>
+          {/* Single-Row 1.0cm Bottom Direct Execution Bar */}
+          <div
+            dir="rtl"
+            style={{
+              height: STUDIO_SINGLE_ROW_HEIGHT_CSS,
+              minHeight: STUDIO_SINGLE_ROW_HEIGHT_CSS,
+              maxHeight: STUDIO_SINGLE_ROW_HEIGHT_CSS,
+            }}
+            className="px-2 border-t border-slate-300 dark:border-slate-700 bg-slate-100/95 dark:bg-slate-800/95 flex flex-row flex-nowrap items-center gap-1.5 overflow-x-auto scroll-smooth whitespace-nowrap scrollbar-none touch-pan-x shrink-0 select-none"
+          >
+            <button
+              type="button"
+              onClick={() => void handleImportOrPasteEnhancement(resolveApplyModeForScope(targetScope))}
+              className="h-[26px] px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <ClipboardPaste className="w-3 h-3 shrink-0" />
+              <span>تطبيق مباشر</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportOrPasteEnhancement('insert')}
+              className="h-[26px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <PlusCircle className="w-3 h-3 shrink-0" />
+              <span>إدراج عند المؤشر</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportOrPasteEnhancement('replaceParagraph')}
+              className="h-[26px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Replace className="w-3 h-3 shrink-0" />
+              <span>استبدال الفقرة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportOrPasteEnhancement('replacePage')}
+              className="h-[26px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Check className="w-3 h-3 shrink-0" />
+              <span>تطبيق على الصفحة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportOrPasteEnhancement('replaceDocument')}
+              className="h-[26px] px-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <CheckCircle2 className="w-3 h-3 shrink-0" />
+              <span>تطبيق على الكل</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleImportOrPasteEnhancement()}
+              className="h-[26px] px-2.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <ClipboardPaste className="w-3 h-3 shrink-0" />
+              <span>استيراد/لصق</span>
+            </button>
             {onUndo && (
               <button
                 type="button"
                 onClick={onUndo}
                 disabled={!canUndo}
-                className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 disabled:opacity-40 text-slate-800 dark:text-slate-200 font-bold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0"
+                className="h-[26px] px-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-[10.5px] font-bold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed shrink-0 whitespace-nowrap"
+                title="تراجع فوري عن آخر تعديل (Ctrl + Z)"
               >
-                <RotateCcw className="w-3 h-3" />
+                <RotateCcw className="w-3 h-3 shrink-0" />
                 <span>تراجع</span>
               </button>
             )}

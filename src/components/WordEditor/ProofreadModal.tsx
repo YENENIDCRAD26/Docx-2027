@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { 
   Sparkles, 
   Check, 
@@ -12,6 +13,8 @@ import {
   Info
 } from 'lucide-react';
 import { ProofreadResult, ProofreadCorrection } from '../../types';
+import { isOfflineModeActive } from '../../services/offlineModeManager';
+import { runLocalProofreadAnalysis } from '../../utils/spellChecker';
 
 interface ProofreadModalProps {
   isOpen: boolean;
@@ -52,6 +55,11 @@ export const ProofreadModal: React.FC<ProofreadModalProps> = ({
     setAppliedIndices(new Set());
 
     try {
+      if (isOfflineModeActive() || Capacitor.isNativePlatform()) {
+        setResult(runLocalProofreadAnalysis(text));
+        return;
+      }
+
       const res = await fetch('/api/proofread', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -59,14 +67,13 @@ export const ProofreadModal: React.FC<ProofreadModalProps> = ({
       });
 
       if (!res.ok) {
-        throw new Error(`خطأ في استجابة الخادم: ${res.status}`);
+        throw new Error('fallback');
       }
 
       const data: ProofreadResult = await res.json();
       setResult(data);
-    } catch (err: any) {
-      console.error('Proofread fetch error:', err);
-      setErrorMsg('تعذر الاتصال بخدمة التدقيق الذكي حالياً. يرجى المحاولة بعد لحظات.');
+    } catch {
+      setResult(runLocalProofreadAnalysis(text));
     } finally {
       setLoading(false);
     }

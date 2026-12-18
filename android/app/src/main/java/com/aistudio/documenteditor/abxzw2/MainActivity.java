@@ -2,13 +2,20 @@ package com.aistudio.documenteditor.abxzw2;
 
 import android.content.ClipData;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.OpenableColumns;
+import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -26,6 +33,34 @@ public class MainActivity extends BridgeActivity {
     private static final int MAX_CACHED_INTENT_FILES = 6;
     private String pendingIncomingFileJson = null;
 
+    public class AndroidPrintBridge {
+        @JavascriptInterface
+        public void printHtml(final String htmlContent, final String jobTitle) {
+            runOnUiThread(() -> {
+                try {
+                    WebView printWebView = new WebView(MainActivity.this);
+                    printWebView.getSettings().setJavaScriptEnabled(false);
+                    printWebView.getSettings().setAllowFileAccess(false);
+                    final String safeTitle = (jobTitle != null && !jobTitle.trim().isEmpty())
+                        ? jobTitle.trim()
+                        : "Office_Document";
+                    printWebView.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                            if (printManager != null) {
+                                PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(safeTitle);
+                                printManager.print(safeTitle, adapter, new PrintAttributes.Builder().build());
+                            }
+                        }
+                    });
+                    printWebView.loadDataWithBaseURL("https://localhost/", htmlContent, "text/html", "UTF-8", null);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         Intent prepared = prepareIncomingIntent(getIntent());
@@ -33,6 +68,9 @@ public class MainActivity extends BridgeActivity {
             setIntent(prepared);
         }
         super.onCreate(savedInstanceState);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().addJavascriptInterface(new AndroidPrintBridge(), "AndroidPrintBridge");
+        }
         schedulePendingDispatch();
     }
 
