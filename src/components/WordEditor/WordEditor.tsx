@@ -9,6 +9,12 @@ import {
   addWordToDictionary,
   isWordIgnoredOrInDictionary,
   unwrapMatchingSpellcheckWordsInDom,
+  ARABIC_FULL_LETTER_CLASS,
+  ARABIC_DIACRITIC_CLASS,
+  ARABIC_ZW_CLASS,
+  findSplitArabicWordsInText,
+  fixSplitArabicWordsInText,
+  stripInternalZeroWidthArabic,
 } from '../../utils/spellChecker';
 import { clearFormattingInParagraphs } from '../../utils/formattingUtils';
 import { memoryManager } from '../../utils/memoryManager';
@@ -34,7 +40,14 @@ import {
   extractStructuredRtlTextFromPages,
   extractStructuredRtlSelection,
   extractScopedEditorRtlText,
-  normalizeCanvaImportedHtml
+  normalizeCanvaImportedHtml,
+  type WordHyperlinkData,
+  applyHyperlinkAttributesToElement,
+  buildHyperlinkAnchorHtml,
+  extractHyperlinkDataFromElement,
+  getHyperlinkSyncLabelAr,
+  getHyperlinkTypeLabelAr,
+  sanitizeHyperlinkUrl,
 } from '../../utils/paperDimensions';
 import {
   unwrapPageFlowContainer,
@@ -76,7 +89,11 @@ import {
   Pause,
   Image as ImageIcon,
   Loader2,
-  Sliders
+  Sliders,
+  Link2,
+  ExternalLink,
+  Copy,
+  Edit3
 } from 'lucide-react';
 import { getShapeCatalogItem, createShapeUid } from '../../utils/shapeCatalog';
 import { InlineImageCanvasOverlay } from './InlineImageCanvasOverlay';
@@ -180,6 +197,9 @@ interface WordEditorProps {
   sharedExternalAiResult?: string;
   onSharedExternalAiResultChange?: (text: string) => void;
   onLatestAiEnhancementChange?: (text: string) => void;
+  onOpenHyperlinkModal?: (data: Partial<WordHyperlinkData> & { isEditing?: boolean }) => void;
+  onNavigateHyperlink?: (data: WordHyperlinkData) => void;
+  onBeforeWordMutate?: () => void;
 }
 
 export interface WordPageFooterProps {
@@ -271,6 +291,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   sharedExternalAiResult = '',
   onSharedExternalAiResultChange,
   onLatestAiEnhancementChange,
+  onOpenHyperlinkModal,
+  onNavigateHyperlink,
+  onBeforeWordMutate,
 }) => {
   const isUpdatingFromState = useRef(false);
   const lastSyncedHtmlRef = useRef<string>(docState.contentHtml || '');
@@ -385,6 +408,136 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   // Image Integrated Controls, Interactive Drag/Resize, Smart Snap Lines & Canvas Editing
   const [activeImageNode, setActiveImageNode] = useState<HTMLImageElement | null>(null);
+  // Desktop-Word Hyperlink floating popover & active link tracking
+  const [activeLinkNode, setActiveLinkNode] = useState<HTMLAnchorElement | null>(null);
+  const activeLinkNodeRef = useRef<HTMLAnchorElement | null>(null);
+  activeLinkNodeRef.current = activeLinkNode;
+  const [activeLinkData, setActiveLinkData] = useState<WordHyperlinkData | null>(null);
+  const [activeLinkBox, setActiveLinkBox] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [linkCopiedFeedback, setLinkCopiedFeedback] = useState(false);
+
+  const updateActiveLinkPopover = useCallback((anchor: HTMLAnchorElement | null) => {
+    if (!anchor || !anchor.isConnected) {
+      setActiveLinkNode(null);
+      setActiveLinkData(null);
+      setActiveLinkBox(null);
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    const popWidth = Math.min(340, Math.max(220, window.innerWidth - 24));
+    const centeredLeft = rect.left + rect.width / 2 - popWidth / 2;
+    const clampedLeft = Math.max(12, Math.min(window.innerWidth - popWidth - 12, centeredLeft));
+    const preferBelow = rect.bottom + 54 < window.innerHeight;
+    const top = preferBelow ? rect.bottom + 6 : Math.max(12, rect.top - 50);
+
+    setActiveLinkNode(anchor);
+    setActiveLinkData(extractHyperlinkDataFromElement(anchor));
+    setActiveLinkBox({ top, left: clampedLeft, width: popWidth });
+  }, []);
+
+  const findAnchorAtSelectionOrTarget = useCallback((target?: EventTarget | null): HTMLAnchorElement | null => {
+    const el = target instanceof HTMLElement ? target : (target instanceof Node ? target.parentElement : null);
+    const fromTarget = el?.closest?.('a[href], a[data-word-hyperlink="true"]') as HTMLAnchorElement | null;
+    if (fromTarget && fromTarget.closest('[data-word-target="body"]')) {
+      return fromTarget;
+    }
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && sel.anchorNode) {
+      const anchorEl =
+        sel.anchorNode.nodeType === Node.ELEMENT_NODE
+          ? (sel.anchorNode as HTMLElement)
+          : sel.anchorNode.parentElement;
+      const fromSel = anchorEl?.closest?.('a[href], a[data-word-hyperlink="true"]') as HTMLAnchorElement | null;
+      if (fromSel && fromSel.closest('[data-word-target="body"]')) {
+        return fromSel;
+      }
+    }
+    return null;
+  }, []);
+
+  const handleOpenHyperlinkTarget = useCallback((data: WordHyperlinkData) => {
+    if (onNavigateHyperlink) {
+      onNavigateHyperlink(data);
+      return;
+    }
+    const checked = sanitizeHyperlinkUrl(data.url);
+    if (!checked.isSafe || !checked.safeUrl) return;
+    if (checked.safeUrl.startsWith('#')) {
+      const id = checked.safeUrl.slice(1);
+      const targetPageMatch = id.match(/^word-page-(\d+)$/i);
+      if (targetPageMatch) {
+        const idx = Math.max(0, Number(targetPageMatch[1]) - 1);
+        const pageEl = pageRefs.current[idx];
+        pageEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      return;
+    }
+    if (/^https?:|^mailto:|^tel:/i.test(checked.safeUrl)) {
+      const tempA = document.createElement('a');
+      tempA.href = checked.safeUrl;
+      tempA.target = '_blank';
+      tempA.rel = 'noopener noreferrer';
+      document.body.appendChild(tempA);
+      tempA.click();
+      tempA.remove();
+    }
+  }, [onNavigateHyperlink]);
+
+  const handleRemoveActiveHyperlink = useCallback((targetAnchor?: HTMLAnchorElement | null) => {
+    const anchor = targetAnchor || activeLinkNodeRef.current;
+    if (!anchor || !anchor.isConnected || !anchor.parentNode) return;
+    const hostBody = anchor.closest('[data-word-target="body"]') as HTMLElement | null;
+    const pageIdx = hostBody ? pageRefs.current.findIndex((el) => el === hostBody) : activeFocusedPageIdxRef.current;
+    const parent = anchor.parentNode;
+    const firstChild = anchor.firstChild;
+    while (anchor.firstChild) {
+      parent.insertBefore(anchor.firstChild, anchor);
+    }
+    parent.removeChild(anchor);
+    if (parent instanceof HTMLElement) {
+      parent.normalize();
+    }
+    if (firstChild) {
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const r = document.createRange();
+          r.selectNodeContents(firstChild);
+          r.collapse(false);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        }
+      } catch {}
+    }
+    setActiveLinkNode(null);
+    setActiveLinkData(null);
+    setActiveLinkBox(null);
+    syncLinkedDocumentFlow(pageIdx >= 0 ? pageIdx : 0, true);
+  }, []);
+
+  useEffect(() => {
+    if (!activeLinkNode) return;
+    const reposition = () => {
+      if (!activeLinkNode.isConnected) {
+        setActiveLinkNode(null);
+        setActiveLinkData(null);
+        setActiveLinkBox(null);
+        return;
+      }
+      updateActiveLinkPopover(activeLinkNode);
+    };
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+    };
+  }, [activeLinkNode, updateActiveLinkPopover]);
   const [imageToolMode, setImageToolMode] = useState<ImageInteractiveToolMode>('none');
   const [cropBounds, setCropBounds] = useState<{ top: number; right: number; bottom: number; left: number }>({
     top: 6,
@@ -579,11 +732,87 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const handleApplySpellSuggestion = (suggestion: string) => {
     if (spellMenu.targetNode && spellMenu.targetNode.parentNode) {
-      const textNode = document.createTextNode(suggestion);
-      spellMenu.targetNode.parentNode.replaceChild(textNode, spellMenu.targetNode);
-      handleInput();
+      const parent = spellMenu.targetNode.parentNode;
+      const hostPage = spellMenu.targetNode.closest('[data-word-target="body"]') as HTMLElement | null;
+      const pageIdx = hostPage ? pageRefs.current.findIndex((el) => el === hostPage) : activeFocusedPageIdxRef.current;
+      const cleanSuggestion = stripInternalZeroWidthArabic(suggestion);
+      onBeforeWordMutate?.();
+      const textNode = document.createTextNode(cleanSuggestion);
+      parent.replaceChild(textNode, spellMenu.targetNode);
+      parent.normalize();
+      syncLinkedDocumentFlow(pageIdx >= 0 ? pageIdx : activeFocusedPageIdxRef.current, true);
+      setSpellCheckTick((v) => v + 1);
     }
     setSpellMenu({ show: false, x: 0, y: 0, word: '', suggestions: [] });
+  };
+
+  const handleFixAllSplitArabicWords = () => {
+    const containers = new Set<HTMLElement>();
+    pageRefs.current.forEach((el) => {
+      if (el) containers.add(el);
+    });
+    if (containers.size === 0 && editorRef.current) {
+      containers.add(editorRef.current);
+    }
+    if (containers.size === 0) {
+      setSpellMenu({ show: false, x: 0, y: 0, word: '', suggestions: [] });
+      return;
+    }
+
+    onBeforeWordMutate?.();
+    let totalFixed = 0;
+
+    containers.forEach((container) => {
+      unwrapSpellcheckSpansInContainer(container);
+
+      // Reset any non-zero inline letter-spacing on RTL/Arabic blocks inside document pages
+      if (container.style.letterSpacing && container.style.letterSpacing !== '0px' && container.style.letterSpacing !== 'normal') {
+        const containerDir = container.getAttribute('dir') || docState.direction || 'rtl';
+        if (containerDir !== 'ltr') {
+          container.style.letterSpacing = '0px';
+        }
+      }
+      const styledEls = container.querySelectorAll('[style*="letter-spacing"]') as NodeListOf<HTMLElement>;
+      styledEls.forEach((el) => {
+        const elDir = el.getAttribute('dir') || el.closest('[dir]')?.getAttribute('dir') || docState.direction || 'rtl';
+        const txt = el.textContent || '';
+        const hasArabic = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(txt);
+        if (elDir === 'rtl' || hasArabic) {
+          el.style.letterSpacing = '0px';
+          el.style.fontVariantLigatures = 'normal common-ligatures contextual';
+          el.style.fontFeatureSettings = '"kern" 1, "liga" 1, "calt" 1';
+        }
+      });
+
+      const textNodes: Text[] = [];
+      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, null);
+      let n: Node | null;
+      while ((n = walker.nextNode())) {
+        if (n.nodeType !== Node.TEXT_NODE || !n.nodeValue) continue;
+        const parent = n.parentElement;
+        if (!parent) continue;
+        if (parent.closest('a, code, pre, svg, [data-word-caret], [data-page-break]')) continue;
+        textNodes.push(n as Text);
+      }
+
+      for (const tn of textNodes) {
+        const original = tn.nodeValue || '';
+        const zwCleaned = stripInternalZeroWidthArabic(original);
+        const splitFixed = fixSplitArabicWordsInText(zwCleaned);
+        if (splitFixed.text !== original) {
+          tn.nodeValue = splitFixed.text;
+          totalFixed += Math.max(1, splitFixed.fixedCount);
+        }
+      }
+
+      container.normalize();
+    });
+
+    if (totalFixed > 0 || containers.size > 0) {
+      syncLinkedDocumentFlow(activeFocusedPageIdxRef.current, true);
+    }
+    setSpellMenu({ show: false, x: 0, y: 0, word: '', suggestions: [] });
+    setSpellCheckTick((v) => v + 1);
   };
 
   const handleAddToDictionary = (wordToAdd: string) => {
@@ -608,6 +837,24 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const handleEditorClick = (e: React.MouseEvent) => {
     handleSelectionOrClick(e);
+    const linkTarget = (e.target as HTMLElement)?.closest?.('a[href], a[data-word-hyperlink="true"]') as HTMLAnchorElement | null;
+    if (linkTarget && linkTarget.closest('[data-word-target="body"]')) {
+      const linkData = extractHyperlinkDataFromElement(linkTarget);
+      if (e.ctrlKey || e.metaKey || isReadMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleOpenHyperlinkTarget(linkData);
+        return;
+      }
+      // Keep normal editing intact — just surface the Word-style floating link bar
+      updateActiveLinkPopover(linkTarget);
+    } else if (!(e.target as HTMLElement)?.closest?.('.word-hyperlink-popover')) {
+      if (activeLinkNode) {
+        setActiveLinkNode(null);
+        setActiveLinkData(null);
+        setActiveLinkBox(null);
+      }
+    }
     const target = (e.target as HTMLElement).closest('.spellcheck-error') as HTMLElement;
     if (target) {
       e.stopPropagation();
@@ -672,51 +919,96 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         }
       });
 
-      const tokenRegex = /[\u0600-\u06FF\u064B-\u065F\u0670]+|[A-Za-z]+/g;
+      const tokenRegex = new RegExp(
+        `[${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}${ARABIC_ZW_CLASS}]+|[A-Za-z]+`,
+        'g'
+      );
 
       for (const textNode of textNodes) {
         if (cancelled) break;
         const text = textNode.nodeValue || '';
         if (!text.trim() || !textNode.parentNode) continue;
 
+        type SpellHighlightRange = {
+          start: number;
+          end: number;
+          token: string;
+          suggestions: string[];
+          explanation: string;
+          type: string;
+          title: string;
+        };
+
+        const ranges: SpellHighlightRange[] = [];
+        const isOverlapping = (s: number, e: number) => ranges.some((r) => s < r.end && e > r.start);
+
+        // 1) Detect split / disconnected Arabic words first (including zero-width breaks)
+        const splitMatches = findSplitArabicWordsInText(text);
+        for (const sm of splitMatches) {
+          if (isWordIgnoredOrInDictionary(sm.original) || isOverlapping(sm.start, sm.end)) continue;
+          ranges.push({
+            start: sm.start,
+            end: sm.end,
+            token: sm.original,
+            suggestions: [sm.suggestion],
+            explanation: sm.explanation,
+            type: 'split-word',
+            title: `كلمة عربية مقطّعة — انقر للدمج الفوري: ${sm.suggestion}`,
+          });
+        }
+
+        // 2) Full-word spelling/grammar check (never slicing an Arabic word mid-word)
         tokenRegex.lastIndex = 0;
         let match: RegExpExecArray | null;
-        let lastIndex = 0;
-        let hasErrors = false;
-        const frag = document.createDocumentFragment();
-
         while ((match = tokenRegex.exec(text)) !== null) {
           const token = match[0];
           const startIdx = match.index;
-          if (token.length <= 1 || isWordIgnoredOrInDictionary(token)) {
-            continue;
-          }
+          const endIdx = startIdx + token.length;
+          if (isOverlapping(startIdx, endIdx)) continue;
+          if (token.length <= 1 || isWordIgnoredOrInDictionary(token)) continue;
           const errors = checkTextSpelling(token);
           if (errors.length === 0) continue;
 
-          if (startIdx > lastIndex) {
-            frag.appendChild(document.createTextNode(text.slice(lastIndex, startIdx)));
+          ranges.push({
+            start: startIdx,
+            end: endIdx,
+            token,
+            suggestions: errors[0].suggestions,
+            explanation: errors[0].explanation || '',
+            type: errors[0].type || 'spelling',
+            title:
+              errors[0].type === 'split-word'
+                ? `كلمة عربية مقطّعة — انقر للدمج الفوري: ${errors[0].suggestions[0] || ''}`
+                : 'خطأ إملائي/لغوي: انقر للتصحيح والاقتراحات',
+          });
+        }
+
+        if (ranges.length === 0 || !textNode.parentNode) continue;
+        ranges.sort((a, b) => a.start - b.start);
+
+        let lastIndex = 0;
+        const frag = document.createDocumentFragment();
+        for (const r of ranges) {
+          if (r.start < lastIndex) continue;
+          if (r.start > lastIndex) {
+            frag.appendChild(document.createTextNode(text.slice(lastIndex, r.start)));
           }
           const errSpan = document.createElement('span');
           errSpan.className = 'spellcheck-error';
-          errSpan.setAttribute('data-word', token);
-          errSpan.setAttribute('data-suggestions', errors[0].suggestions.join('|'));
-          errSpan.setAttribute('data-explanation', errors[0].explanation || '');
-          errSpan.setAttribute('data-type', errors[0].type || 'spelling');
-          errSpan.title = 'خطأ إملائي/لغوي: انقر للتصحيح والاقتراحات';
-          errSpan.textContent = token;
+          errSpan.setAttribute('data-word', r.token);
+          errSpan.setAttribute('data-suggestions', r.suggestions.join('|'));
+          errSpan.setAttribute('data-explanation', r.explanation);
+          errSpan.setAttribute('data-type', r.type);
+          errSpan.title = r.title;
+          errSpan.textContent = r.token;
           frag.appendChild(errSpan);
-
-          lastIndex = startIdx + token.length;
-          hasErrors = true;
+          lastIndex = r.end;
         }
 
-        if (hasErrors && textNode.parentNode) {
-          if (lastIndex < text.length) {
-            frag.appendChild(document.createTextNode(text.slice(lastIndex)));
-          }
-          textNode.parentNode.replaceChild(frag, textNode);
+        if (lastIndex < text.length) {
+          frag.appendChild(document.createTextNode(text.slice(lastIndex)));
         }
+        textNode.parentNode.replaceChild(frag, textNode);
       }
     };
 
@@ -4748,6 +5040,26 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       return;
     }
 
+    if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.code === 'KeyK' || e.key === 'ن')) {
+      e.preventDefault();
+      const foundLink = findAnchorAtSelectionOrTarget(e.target);
+      if (foundLink) {
+        updateActiveLinkPopover(foundLink);
+        const extracted = extractHyperlinkDataFromElement(foundLink);
+        onOpenHyperlinkModal?.({ ...extracted, isEditing: true });
+      } else {
+        const selected = window.getSelection()?.toString().trim() || '';
+        onOpenHyperlinkModal?.({ displayText: selected, isEditing: false });
+      }
+      return;
+    }
+
+    if (e.key === 'Escape' && activeLinkNode) {
+      setActiveLinkNode(null);
+      setActiveLinkData(null);
+      setActiveLinkBox(null);
+    }
+
     if (e.ctrlKey || e.metaKey) {
       const key = e.key.toLowerCase();
       if (key === 'r' || key === 'ق') {
@@ -4965,6 +5277,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       !target.closest('[data-bottom-ribbon-root="true"]')
     ) {
       setActiveImageNode(null);
+    }
+
+    const foundLink = findAnchorAtSelectionOrTarget(target);
+    if (foundLink) {
+      updateActiveLinkPopover(foundLink);
+    } else if (activeLinkNode && target && !target.closest('.word-hyperlink-popover')) {
+      setActiveLinkNode(null);
+      setActiveLinkData(null);
+      setActiveLinkBox(null);
     }
 
     if (!sel || !sel.anchorNode) return;
@@ -7371,6 +7692,122 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     } else if (action === 'clearFormatting' || action === 'removeFormat') {
       clearFormattingInParagraphs(docState.lineSpacing || 1.6);
       handleInput();
+    } else if (type === 'hyperlink') {
+      if (action === 'save' && value) {
+        try {
+          const parsed = JSON.parse(value) as { data: WordHyperlinkData; isEditing?: boolean };
+          const linkData = parsed?.data;
+          if (!linkData) return;
+
+          const existingAnchor = parsed.isEditing
+            ? (activeLinkNodeRef.current?.isConnected ? activeLinkNodeRef.current : findAnchorAtSelectionOrTarget())
+            : null;
+
+          if (existingAnchor) {
+            const ok = applyHyperlinkAttributesToElement(existingAnchor, linkData);
+            if (ok) {
+              const hostBody = existingAnchor.closest('[data-word-target="body"]') as HTMLElement | null;
+              const pageIdx = hostBody ? pageRefs.current.findIndex((el) => el === hostBody) : activeFocusedPageIdxRef.current;
+              updateActiveLinkPopover(existingAnchor);
+              syncLinkedDocumentFlow(pageIdx >= 0 ? pageIdx : 0, true);
+            }
+            return;
+          }
+
+          const anchorHtml = buildHyperlinkAnchorHtml(linkData);
+          if (!anchorHtml) return;
+
+          const targetPageIdx = Math.max(0, Math.min(activeFocusedPageIdxRef.current, Math.max(0, unifiedPagesRef.current.length - 1)));
+          const pageEl = pageRefs.current[targetPageIdx] || editorRef.current;
+          if (!pageEl) return;
+
+          pageEl.focus({ preventScroll: true });
+          const sel = window.getSelection();
+          let range: Range | null = null;
+          if (savedSelectionRef.current && pageEl.contains(savedSelectionRef.current.startContainer)) {
+            range = savedSelectionRef.current.cloneRange();
+          } else if (sel && sel.rangeCount > 0 && pageEl.contains(sel.getRangeAt(0).startContainer)) {
+            range = sel.getRangeAt(0).cloneRange();
+          }
+
+          const temp = document.createElement('div');
+          temp.innerHTML = anchorHtml;
+          const newAnchor = temp.firstElementChild as HTMLAnchorElement | null;
+          if (!newAnchor) return;
+
+          if (range) {
+            range.deleteContents();
+            range.insertNode(newAnchor);
+            const afterSpace = document.createTextNode(' ');
+            newAnchor.after(afterSpace);
+            if (sel) {
+              const nextR = document.createRange();
+              nextR.setStartAfter(afterSpace);
+              nextR.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nextR);
+            }
+          } else {
+            const p = document.createElement('p');
+            p.setAttribute('dir', docState.direction === 'ltr' ? 'ltr' : 'rtl');
+            p.appendChild(newAnchor);
+            pageEl.appendChild(p);
+          }
+
+          saveExactRange();
+          updateActiveLinkPopover(newAnchor);
+          syncLinkedDocumentFlow(targetPageIdx, true);
+        } catch (err) {
+          console.warn('Hyperlink save action failed:', err);
+        }
+      } else if (action === 'remove') {
+        handleRemoveActiveHyperlink();
+      } else if (action === 'navigateInternal' && value) {
+        const cleanId = value.replace(/^#/, '');
+        const pageMatch = cleanId.match(/^word-page-(\d+)$/i);
+        if (pageMatch) {
+          const idx = Math.max(0, Math.min(pageRefs.current.length - 1, Number(pageMatch[1]) - 1));
+          const pageEl = pageRefs.current[idx];
+          if (pageEl) {
+            pageEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            pageEl.focus({ preventScroll: true });
+          }
+          return;
+        }
+        const byId = document.getElementById(cleanId);
+        if (byId) {
+          byId.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const origBg = byId.style.backgroundColor;
+          byId.style.transition = 'background-color 250ms ease';
+          byId.style.backgroundColor = 'rgba(251, 191, 36, 0.35)';
+          setTimeout(() => {
+            byId.style.backgroundColor = origBg;
+          }, 1400);
+          return;
+        }
+        // Fallback: search headings/paragraphs matching the slug text inside document pages
+        const slugText = cleanId.replace(/^(heading|para|bookmark)-\d+-/i, '').replace(/-/g, ' ').trim();
+        if (slugText) {
+          for (const pageEl of pageRefs.current) {
+            if (!pageEl) continue;
+            const matchEl = Array.from(pageEl.querySelectorAll('h1,h2,h3,h4,h5,h6,p') as NodeListOf<HTMLElement>).find((node) =>
+              (node.textContent || '').replace(/\s+/g, ' ').includes(slugText.slice(0, 12))
+            );
+            if (matchEl) {
+              matchEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              const origBg = matchEl.style.backgroundColor;
+              matchEl.style.transition = 'background-color 250ms ease';
+              matchEl.style.backgroundColor = 'rgba(251, 191, 36, 0.35)';
+              setTimeout(() => {
+                matchEl.style.backgroundColor = origBg;
+              }, 1400);
+              break;
+            }
+          }
+        }
+      }
+    } else if (type === 'proofread' && action === 'fixSplitWords') {
+      handleFixAllSplitArabicWords();
     } else if (type === 'aiApply' && value) {
       let parsedPayload: { html?: string; rawText?: string; targetPageIndex?: number } = {};
       try {
@@ -10348,9 +10785,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           dir="rtl"
         >
           <div className="flex items-center justify-between pb-1.5 border-b border-slate-100 text-xs">
-            <span className="font-bold text-rose-600 flex items-center gap-1.5 truncate max-w-[190px]">
-              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0"></span>
-              <span className="truncate">تنبيه لغوي: "{spellMenu.word}"</span>
+            <span className={`font-bold flex items-center gap-1.5 truncate max-w-[190px] ${spellMenu.type === 'split-word' ? 'text-amber-700' : 'text-rose-600'}`}>
+              <span className={`w-2 h-2 rounded-full animate-pulse shrink-0 ${spellMenu.type === 'split-word' ? 'bg-amber-500' : 'bg-rose-500'}`}></span>
+              <span className="truncate">
+                {spellMenu.type === 'split-word' ? `كلمة مقطّعة: "${spellMenu.word}"` : `تنبيه لغوي: "${spellMenu.word}"`}
+              </span>
             </span>
             <button
               onClick={() => setSpellMenu(prev => ({ ...prev, show: false }))}
@@ -10367,7 +10806,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           )}
 
           <div className="text-[11px] text-slate-500 font-semibold px-0.5">
-            اقتراحات التصحيح:
+            {spellMenu.type === 'split-word' ? 'اقتراح الدمج المتصل:' : 'اقتراحات التصحيح:'}
           </div>
           <div className="flex flex-col gap-1 max-h-[160px] overflow-y-auto">
             {spellMenu.suggestions.map((sugg, idx) => (
@@ -10381,6 +10820,19 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={handleFixAllSplitArabicWords}
+            className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition text-center cursor-pointer border flex items-center justify-center gap-1.5 ${
+              spellMenu.type === 'split-word'
+                ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-xs'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+            }`}
+            title="دمج كافة الكلمات العربية المقطّعة وإزالة المحارف الخفية وضبط تباعد الحروف على 0px عبر المستند بالكامل"
+          >
+            <span>إصلاح كافة الكلمات المقطّعة في المستند</span>
+          </button>
 
           <div className="pt-1.5 border-t border-slate-100 flex items-center gap-1.5">
             <button
@@ -10444,6 +10896,101 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
 
 
+
+      {/* Desktop-Word Floating Hyperlink Action Bar (Strictly hidden in Print & PDF Export) */}
+      {!isReadMode && activeLinkNode && activeLinkData && activeLinkBox && (
+        <div
+          className="word-hyperlink-popover no-print fixed z-[99950] bg-white/95 backdrop-blur-md border border-slate-300 shadow-2xl rounded-xl p-2 flex flex-col gap-1.5 text-right"
+          style={{
+            top: activeLinkBox.top,
+            left: activeLinkBox.left,
+            width: activeLinkBox.width,
+          }}
+          dir="rtl"
+          data-hyperlink-ui="true"
+          data-print-hide="true"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="flex items-center justify-between gap-2 text-[10.5px]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Link2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="font-extrabold text-slate-800 truncate">{getHyperlinkTypeLabelAr(activeLinkData.type)}</span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-bold text-[9px] shrink-0 ${
+                  activeLinkData.syncState === 'synced'
+                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    : activeLinkData.syncState === 'internal'
+                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                    : activeLinkData.syncState === 'linked'
+                    ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                    : 'bg-slate-100 text-slate-700 border border-slate-200'
+                }`}
+              >
+                {getHyperlinkSyncLabelAr(activeLinkData.syncState)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveLinkNode(null);
+                setActiveLinkData(null);
+                setActiveLinkBox(null);
+              }}
+              className="p-0.5 rounded hover:bg-slate-200 text-slate-500 cursor-pointer"
+              aria-label="إخفاء شريط الارتباط"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="text-[10px] font-mono text-slate-500 truncate bg-slate-50 border border-slate-200 rounded px-2 py-0.5" dir="ltr">
+            {activeLinkData.url}
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => handleOpenHyperlinkTarget(activeLinkData)}
+              className="flex-1 flex items-center justify-center gap-1 py-1 px-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-bold transition cursor-pointer"
+              title="فتح الرابط مباشرة (أو Ctrl+نقر فوق الرابط)"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>فتح</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenHyperlinkModal?.({ ...activeLinkData, isEditing: true });
+              }}
+              className="flex-1 flex items-center justify-center gap-1 py-1 px-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10.5px] font-bold transition cursor-pointer"
+              title="تحرير بيانات الارتباط التشعبي"
+            >
+              <Edit3 className="w-3 h-3" />
+              <span>تعديل</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(activeLinkData.url).catch(() => {});
+                setLinkCopiedFeedback(true);
+                setTimeout(() => setLinkCopiedFeedback(false), 1400);
+              }}
+              className="flex-1 flex items-center justify-center gap-1 py-1 px-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10.5px] font-bold transition cursor-pointer"
+              title="نسخ عنوان الرابط"
+            >
+              {linkCopiedFeedback ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+              <span>{linkCopiedFeedback ? 'نُسخ' : 'نسخ'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRemoveActiveHyperlink(activeLinkNode)}
+              className="flex-1 flex items-center justify-center gap-1 py-1 px-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-bold transition cursor-pointer"
+              title="إزالة الارتباط مع الإبقاء على النص"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>إزالة</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Interactive Horizontal and Vertical Scrollbars matching the attached screenshot */}
       <WorkspaceScrollbars workspaceRef={workspaceRef} showRuler={docState.showRuler} />

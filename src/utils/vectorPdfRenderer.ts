@@ -149,23 +149,29 @@ export async function renderDomSheetToVectorPdf(
     heightPx?: number;
     backgroundColor?: string;
     isGrayscale?: boolean;
+    preservePreviewLayout?: boolean;
     renderCanvas?: (element: HTMLElement, opts?: any) => Promise<HTMLCanvasElement>;
     precomputedInlineFontCss?: string;
     precomputedExtraDocCss?: string;
     imageDataUriCache?: Map<string, string>;
   }
 ): Promise<void> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+
   const widthMm = options.widthMm;
   const heightMm = options.heightMm;
-  const widthPx = Math.max(1, Math.round(options.widthPx || sheetEl.offsetWidth || widthMm * 3.7795275591));
-  const heightPx = Math.max(1, Math.round(options.heightPx || sheetEl.offsetHeight || heightMm * 3.7795275591));
+  const widthPx = Math.max(1, Math.round(sheetEl.offsetWidth || options.widthPx || widthMm * 3.7795275591));
+  const heightPx = Math.max(1, Math.round(sheetEl.offsetHeight || options.heightPx || heightMm * 3.7795275591));
   const hasImagesOrGraphics = Boolean(
     sheetEl.querySelector('img, svg, table, [data-word-shape], .word-shape-wrapper, canvas, figure')
   );
   const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-  const scale = hasImagesOrGraphics
+  const targetScale = hasImagesOrGraphics
     ? (isMobile ? 2.4 : PDF_IMAGE_PAGE_SCALE)
-    : PDF_TEXT_PAGE_SCALE;
+    : (isMobile ? 2.2 : PDF_TEXT_PAGE_SCALE);
+  const scale = Math.max(2, Math.min(3, targetScale));
   const jpegQuality = hasImagesOrGraphics
     ? PDF_IMAGE_PAGE_QUALITY
     : PDF_TEXT_PAGE_QUALITY;
@@ -178,6 +184,7 @@ export async function renderDomSheetToVectorPdf(
       scale,
       backgroundColor: options.backgroundColor || '#ffffff',
       copyDocumentStyles: true,
+      preservePreviewLayout: options.preservePreviewLayout,
       precomputedInlineFontCss: options.precomputedInlineFontCss,
       precomputedExtraDocCss: options.precomputedExtraDocCss,
       imageDataUriCache: options.imageDataUriCache,
@@ -192,6 +199,53 @@ export async function renderDomSheetToVectorPdf(
       height: heightPx,
       windowWidth: widthPx,
       windowHeight: heightPx,
+      scrollX: 0,
+      scrollY: 0,
+      x: 0,
+      y: 0,
+      onclone: (clonedDoc, clonedEl) => {
+        if (clonedEl) {
+          clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
+          clonedEl.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote').forEach((blk) => {
+            const blkDir = (blk.getAttribute('dir') || blk.style.direction || 'rtl').toLowerCase();
+            if (blkDir === 'ltr') return;
+            const compAlign = clonedDoc.defaultView?.getComputedStyle(blk)?.textAlign || blk.style.textAlign || '';
+            if (compAlign.toLowerCase() === 'justify' || blk.style.textAlign.toLowerCase() === 'justify') {
+              blk.style.textAlign = 'right';
+              (blk.style as any).textJustify = 'auto';
+              blk.style.textAlignLast = 'right';
+            }
+            if (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal') {
+              blk.style.wordSpacing = '0px';
+            }
+          });
+          let ancestor = clonedEl.parentElement;
+          while (ancestor && ancestor !== clonedDoc.documentElement) {
+            if (ancestor.style) {
+              ancestor.style.opacity = '1';
+              ancestor.style.visibility = 'visible';
+              ancestor.style.transform = 'none';
+              ancestor.style.zoom = '1';
+              if (ancestor.id === 'print-preview-export-source') {
+                ancestor.style.position = 'static';
+                ancestor.style.height = 'auto';
+                ancestor.style.overflow = 'visible';
+              }
+            }
+            ancestor = ancestor.parentElement;
+          }
+        }
+        const rtlFixStyle = clonedDoc.createElement('style');
+        rtlFixStyle.textContent = `
+          [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
+          .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"] {
+            letter-spacing: 0px !important;
+            font-variant-ligatures: normal common-ligatures contextual !important;
+            font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
+          }
+        `;
+        clonedDoc.head?.appendChild(rtlFixStyle);
+      },
     });
   }
 

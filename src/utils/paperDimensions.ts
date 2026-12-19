@@ -471,16 +471,16 @@ export function calculateUnifiedPaperDimensionsAndScale(
       ? '0px'
       : `${rawWordSpacing}${wordSpacingUnit}`;
 
+  const direction: 'rtl' | 'ltr' = params.direction === 'ltr' ? 'ltr' : 'rtl';
   const letterSpacing = Number.isFinite(Number(params.letterSpacing)) ? Number(params.letterSpacing) : 0;
   const letterSpacingUnit: 'px' | 'em' = params.letterSpacingUnit === 'em' ? 'em' : 'px';
-  const letterSpacingCss = letterSpacing === 0 ? '0px' : `${letterSpacing}${letterSpacingUnit}`;
+  const letterSpacingCss = direction === 'rtl' || letterSpacing === 0 ? '0px' : `${letterSpacing}${letterSpacingUnit}`;
 
   const paragraphSpacingBeforePt = params.paragraphSpacingBefore ?? 0;
   const paragraphSpacingAfterPt = params.paragraphSpacingAfter ?? 2;
   const rawIndent = params.firstLineIndent ?? 0;
   const firstLineIndentCss = rawIndent <= 5 && rawIndent > 0 ? `${rawIndent}cm` : `${rawIndent}pt`;
   const textAlign = params.textAlign || 'right';
-  const direction: 'rtl' | 'ltr' = params.direction === 'ltr' ? 'ltr' : 'rtl';
 
   // Arabic Cairo / Amiri average word width factor is approx 2.7 * font size
   const avgWordWidthPx = Math.max(22, fontSizePx * 2.7);
@@ -1421,9 +1421,9 @@ export const NEWSPAPER_COLUMN_GAP_PX = 24;
 export const NEWSPAPER_COLUMN_RULE = '1px solid #cbd5e1';
 
 /** Adjustable PDF Export Compression & Quality Constants (Easily modifiable per user request) */
-export const PDF_TEXT_PAGE_QUALITY = 0.82;
-export const PDF_TEXT_PAGE_SCALE = 1.5;
-export const PDF_IMAGE_PAGE_QUALITY = 0.94;
+export const PDF_TEXT_PAGE_QUALITY = 0.94;
+export const PDF_TEXT_PAGE_SCALE = 2.5;
+export const PDF_IMAGE_PAGE_QUALITY = 0.95;
 export const PDF_IMAGE_PAGE_SCALE = 2.8;
 
 export function applyNewspaperColumnsAttributes(
@@ -1855,7 +1855,9 @@ export function buildUnifiedWordContentCss(
       font-size: ${fontSizePt}pt;
       line-height: ${lineSpacing} !important;
       word-spacing: ${wordSpacingCss};
-      letter-spacing: ${letterSpacingCss};
+      letter-spacing: ${direction === 'rtl' ? '0px' : letterSpacingCss};
+      font-variant-ligatures: normal common-ligatures contextual;
+      font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
       text-align: ${textAlign};
       direction: ${direction};
       unicode-bidi: isolate;
@@ -2155,7 +2157,21 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} strong, ${scopeSelector} b, ${scopeSelector} h1, ${scopeSelector} h2, ${scopeSelector} h3 { font-weight: ${Number(fontWeight) >= 700 ? '800' : '700'}; }
     ${scopeSelector} em, ${scopeSelector} i { font-style: italic; }
     ${scopeSelector} u { text-decoration: underline; }
-    ${scopeSelector} .no-print, ${scopeSelector} button { display: none !important; }
+    ${scopeSelector} a.word-hyperlink,
+    ${scopeSelector} a[href] {
+      color: #1d4ed8;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      text-decoration-thickness: 1px;
+      unicode-bidi: isolate;
+      cursor: text;
+    }
+    ${scopeSelector} a.word-hyperlink-excel { color: #047857; }
+    ${scopeSelector} a.word-hyperlink-word { color: #1d4ed8; }
+    ${scopeSelector} a.word-hyperlink-canva { color: #6d28d9; }
+    ${scopeSelector} a.word-hyperlink-file { color: #0f766e; }
+    ${scopeSelector} a.word-hyperlink-internal { color: #b45309; text-decoration-style: dashed; }
+    ${scopeSelector} .no-print, ${scopeSelector} .word-hyperlink-popover, ${scopeSelector} .word-hyperlink-badge, ${scopeSelector} button { display: none !important; }
     ${HANDWRITING_FONT_CSS_SELECTORS.map(
       (fam) => `${scopeSelector} [style*="${fam}"]`
     ).join(',\n    ')},
@@ -5098,7 +5114,7 @@ export function resolveAdaptiveKashidaProfile(
         maxWordsRatio: 0.6,
         minWordsCap: 10,
         wordSpacingCss: '0.8px',
-        letterSpacingCss: '0.12px',
+        letterSpacingCss: '0px',
       };
     }
     if (baseLevel === 'high') {
@@ -5112,7 +5128,7 @@ export function resolveAdaptiveKashidaProfile(
         maxWordsRatio: 1.0,
         minWordsCap: 42,
         wordSpacingCss: '1.8px',
-        letterSpacingCss: '0.3px',
+        letterSpacingCss: '0px',
       };
     }
     return {
@@ -5125,7 +5141,7 @@ export function resolveAdaptiveKashidaProfile(
       maxWordsRatio: 0.85,
       minWordsCap: 24,
       wordSpacingCss: '1.3px',
-      letterSpacingCss: '0.2px',
+      letterSpacingCss: '0px',
     };
   }
 
@@ -5155,7 +5171,7 @@ export function resolveAdaptiveKashidaProfile(
       maxWordsRatio: 0.9,
       minWordsCap: 32,
       wordSpacingCss: '1.1px',
-      letterSpacingCss: '0.18px',
+      letterSpacingCss: '0px',
     };
   }
   return {
@@ -5168,7 +5184,7 @@ export function resolveAdaptiveKashidaProfile(
     maxWordsRatio: 0.65,
     minWordsCap: 14,
     wordSpacingCss: '0.75px',
-    letterSpacingCss: '0.08px',
+    letterSpacingCss: '0px',
   };
 }
 
@@ -5251,7 +5267,10 @@ export function applySmartCanvaKashidaToParagraphText(
   level: CanvaKashidaLevel = 'medium',
   adaptiveProfile?: AdaptiveKashidaProfile
 ): string {
-  const cleaned = (paragraphText || '').replace(/\u0640+/g, '').trim();
+  const cleaned = (paragraphText || '')
+    .replace(/\u0640+/g, '')
+    .replace(/([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u064B-\u065F\u0670])[\u200B\u200C\u200D\u200E\u200F\u2060\uFEFF\u00AD\u034F\u180E]+(?=[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF])/g, '$1')
+    .trim();
   if (!cleaned || isKashidaExcludedBlock(cleaned)) return cleaned;
 
   // فصل بادئة الترقيم الهرمي إن وجدت (أولاً: / 1 - / 2 -) للحفاظ عليها دون تمديد
@@ -5966,4 +5985,365 @@ export function suggestPageLayoutForPaper(
     summaryNote,
   };
 }
+
+// =========================================================================
+// Unified Desktop-Word Hyperlink System (Word / Excel / Canva / Web / Internal)
+// =========================================================================
+
+export type WordHyperlinkType = 'web' | 'word' | 'excel' | 'canva' | 'file' | 'internal';
+
+export type WordHyperlinkSyncState = 'synced' | 'linked' | 'external' | 'internal' | 'detached';
+
+export interface WordHyperlinkData {
+  url: string;
+  displayText: string;
+  screenTip?: string;
+  type: WordHyperlinkType;
+  targetDocId?: string;
+  targetDocName?: string;
+  targetSheetName?: string;
+  targetCellRef?: string;
+  syncState: WordHyperlinkSyncState;
+  openInNewTab?: boolean;
+}
+
+export interface InternalDocumentBookmark {
+  id: string;
+  label: string;
+  type: 'heading' | 'paragraph' | 'page' | 'bookmark';
+  pageNumber: number;
+  excerpt: string;
+}
+
+export function escapeHyperlinkAttr(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function escapeHyperlinkText(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function sanitizeHyperlinkUrl(rawUrl: string): {
+  safeUrl: string;
+  isSafe: boolean;
+  reason?: string;
+} {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { safeUrl: '', isSafe: false, reason: 'يرجى إدخال عنوان رابط أو مرجع.' };
+  }
+
+  // Strip control characters and whitespace tricks before scheme check
+  const normalizedForCheck = trimmed.replace(/[\u0000-\u001F\u007F\s]+/g, '').toLowerCase();
+
+  if (
+    normalizedForCheck.startsWith('javascript:') ||
+    normalizedForCheck.startsWith('vbscript:') ||
+    normalizedForCheck.startsWith('data:') ||
+    normalizedForCheck.startsWith('file:')
+  ) {
+    return {
+      safeUrl: '',
+      isSafe: false,
+      reason: 'هذا النوع من الروابط غير مسموح به لأسباب الأمان. استخدم https:// أو مرجعاً داخلياً أو word:// أو excel://.',
+    };
+  }
+
+  if (
+    trimmed.startsWith('#') ||
+    /^(https?:|mailto:|tel:|word:|excel:|canva:|doc:)/i.test(trimmed)
+  ) {
+    return { safeUrl: trimmed, isSafe: true };
+  }
+
+  // Auto-upgrade bare domain / path URLs to https://
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#].*)?$/i.test(trimmed)) {
+    return { safeUrl: `https://${trimmed}`, isSafe: true };
+  }
+
+  return {
+    safeUrl: '',
+    isSafe: false,
+    reason: 'تنسيق الرابط غير مدعوم. ابدأ بـ https:// أو # للمراجع الداخلية أو word:// أو excel://.',
+  };
+}
+
+export function detectHyperlinkType(
+  url: string,
+  existingTypeAttr?: string | null
+): WordHyperlinkType {
+  const explicit = (existingTypeAttr || '').trim().toLowerCase();
+  if (
+    explicit === 'web' ||
+    explicit === 'word' ||
+    explicit === 'excel' ||
+    explicit === 'canva' ||
+    explicit === 'file' ||
+    explicit === 'internal'
+  ) {
+    return explicit;
+  }
+
+  const lower = String(url || '').trim().toLowerCase();
+  if (lower.startsWith('#')) return 'internal';
+  if (lower.startsWith('canva://') || lower.includes('canva.com') || lower.includes('canva.link')) return 'canva';
+  if (lower.startsWith('excel://') || /\.(xlsx|xls|csv)(\?|#|$)/i.test(lower)) return 'excel';
+  if (lower.startsWith('word://') || lower.startsWith('doc://') || /\.(docx|doc|rtf)(\?|#|$)/i.test(lower)) return 'word';
+  if (/\.(pdf|png|jpe?g|webp)(\?|#|$)/i.test(lower)) return 'file';
+  return 'web';
+}
+
+export function resolveHyperlinkSyncState(
+  type: WordHyperlinkType,
+  hasResolvedTarget: boolean
+): WordHyperlinkSyncState {
+  if (type === 'internal') return 'internal';
+  if (type === 'excel' || type === 'word') return hasResolvedTarget ? 'synced' : 'linked';
+  if (type === 'canva') return hasResolvedTarget ? 'linked' : 'external';
+  return 'external';
+}
+
+export function getHyperlinkTypeLabelAr(type: WordHyperlinkType): string {
+  switch (type) {
+    case 'word':
+      return 'مستند Word';
+    case 'excel':
+      return 'جدول Excel';
+    case 'canva':
+      return 'تصميم Canva';
+    case 'file':
+      return 'ملف خارجي';
+    case 'internal':
+      return 'مرجع داخلي';
+    default:
+      return 'رابط ويب';
+  }
+}
+
+export function getHyperlinkSyncLabelAr(state: WordHyperlinkSyncState): string {
+  switch (state) {
+    case 'synced':
+      return 'متزامن';
+    case 'linked':
+      return 'مرتبط';
+    case 'internal':
+      return 'مرجع داخلي';
+    case 'detached':
+      return 'غير متصل';
+    default:
+      return 'خارجي';
+  }
+}
+
+export function getHyperlinkAccentColor(type: WordHyperlinkType): string {
+  switch (type) {
+    case 'excel':
+      return '#047857';
+    case 'canva':
+      return '#6d28d9';
+    case 'file':
+      return '#0f766e';
+    case 'internal':
+      return '#b45309';
+    default:
+      return '#1d4ed8';
+  }
+}
+
+export function applyHyperlinkAttributesToElement(
+  anchor: HTMLAnchorElement,
+  data: WordHyperlinkData
+): boolean {
+  const checked = sanitizeHyperlinkUrl(data.url);
+  if (!checked.isSafe || !checked.safeUrl) return false;
+
+  const linkType = data.type || detectHyperlinkType(checked.safeUrl);
+  const syncState = data.syncState || resolveHyperlinkSyncState(linkType, Boolean(data.targetDocId || data.targetSheetName || checked.safeUrl.startsWith('#')));
+  const isExternalHttp = /^https?:\/\//i.test(checked.safeUrl);
+  const accentColor = getHyperlinkAccentColor(linkType);
+  const tipText = (data.screenTip || '').trim() || `${getHyperlinkTypeLabelAr(linkType)}: ${data.displayText || checked.safeUrl}`;
+
+  anchor.setAttribute('href', checked.safeUrl);
+  anchor.setAttribute('title', tipText);
+  anchor.setAttribute('data-word-hyperlink', 'true');
+  anchor.setAttribute('data-link-type', linkType);
+  anchor.setAttribute('data-sync-state', syncState);
+  anchor.setAttribute('data-link-target', data.targetDocName || checked.safeUrl);
+
+  if (data.targetDocId) anchor.setAttribute('data-link-doc-id', data.targetDocId);
+  else anchor.removeAttribute('data-link-doc-id');
+
+  if (data.targetSheetName) anchor.setAttribute('data-link-sheet', data.targetSheetName);
+  else anchor.removeAttribute('data-link-sheet');
+
+  if (data.targetCellRef) anchor.setAttribute('data-link-cell', data.targetCellRef);
+  else anchor.removeAttribute('data-link-cell');
+
+  if (isExternalHttp && data.openInNewTab !== false) {
+    anchor.setAttribute('target', '_blank');
+    anchor.setAttribute('rel', 'noopener noreferrer');
+  } else {
+    anchor.removeAttribute('target');
+    anchor.removeAttribute('rel');
+  }
+
+  anchor.className = `word-hyperlink word-hyperlink-${linkType}`;
+  anchor.style.color = accentColor;
+  anchor.style.textDecoration = 'underline';
+  anchor.style.textDecorationStyle = linkType === 'internal' ? 'dashed' : 'solid';
+  anchor.style.textUnderlineOffset = '2px';
+  anchor.style.unicodeBidi = 'isolate';
+
+  if (data.displayText && data.displayText.trim()) {
+    anchor.textContent = data.displayText.trim();
+  }
+  return true;
+}
+
+export function buildHyperlinkAnchorHtml(data: WordHyperlinkData): string {
+  const checked = sanitizeHyperlinkUrl(data.url);
+  if (!checked.isSafe || !checked.safeUrl) return '';
+
+  const linkType = data.type || detectHyperlinkType(checked.safeUrl);
+  const syncState = data.syncState || resolveHyperlinkSyncState(linkType, Boolean(data.targetDocId || data.targetSheetName || checked.safeUrl.startsWith('#')));
+  const isExternalHttp = /^https?:\/\//i.test(checked.safeUrl);
+  const display = escapeHyperlinkText((data.displayText || checked.safeUrl).trim());
+  const tip = escapeHyperlinkAttr((data.screenTip || '').trim() || `${getHyperlinkTypeLabelAr(linkType)}: ${data.displayText || checked.safeUrl}`);
+  const accentColor = getHyperlinkAccentColor(linkType);
+  const decorationStyle = linkType === 'internal' ? 'dashed' : 'solid';
+
+  const extraAttrs = [
+    data.targetDocId ? `data-link-doc-id="${escapeHyperlinkAttr(data.targetDocId)}"` : '',
+    data.targetSheetName ? `data-link-sheet="${escapeHyperlinkAttr(data.targetSheetName)}"` : '',
+    data.targetCellRef ? `data-link-cell="${escapeHyperlinkAttr(data.targetCellRef)}"` : '',
+    isExternalHttp && data.openInNewTab !== false ? 'target="_blank" rel="noopener noreferrer"' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  return `<a href="${escapeHyperlinkAttr(checked.safeUrl)}" data-word-hyperlink="true" data-link-type="${escapeHyperlinkAttr(linkType)}" data-sync-state="${escapeHyperlinkAttr(syncState)}" data-link-target="${escapeHyperlinkAttr(data.targetDocName || checked.safeUrl)}" title="${tip}" class="word-hyperlink word-hyperlink-${escapeHyperlinkAttr(linkType)}" ${extraAttrs} style="color: ${accentColor}; text-decoration: underline; text-decoration-style: ${decorationStyle}; text-underline-offset: 2px; unicode-bidi: isolate;">${display}</a>`;
+}
+
+export function extractHyperlinkDataFromElement(anchor: HTMLAnchorElement): WordHyperlinkData {
+  const rawHref = anchor.getAttribute('href') || '';
+  const type = detectHyperlinkType(rawHref, anchor.getAttribute('data-link-type'));
+  const targetDocId = anchor.getAttribute('data-link-doc-id') || undefined;
+  const targetDocName = anchor.getAttribute('data-link-target') || undefined;
+  const targetSheetName = anchor.getAttribute('data-link-sheet') || undefined;
+  const targetCellRef = anchor.getAttribute('data-link-cell') || undefined;
+  const rawSync = anchor.getAttribute('data-sync-state') as WordHyperlinkSyncState | null;
+  const syncState: WordHyperlinkSyncState =
+    rawSync === 'synced' || rawSync === 'linked' || rawSync === 'external' || rawSync === 'internal' || rawSync === 'detached'
+      ? rawSync
+      : resolveHyperlinkSyncState(type, Boolean(targetDocId || targetSheetName || rawHref.startsWith('#')));
+
+  return {
+    url: rawHref,
+    displayText: (anchor.textContent || '').trim(),
+    screenTip: anchor.getAttribute('title') || '',
+    type,
+    targetDocId,
+    targetDocName,
+    targetSheetName,
+    targetCellRef,
+    syncState,
+    openInNewTab: anchor.getAttribute('target') === '_blank',
+  };
+}
+
+export function splitPagesPreserveBreaks(contentHtml: string): string[] {
+  const raw = String(contentHtml || '');
+  if (!raw.trim()) return [''];
+  const splitRegex = /<div[^>]*data-page-break=["']true["'][^>]*>[\s\S]*?<\/div>|<hr[^>]*class=["'][^"']*page-break[^"']*["'][^>]*\/?>/gi;
+  return raw.split(splitRegex).map((p) => p.trim()).filter(Boolean);
+}
+
+export function extractInternalBookmarksFromPages(pages: string[]): InternalDocumentBookmark[] {
+  const bookmarks: InternalDocumentBookmark[] = [];
+  const seenIds = new Set<string>();
+
+  const makeSlug = (prefix: string, idx: number, text: string): string => {
+    const base = text
+      .trim()
+      .slice(0, 24)
+      .replace(/[^\u0600-\u06FFa-zA-Z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    let candidate = base ? `${prefix}-${idx + 1}-${base}` : `${prefix}-${idx + 1}`;
+    let counter = 2;
+    while (seenIds.has(candidate)) {
+      candidate = `${prefix}-${idx + 1}-${counter++}`;
+    }
+    seenIds.add(candidate);
+    return candidate;
+  };
+
+  const totalPages = Math.max(1, pages.length);
+  for (let pIdx = 0; pIdx < totalPages; pIdx++) {
+    const pageNum = pIdx + 1;
+    const pageId = `word-page-${pageNum}`;
+    if (!seenIds.has(pageId)) {
+      seenIds.add(pageId);
+      bookmarks.push({
+        id: pageId,
+        label: `صفحة ${pageNum}`,
+        type: 'page',
+        pageNumber: pageNum,
+        excerpt: `الانتقال مباشرة إلى بداية الصفحة رقم ${pageNum}`,
+      });
+    }
+
+    const html = pages[pIdx] || '';
+    if (!html || typeof document === 'undefined') continue;
+    try {
+      const probe = document.createElement('div');
+      probe.innerHTML = html;
+
+      probe.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6, [id]').forEach((el, idx) => {
+        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text || text.length < 2) return;
+        const rawId = el.getAttribute('id')?.trim();
+        const isHeading = /^H[1-6]$/.test(el.tagName);
+        const bmId = rawId && !seenIds.has(rawId) ? rawId : makeSlug(isHeading ? 'heading' : 'bookmark', pIdx * 100 + idx, text);
+        seenIds.add(bmId);
+        bookmarks.push({
+          id: bmId,
+          label: text.length > 52 ? `${text.slice(0, 52)}…` : text,
+          type: isHeading ? 'heading' : 'bookmark',
+          pageNumber: pageNum,
+          excerpt: text.slice(0, 90),
+        });
+      });
+
+      const paragraphs = Array.from(probe.querySelectorAll<HTMLElement>('p')).slice(0, 30);
+      paragraphs.forEach((p, idx) => {
+        const text = (p.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!text || text.length < 10) return;
+        if (bookmarks.length >= 60) return;
+        const rawId = p.getAttribute('id')?.trim();
+        const bmId = rawId && !seenIds.has(rawId) ? rawId : makeSlug('para', pIdx * 100 + idx, text);
+        seenIds.add(bmId);
+        bookmarks.push({
+          id: bmId,
+          label: text.length > 48 ? `${text.slice(0, 48)}…` : text,
+          type: 'paragraph',
+          pageNumber: pageNum,
+          excerpt: text.slice(0, 90),
+        });
+      });
+    } catch {
+      // ignore invalid HTML chunks
+    }
+  }
+
+  return bookmarks;
+}
+
 

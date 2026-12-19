@@ -3977,8 +3977,9 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
       {/* شريط الأدوات المنبثق في سطرين أفقيين مع التمرير السلس */}
       {!isRibbonCollapsed && (
         <div
+          data-ribbon-two-row-content="true"
           onMouseDown={handleRibbonButtonMouseDown}
-          className="relative bg-gradient-to-b from-sky-100 via-sky-50 to-blue-100 border-b border-sky-300/80 py-1.5 px-2.5 w-full overflow-visible text-slate-800 text-[11px] shadow-xs"
+          className="ribbon-two-row-panel relative bg-gradient-to-b from-sky-100 via-sky-50 to-blue-100 border-b border-sky-300/80 px-2 w-full overflow-visible text-slate-800 text-[11.5px] shadow-xs"
         >
           {/* ================= FILE TAB (ملف) - سطرين ================= */}
           {activeTab === 'file' && (
@@ -4584,6 +4585,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
                 onOpenWordExcelSync={onOpenWordExcelSync}
                 onQuickInsertSyncSummary={onQuickInsertSyncSummary}
                 onInsertTOC={() => onInsertToc?.()}
+                onOpenHyperlinkModal={onInsertLink}
                 documentContext={insertDocumentContext}
                 onApplyDesignAsset={(patch: AiDesignAssetPatch) => {
                   const updates: Partial<WordDocumentState> = {};

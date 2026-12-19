@@ -78,19 +78,32 @@ body {
   font-family: 'Noto Naskh Arabic', serif;
 }
 
-/* التنبيه الإملائي واللغوي */
+/* التنبيه الإملائي واللغوي (بدون padding أفقي لمنع تقطع اتصال الحروف العربية أو إزاحة السطور) */
 .spellcheck-error {
+  display: inline;
   text-decoration: underline wavy #ef4444;
   text-underline-offset: 4px;
-  background-color: rgba(239, 68, 68, 0.1);
-  border-radius: 3px;
+  text-decoration-skip-ink: none;
+  background-color: rgba(239, 68, 68, 0.08);
+  border-radius: 2px;
   cursor: pointer;
-  padding: 0 2px;
+  padding: 0 !important;
+  margin: 0 !important;
+  letter-spacing: 0px !important;
   transition: background-color 0.15s ease;
 }
 
+.spellcheck-error[data-type="split-word"] {
+  text-decoration-color: #d97706;
+  background-color: rgba(245, 158, 11, 0.13);
+}
+
 .spellcheck-error:hover {
-  background-color: rgba(239, 68, 68, 0.22);
+  background-color: rgba(239, 68, 68, 0.2);
+}
+
+.spellcheck-error[data-type="split-word"]:hover {
+  background-color: rgba(245, 158, 11, 0.26);
 }
 
 /* مؤشر الكتابة المخصص */
@@ -164,6 +177,16 @@ body {
   font-variant-ligatures: normal common-ligatures contextual;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   text-rendering: auto;
+}
+
+[data-doc-editor="true"][dir="rtl"],
+[data-doc-editor="true"] [dir="rtl"],
+.preview-word-content[dir="rtl"],
+.pdf-word-content[dir="rtl"],
+.print-worksheet-content[dir="rtl"] {
+  letter-spacing: 0px;
+  font-variant-ligatures: normal common-ligatures contextual;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
 }
 
 /* فواصل الصفحات الصارمة لمنع انشطار الفقرات والجداول عبر كافة الحاويات */
@@ -1387,6 +1410,65 @@ button[class*="simulation"] {
     orphans: 2;
     widows: 2;
   }
+
+  .word-hyperlink-popover,
+  .word-hyperlink-badge,
+  .word-hyperlink-tooltip,
+  .shape-selection-overlay,
+  .image-selection-overlay,
+  .shape-resize-handle,
+  .image-resize-handle,
+  [data-hyperlink-ui="true"],
+  [data-print-hide="true"] {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  [data-doc-editor="true"] a.word-hyperlink,
+  .print-worksheet-content a.word-hyperlink,
+  .pdf-word-content a.word-hyperlink,
+  .preview-word-content a.word-hyperlink {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    text-decoration: underline !important;
+  }
+}
+
+/* Screen-only subtle indicator for linked Word/Excel/Canva/Internal hyperlinks (does not affect pagination metrics or print) */
+@media screen {
+  [data-doc-editor="true"] a.word-hyperlink {
+    position: relative;
+    cursor: text;
+    border-radius: 2px;
+    transition: background-color 120ms ease, box-shadow 120ms ease;
+  }
+  [data-doc-editor="true"] a.word-hyperlink:hover {
+    background-color: rgba(37, 99, 235, 0.08);
+    box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.22);
+  }
+  [data-doc-editor="true"] a.word-hyperlink-excel:hover {
+    background-color: rgba(5, 150, 105, 0.09);
+    box-shadow: 0 0 0 1px rgba(5, 150, 105, 0.28);
+  }
+  [data-doc-editor="true"] a.word-hyperlink-canva:hover {
+    background-color: rgba(124, 58, 237, 0.09);
+    box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.26);
+  }
+  [data-doc-editor="true"] a.word-hyperlink-internal:hover {
+    background-color: rgba(217, 119, 6, 0.09);
+    box-shadow: 0 0 0 1px rgba(217, 119, 6, 0.28);
+  }
+  [data-doc-editor="true"] a.word-hyperlink[data-sync-state="synced"] {
+    text-decoration-color: #059669;
+    text-decoration-thickness: 1.5px;
+  }
+  [data-doc-editor="true"] a.word-hyperlink[data-sync-state="linked"] {
+    text-decoration-color: #2563eb;
+  }
 }
 
 /* =========================================================================
@@ -1408,4 +1490,168 @@ button[class*="simulation"] {
 .bottom-ribbon-container::-webkit-scrollbar {
   display: none !important;
 }
+
+/* =========================================================================
+   11. توسيع ارتفاع سطري شريط الأدوات السفلي لجميع التبويبات إلى 2.5cm (~94.5px)
+   ========================================================================= */
+.ribbon-two-row-panel {
+  height: 2.5cm !important;
+  min-height: 2.5cm !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-evenly !important;
+  align-items: stretch !important;
+  padding-top: 2px !important;
+  padding-bottom: 2px !important;
+  overflow: visible !important;
+}
+
+.ribbon-two-row-panel:has(.ribbon-scroll-row:nth-of-type(3)) {
+  height: auto !important;
+}
+
+.ribbon-two-row-panel > .ribbon-tab-content-group,
+.ribbon-two-row-panel > .insert-ribbon-container,
+.ribbon-two-row-panel > .ribbon-toolbar-row,
+.ribbon-two-row-panel > .review-toolbar,
+.ribbon-two-row-panel > .design-toolbar,
+.ribbon-two-row-panel > div,
+.ribbon-two-row-panel > div > .design-toolbar {
+  height: 100% !important;
+  min-height: 0 !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
+  justify-content: space-evenly !important;
+  align-items: stretch !important;
+  gap: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  width: 100% !important;
+  overflow: visible !important;
+}
+
+.ribbon-two-row-panel .ribbon-scroll-row {
+  height: 1.15cm !important;
+  min-height: 1.15cm !important;
+  max-height: 1.25cm !important;
+  flex: 0 0 auto !important;
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 6px !important;
+  width: 100% !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  box-sizing: border-box !important;
+  overflow-x: auto !important;
+  overflow-y: hidden !important;
+  white-space: nowrap !important;
+  scrollbar-width: none !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* أزرار وحقول وقوائم السطرين بارتفاع مريح للمس ومتوسط عمودياً داخل 1.25cm لكل سطر */
+.ribbon-two-row-panel .ribbon-scroll-row > button,
+.ribbon-two-row-panel .ribbon-scroll-row > label,
+.ribbon-two-row-panel .ribbon-scroll-row > select,
+.ribbon-two-row-panel .ribbon-scroll-row > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.ribbon-two-row-panel .ribbon-scroll-row > div > button,
+.ribbon-two-row-panel .ribbon-scroll-row > div > select,
+.ribbon-two-row-panel .ribbon-scroll-row > div > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > button,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div > button,
+.ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row > button,
+.ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row > .insert-dropdown-container > button,
+.ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row > div > button,
+.ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row .insert-dropdown-trigger,
+.ribbon-two-row-panel .ribbon-toolbar-row .ribbon-scroll-row .toolbar-btn,
+.ribbon-two-row-panel .ribbon-toolbar-row .ribbon-scroll-row .toolbar-dropdown {
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 38px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding-inline: 10px !important;
+  font-size: 11.5px !important;
+  line-height: 1.1 !important;
+  box-sizing: border-box !important;
+}
+
+/* مجموعات الأزرار المدمجة (Segmented groups) داخل السطرين */
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[26px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[28px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[30px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[32px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[26px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[28px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[30px]"]:not(.hidden),
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[32px]"]:not(.hidden) {
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 38px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  box-sizing: border-box !important;
+}
+
+@media (min-width: 768px) {
+  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[26px]"].hidden.md\:flex,
+  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[28px]"].hidden.md\:flex,
+  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[30px]"].hidden.md\:flex,
+  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[32px]"].hidden.md\:flex {
+    height: 36px !important;
+    min-height: 36px !important;
+    max-height: 38px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    box-sizing: border-box !important;
+  }
+}
+
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[26px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[28px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[30px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[32px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[26px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[28px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[30px]"] > button,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[32px]"] > button {
+  height: 100% !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  padding-inline: 8px !important;
+}
+
+/* تكبير طفيف وواضح للأيقونات داخل أزرار السطرين دون تشويه القوائم المنبثقة */
+.ribbon-two-row-panel .ribbon-scroll-row > button svg,
+.ribbon-two-row-panel .ribbon-scroll-row > div > button svg,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > button svg,
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div > button svg {
+  width: 15px !important;
+  height: 15px !important;
+  flex-shrink: 0;
+}
+
+/* الحفاظ على أبعاد الأيقونات الصغيرة للأسهم داخل القوائم المنسدلة */
+.ribbon-two-row-panel .ribbon-scroll-row button svg.w-2\.5,
+.ribbon-two-row-panel .ribbon-scroll-row button svg.w-3 {
+  width: 12px !important;
+  height: 12px !important;
+}
+
+/* منع تضخيم القوائم المنسدلة والعناصر العائمة داخل التبويب */
+.ribbon-two-row-panel .insert-dropdown-menu button,
+.ribbon-two-row-panel .insert-popup-menu button,
+.ribbon-two-row-panel [role="menu"] button {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+
 

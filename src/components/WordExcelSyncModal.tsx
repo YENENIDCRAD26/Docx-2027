@@ -7,6 +7,7 @@ import {
   FileText,
   HardDrive,
   Layers,
+  Link2,
   ListChecks,
   RefreshCw,
   Sparkles,
@@ -33,6 +34,7 @@ interface WordExcelSyncModalProps {
   onInsertOrUpdateSummaryInWord: (nextContentHtml: string, replacedExisting: boolean, totalDocs: number) => void;
   onSyncWordToExcelSheet: (sheets: ExcelSheet[], activeSheetId: string, importedCount: number) => void;
   onSwitchMode?: (nextMode: AppMode) => void;
+  onOpenHyperlinkModal?: () => void;
 }
 
 type SyncScope = 'all' | 'active-both' | 'active-excel';
@@ -48,6 +50,7 @@ export const WordExcelSyncModal: React.FC<WordExcelSyncModalProps> = ({
   onInsertOrUpdateSummaryInWord,
   onSyncWordToExcelSheet,
   onSwitchMode,
+  onOpenHyperlinkModal,
 }) => {
   const [scope, setScope] = useState<SyncScope>('all');
   const [includeLocal, setIncludeLocal] = useState(true);
@@ -442,6 +445,20 @@ export const WordExcelSyncModal: React.FC<WordExcelSyncModalProps> = ({
               <Layers className="w-4 h-4 text-blue-100" />
               <span>مزامنة بنود وورد إلى جدول إكسل</span>
             </button>
+
+            {onOpenHyperlinkModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenHyperlinkModal();
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-extrabold transition active:scale-95 cursor-pointer"
+              >
+                <Link2 className="w-4 h-4 text-indigo-600" />
+                <span>إدراج ارتباط تشعبي موحّد</span>
+              </button>
+            )}
           </div>
 
           <button

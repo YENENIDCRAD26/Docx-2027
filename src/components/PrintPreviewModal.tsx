@@ -903,6 +903,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setIsExporting(true);
     setExportProgress(null);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+      }
       const options = buildPdfExportOptions();
       const title = (mode === 'word' ? (wordState?.title || 'مستند') : excelTitle).replace(/\.[^/.]+$/, '');
       const filename = `${title}.pdf`;
@@ -1037,6 +1043,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setIsExporting(true);
     setExportProgress(null);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+      }
       const options = buildPdfExportOptions();
       const title = (mode === 'word' ? (wordState?.title || 'مستند') : excelTitle).replace(/\.[^/.]+$/, '');
       const filename = `${title}.pdf`;
@@ -1055,6 +1067,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       onToast?.(`تم تصدير وحفظ مستند PDF بنجاح: ${filename} ✓`, 'local');
     } catch (err) {
       console.error('PDF export error:', err);
+      onToast?.('تعذر تصدير ملف PDF المطابق للمعاينة — يرجى إعادة المحاولة', 'local');
     } finally {
       setIsExporting(false);
       setExportProgress(null);
@@ -1066,6 +1079,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     setIsExporting(true);
     setExportProgress(null);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+      }
       const options = buildPdfExportOptions();
       const title = (mode === 'word' ? (wordState?.title || 'مستند') : excelTitle).replace(/\.[^/.]+$/, '');
       const filename = `${title}.pdf`;

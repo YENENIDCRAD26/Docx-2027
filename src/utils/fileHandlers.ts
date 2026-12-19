@@ -3275,7 +3275,6 @@ async function getGoogleFontsStylesheetText(): Promise<string> {
       if (timer) clearTimeout(timer);
     }
   } catch {}
-  cachedGoogleFontsCss = '';
   return '';
 }
 
@@ -3346,21 +3345,27 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
   if (gfCss) {
     // Match optional subset comment (/* arabic */, /* latin */, etc.) followed by @font-face { ... }
     const blockRegex = /(?:\/\*\s*([a-z0-9-]+)\s*\*\/\s*)?(@font-face\s*\{[^}]*\})/gi;
-    const pendingBlocks: Array<{ block: string; url: string }> = [];
+    const primaryRequested = new Set(
+      fontNames
+        .flatMap((n) => (n || '').split(','))
+        .map((s) => s.replace(/['"]/g, '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const candidates: Array<{ block: string; url: string; priority: number }> = [];
     let match: RegExpExecArray | null;
 
     while ((match = blockRegex.exec(gfCss)) !== null) {
       const subset = (match[1] || '').toLowerCase();
       const block = match[2];
-      // Prioritize Arabic, Latin & Latin-Ext subsets so handwriting + Arabic diacritics + Latin notes render accurately
-      if (subset && subset !== 'arabic' && subset !== 'latin' && subset !== 'latin-ext') {
+      // Keep Arabic & Latin subsets only so SVG foreignObject stays compact and loads reliably on mobile browsers
+      if (subset && subset !== 'arabic' && subset !== 'latin') {
         continue;
       }
       if (!subset) {
         // Skip emoji-only unlabelled chunks (e.g. Playpen Sans Arabic emoji woff2 slices) while retaining Arabic/Latin blocks
         const urMatch = block.match(/unicode-range\s*:\s*([^;]+)/i);
         const ur = (urMatch?.[1] || '').toLowerCase();
-        if (ur && !/u\+0?600|u\+0?000|u\+0?100|u\+fb50|u\+fe70/.test(ur)) {
+        if (ur && !/u\+0?600|u\+0?000|u\+fb50|u\+fe70/.test(ur)) {
           continue;
         }
       }
@@ -3368,13 +3373,23 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
       const famName = famMatch?.[1]?.trim().toLowerCase();
       if (!famName || !targetFamilies.has(famName)) continue;
 
+      const weightMatch = block.match(/font-weight\s*:\s*([^;]+)/i);
+      const weightVal = (weightMatch?.[1] || '').trim();
+      // Skip ultra-thin/extra-black weights unless needed to keep inline SVG blob small and fast
+      if (/^(100|200|900)$/.test(weightVal)) continue;
+
       const urlMatch = block.match(/url\(([^)]+)\)/i);
       const rawUrl = urlMatch?.[1]?.replace(/['"]/g, '').trim();
       if (!rawUrl) continue;
 
-      pendingBlocks.push({ block, url: rawUrl });
-      if (pendingBlocks.length >= 360) break;
+      const isArabic = subset === 'arabic' || !subset;
+      const isPrimary = primaryRequested.has(famName);
+      const priority = (isPrimary ? 2 : 0) + (isArabic ? 1 : 0);
+      candidates.push({ block, url: rawUrl, priority });
     }
+
+    candidates.sort((a, b) => b.priority - a.priority);
+    const pendingBlocks = candidates.slice(0, 120);
 
     const resolved = await Promise.all(
       pendingBlocks.map(async ({ block, url }) => {
@@ -3392,7 +3407,9 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
   if (cachedInlineFontCssByKey.size > 16) {
     cachedInlineFontCssByKey.clear();
   }
-  cachedInlineFontCssByKey.set(cacheKey, finalCss);
+  if (gfCss) {
+    cachedInlineFontCssByKey.set(cacheKey, finalCss);
+  }
   return finalCss;
 }
 
@@ -3568,15 +3585,20 @@ export async function renderDomElementToCanvas(
     backgroundColor?: string;
     fontNames?: string[];
     copyDocumentStyles?: boolean;
+    preservePreviewLayout?: boolean;
     precomputedInlineFontCss?: string;
     precomputedExtraDocCss?: string;
     imageDataUriCache?: Map<string, string>;
   } = {}
 ): Promise<HTMLCanvasElement> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+  const preservePreviewLayout = Boolean(options.preservePreviewLayout);
   const width = Math.max(1, Math.round(options.width || element.offsetWidth || element.scrollWidth || 794));
   const height = Math.max(1, Math.round(options.height || element.offsetHeight || element.scrollHeight || 1123));
   const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-  const defaultScale = isMobile ? 2.8 : 3.0;
+  const defaultScale = isMobile ? 2.5 : 2.8;
   const scale = options.scale || defaultScale;
   const backgroundColor = options.backgroundColor || '#ffffff';
   const resolvedComputedDir =
@@ -3645,18 +3667,30 @@ export async function renderDomElementToCanvas(
       clone.style.height = `${height}px`;
     }
 
-    clone.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script').forEach((el) => {
+    clone.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((el) => {
       el.remove();
     });
     clone.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((el) => {
       el.remove();
     });
 
-    lockCloneRtlAndAlign(clone);
-    const pdfCloneListFixStyle = document.createElement('style');
-    pdfCloneListFixStyle.setAttribute('data-pdf-list-fix', '1');
-    pdfCloneListFixStyle.textContent = PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS;
-    clone.appendChild(pdfCloneListFixStyle);
+    if (!preservePreviewLayout) {
+      lockCloneRtlAndAlign(clone);
+      const pdfCloneListFixStyle = document.createElement('style');
+      pdfCloneListFixStyle.setAttribute('data-pdf-list-fix', '1');
+      pdfCloneListFixStyle.textContent = PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS;
+      clone.appendChild(pdfCloneListFixStyle);
+    }
+
+    // Extract non-SVG <style> tags from the clone into the SVG CDATA <style> block
+    // so XMLSerializer never escapes CSS combinators ('>' -> '&gt;') inside <foreignObject>.
+    const extractedCloneStyles: string[] = [];
+    clone.querySelectorAll('style').forEach((styleEl) => {
+      if (styleEl.closest('svg')) return;
+      const css = styleEl.textContent || '';
+      if (css.trim()) extractedCloneStyles.push(css);
+      styleEl.remove();
+    });
 
     await inlineImagesInClonedElement(clone, element, options.imageDataUriCache);
 
@@ -3687,9 +3721,17 @@ export async function renderDomElementToCanvas(
       .pdf-word-content p, .pdf-word-content li {
         unicode-bidi: isolate !important;
       }
+      [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
+      .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
+      .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"] {
+        letter-spacing: 0px !important;
+        font-variant-ligatures: normal common-ligatures contextual !important;
+        font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
+      }
       ${inlineFontCss}
       ${extraDocCss}
-      ${PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS}
+      ${extractedCloneStyles.join('\n')}
+      ${preservePreviewLayout ? '' : PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS}
     `.replace(/\]\]>/g, ']]&gt;');
 
     const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style type="text/css"><![CDATA[${safeCssText}]]></style><foreignObject x="0" y="0" width="${width}" height="${height}">${cleanSerialized}</foreignObject></svg>`;
@@ -3706,7 +3748,7 @@ export async function renderDomElementToCanvas(
             settled = true;
             reject(new Error('SVG foreignObject timeout'));
           }
-        }, 5000);
+        }, 9000);
         imageEl.onload = async () => {
           if (settled) return;
           try {
@@ -3797,7 +3839,30 @@ export async function renderDomElementToCanvas(
         clonedEl.style.direction = elementDir;
         clonedEl.style.unicodeBidi = 'isolate';
         clonedEl.setAttribute('dir', elementDir);
+        clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
+        clonedEl.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((n) => n.remove());
+        // html2canvas-pro cannot reliably shape Arabic RTL text-align:justify (words collapse/overlap)
+        // and places native RTL ::marker bullets on the left margin.
+        // Fix ONLY inside the html2canvas clone — never touches Editor, Preview, or SVG foreignObject!
         lockCloneRtlAndAlign(clonedEl);
+        if (elementDir === 'rtl') {
+          clonedEl.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote').forEach((blk) => {
+            const blkDir = (blk.getAttribute('dir') || blk.style.direction || elementDir).toLowerCase();
+            if (blkDir === 'ltr') return;
+            const compAlign = clonedDoc.defaultView?.getComputedStyle(blk)?.textAlign || blk.style.textAlign || '';
+            if (compAlign.toLowerCase() === 'justify' || blk.style.textAlign.toLowerCase() === 'justify') {
+              blk.style.textAlign = 'right';
+              (blk.style as any).textJustify = 'auto';
+              blk.style.textAlignLast = 'right';
+            }
+            if (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal') {
+              blk.style.wordSpacing = '0px';
+            }
+            if (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal') {
+              blk.style.letterSpacing = '0px';
+            }
+          });
+        }
 
         let ancestor = clonedEl.parentElement;
         while (ancestor && ancestor !== clonedDoc.documentElement) {
@@ -3808,6 +3873,8 @@ export async function renderDomElementToCanvas(
             ancestor.style.margin = '0';
             ancestor.style.transform = 'none';
             ancestor.style.zoom = '1';
+            ancestor.style.opacity = '1';
+            ancestor.style.visibility = 'visible';
             if (ancestor.id === 'print-preview-export-source') {
               ancestor.style.height = 'auto';
               ancestor.style.overflow = 'visible';
@@ -3821,8 +3888,22 @@ export async function renderDomElementToCanvas(
       fixStyle.textContent = `
         ${inlineFontCss}
         * {
-          letter-spacing: 0px !important;
           -webkit-font-smoothing: antialiased;
+        }
+        [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
+        .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
+        .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"] {
+          letter-spacing: 0px !important;
+          font-variant-ligatures: normal common-ligatures contextual !important;
+          font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
+        }
+        [dir="rtl"] .preview-word-content p, [dir="rtl"] .preview-word-content li,
+        [dir="rtl"] .preview-word-content div, [dir="rtl"] .preview-word-content h1,
+        [dir="rtl"] .preview-word-content h2, [dir="rtl"] .preview-word-content h3,
+        [dir="rtl"] .print-worksheet-content p, [dir="rtl"] .print-worksheet-content li,
+        .preview-word-content[dir="rtl"] p, .preview-word-content[dir="rtl"] li,
+        .print-worksheet-content[dir="rtl"] p, .print-worksheet-content[dir="rtl"] li {
+          text-justify: auto !important;
         }
         [dir="auto"] {
           unicode-bidi: isolate !important;
@@ -4172,11 +4253,18 @@ export async function generateWordPdfBlob(
   options?: PdfExportOptions,
   customName?: string
 ): Promise<Blob> {
+  const livePreviewSheetsEarly = typeof document !== 'undefined'
+    ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
+        .filter((s) => Boolean(s.querySelector('.preview-word-content')))
+    : [];
+  const hasLivePreviewSource = livePreviewSheetsEarly.length > 0;
   const cacheKey = buildWordPdfCacheKey(doc, options, customName);
-  const cached = getCachedPdfBlob(cacheKey);
-  if (cached) {
-    options?.onProgress?.(cached.pageCount, cached.pageCount);
-    return cached.blob;
+  if (!hasLivePreviewSource) {
+    const cached = getCachedPdfBlob(cacheKey);
+    if (cached) {
+      options?.onProgress?.(cached.pageCount, cached.pageCount);
+      return cached.blob;
+    }
   }
 
   const includeHeaderFooter = options?.includeHeaderFooter;
@@ -4227,17 +4315,30 @@ export async function generateWordPdfBlob(
     });
   } catch {}
 
-  const [, , , precomputedInlineFontCss] = await Promise.all([
-    ensureVectorArabicFontsLoaded(pdf),
-    ensureDocumentFontsLoaded(docFontNames, 1600),
+  const [, , precomputedInlineFontCss] = await Promise.all([
+    ensureDocumentFontsLoaded(docFontNames, 2500),
     typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
     typeof document !== 'undefined' ? buildInlineFontFaceCss(docFontNames) : Promise.resolve(''),
   ]);
   const precomputedExtraDocCss = typeof document !== 'undefined' ? collectSameOriginDocumentCss() : '';
   const imageDataUriCache = new Map<string, string>();
 
-  const { pages: pagesHtml } = calculateUnifiedDocumentPagesWithMeta(normalizedDocHtml, metrics);
-  const initialTotalPages = Math.max(1, pagesHtml.length);
+  // Unified Live DOM Source Strategy -> 1:1 Preview Snapshot PDF (Zero Reflow!)
+  const livePreviewSheets = typeof document !== 'undefined'
+    ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
+        .filter((s) => Boolean(s.querySelector('.preview-word-content')))
+        .sort((a, b) => Number(a.getAttribute('data-export-page-index') || 0) - Number(b.getAttribute('data-export-page-index') || 0))
+    : [];
+
+  let pagesHtml: string[] = [];
+  let initialTotalPages = 1;
+  if (livePreviewSheets.length > 0) {
+    initialTotalPages = livePreviewSheets.length;
+  } else {
+    const calculated = calculateUnifiedDocumentPagesWithMeta(normalizedDocHtml, metrics);
+    pagesHtml = calculated.pages;
+    initialTotalPages = Math.max(1, pagesHtml.length);
+  }
 
   // Parse page range option if provided
   let pagesToExport: number[] = Array.from({ length: initialTotalPages }, (_, i) => i + 1);
@@ -4250,13 +4351,7 @@ export async function generateWordPdfBlob(
 
   let outputPageIdx = 0;
 
-  // Unified Live DOM Source Strategy -> Vector PDF (100% Visual Parity + Lightweight Vector Output)
-  const livePreviewSheets = typeof document !== 'undefined'
-    ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
-        .filter((s) => Boolean(s.querySelector('.preview-word-content')))
-    : [];
-
-  let elementsToRender: Array<{ el: HTMLElement; pageNumber: number }> = [];
+  let elementsToRender: Array<{ el: HTMLElement; pageNumber: number; isLivePreview: boolean }> = [];
   let cleanupMountedDom: (() => void) | null = null;
 
   if (livePreviewSheets.length > 0) {
@@ -4264,12 +4359,12 @@ export async function generateWordPdfBlob(
       const pIdx = pageNum - 1;
       const sheet = livePreviewSheets.find((s) => s.getAttribute('data-export-page-index') === String(pIdx));
       if (sheet) {
-        elementsToRender.push({ el: sheet, pageNumber: pageNum });
+        elementsToRender.push({ el: sheet, pageNumber: pageNum, isLivePreview: true });
       }
     }
   }
 
-  // Priority 2: Build and mount the unified worksheet DOM tree when PrintPreviewModal isn't open (reusing pagination & skipping unused HTML)
+  // Priority 2: Build and mount the unified worksheet DOM tree when PrintPreviewModal isn't open (zero raw-text reflow)
   if (elementsToRender.length === 0 && typeof document !== 'undefined') {
     const { container } = buildUnifiedPrintWorksheetDomTree(doc, {
       ...options,
@@ -4309,45 +4404,41 @@ export async function generateWordPdfBlob(
       elementsToRender = mountedSheets.map((el, idx) => ({
         el,
         pageNumber: pagesToExport[idx] ?? idx + 1,
+        isLivePreview: false,
       }));
     }
   }
 
   if (elementsToRender.length > 0) {
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+      }
       const totalExportCount = elementsToRender.length;
       for (let i = 0; i < totalExportCount; i++) {
         options?.onProgress?.(i + 1, totalExportCount);
-        const { el: sheetEl, pageNumber } = elementsToRender[i];
+        const { el: sheetEl, pageNumber, isLivePreview } = elementsToRender[i];
         if (outputPageIdx > 0) {
           pdf.addPage([widthMm, heightMm], orientation);
         }
-        try {
-          await renderDomSheetToVectorPdf(pdf, sheetEl, {
-            doc,
-            pageNumber,
-            widthMm,
-            heightMm,
-            widthPx,
-            heightPx,
-            backgroundColor: effectiveBgColor,
-            isGrayscale,
-            renderCanvas: renderDomElementToCanvas,
-            precomputedInlineFontCss,
-            precomputedExtraDocCss,
-            imageDataUriCache,
-          });
-        } catch (vectorErr) {
-          console.warn('Vector PDF page render fallback to headless vector:', vectorErr);
-          renderHeadlessWordPagesToVectorPdf(
-            pdf,
-            [pagesHtml[pageNumber - 1] || ''],
-            [1],
-            metrics,
-            doc,
-            options
-          );
-        }
+        await renderDomSheetToVectorPdf(pdf, sheetEl, {
+          doc,
+          pageNumber,
+          widthMm,
+          heightMm,
+          widthPx: isLivePreview ? (sheetEl.offsetWidth || widthPx) : widthPx,
+          heightPx: isLivePreview ? (sheetEl.offsetHeight || heightPx) : heightPx,
+          backgroundColor: effectiveBgColor,
+          isGrayscale,
+          preservePreviewLayout: isLivePreview,
+          renderCanvas: renderDomElementToCanvas,
+          precomputedInlineFontCss,
+          precomputedExtraDocCss,
+          imageDataUriCache,
+        });
         outputPageIdx += 1;
         // Yield cleanly every page so UI/progress stays responsive without stalling the main thread
         if (i + 1 < totalExportCount) {
@@ -4361,9 +4452,7 @@ export async function generateWordPdfBlob(
       }
     }
   } else {
-    // Priority 3: Pure Vector Headless Fallback (SSR / Non-DOM)
-    renderHeadlessWordPagesToVectorPdf(pdf, pagesHtml, pagesToExport, metrics, doc, options);
-    outputPageIdx = Math.max(1, pagesToExport.length);
+    throw new Error('تعذر العثور على صفحات المعاينة لتصدير PDF مطابق دون إعادة تخطيط.');
   }
 
   // Step 4: Encryption & Compressed Lossless Document Restoration Metadata Payload
@@ -4437,13 +4526,8 @@ export async function exportWordAsPdf(
     });
     await downloadBlob(blob, pdfFilename);
   } catch (err) {
-    console.error('exportWordAsPdf error, falling back to plain PDF:', err);
-    const fallbackPdf = new jsPDF({ orientation: options?.orientation || doc.orientation || 'portrait', unit: 'mm', format: 'a4' });
-    const tempDiv = document.createElement('div');
-    tempDiv.innerHTML = doc.contentHtml || '';
-    const plain = (tempDiv.textContent || '').trim() || rawTitle;
-    fallbackPdf.text(plain.slice(0, 1500), 15, 20, { maxWidth: 180 });
-    await downloadBlob(fallbackPdf.output('blob'), pdfFilename);
+    console.error('exportWordAsPdf error:', err);
+    throw err;
   }
 }
 

@@ -4235,58 +4235,114 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           {activeDropdown === 'numberingStyles' && (
             <div
               style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-64 space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+              className="fixed bg-white/95 backdrop-blur-md rounded-2xl shadow-[0_16px_40px_-8px_rgba(15,23,42,0.22),0_4px_16px_-2px_rgba(2,132,199,0.14)] border border-sky-200/90 p-3 z-[9999] w-72 space-y-2.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5 text-right"
             >
-              <div className="font-bold text-slate-800 text-[11px] pb-1.5 border-b border-slate-100 flex items-center justify-between">
-                <span>مكتبة أنماط ترقيم الفقرات:</span>
+              <div className="font-bold text-slate-900 text-[11.5px] pb-1.5 border-b border-slate-100 flex items-center justify-between">
+                <span>مكتبة الترقيم (Numbering Library)</span>
                 {isOrderedListActive && (
-                  <span className="text-[9.5px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold">مفعل</span>
+                  <span className="text-[9.5px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold">نشط</span>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
+
+              {/* Recently Used Section */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">التنسيقات الرقمية المستخدمة مؤخراً</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {[
+                    { id: 'decimal', title: '1. 2. 3.', preview: '1. 2. 3.' },
+                    { id: 'arabic-indic', title: '١. ٢. ٣.', preview: '١. ٢. ٣.' },
+                    { id: 'legal-ordinal', title: 'أولاً: ثانياً', preview: 'أولاً: ثانياً' },
+                  ].map((opt) => (
+                    <button
+                      key={`recent-${opt.id}`}
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => applyNumberingStyle(opt.id)}
+                      className="p-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-sky-50 text-slate-700 font-mono text-[10.5px] text-center cursor-pointer transition"
+                    >
+                      {opt.preview}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider pt-1 border-t border-slate-100">مكتبة الترقيم الشاملة</div>
+              <div className="grid grid-cols-3 gap-1.5">
                 {[
-                  { id: 'decimal', title: 'أرقام قياسية', preview: '1. 2. 3.' },
-                  { id: 'arabic-indic', title: 'أرقام عربية هندية', preview: '١. ٢. ٣.' },
-                  { id: 'decimal-leading-zero', title: 'أرقام بصفر بادئ', preview: '01. 02. 03.' },
-                  { id: 'upper-roman', title: 'روماني كبير', preview: 'I. II. III.' },
-                  { id: 'lower-roman', title: 'روماني صغير', preview: 'i. ii. iii.' },
-                  { id: 'upper-alpha', title: 'حروف لاتينية كبرى', preview: 'A. B. C.' },
-                  { id: 'lower-alpha', title: 'حروف لاتينية صغرى', preview: 'a. b. c.' },
-                  { id: 'legal-ordinal', title: 'ترقيم رسمي/قانوني', preview: 'أولاً: ثانياً:' },
+                  { id: 'decimal', title: '1. 2. 3.', preview: '1. 2. 3.' },
+                  { id: 'decimal-parentheses', title: '(1) (2) (3)', preview: '(1) (2) (3)' },
+                  { id: 'decimal-comma', title: '1, 2, 3', preview: '1, 2, 3' },
+                  { id: 'arabic-indic', title: '١. ٢. ٣.', preview: '١. ٢. ٣.' },
+                  { id: 'arabic-abjad', title: 'أ، ب، ج', preview: 'أ، ب، ج' },
+                  { id: 'upper-roman', title: 'I, II, III', preview: 'I. II. III.' },
+                  { id: 'lower-roman', title: 'i, ii, iii', preview: 'i. ii. iii.' },
+                  { id: 'upper-alpha', title: 'A. B. C.', preview: 'A. B. C.' },
+                  { id: 'none', title: 'بلا ترقيم', preview: 'إزالة' },
                 ].map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     onMouseDown={handleBtnMouseDown}
                     onClick={() => applyNumberingStyle(opt.id)}
-                    className={`p-1.5 rounded-lg border text-right transition flex flex-col gap-0.5 cursor-pointer ${
+                    className={`p-1.5 rounded-xl border text-center transition flex flex-col gap-0.5 cursor-pointer ${
                       activeNumberingStyle === opt.id && isOrderedListActive
-                        ? 'bg-gradient-to-b from-amber-100 to-orange-100 border-amber-400 text-amber-950 ring-1 ring-amber-300'
-                        : 'bg-slate-50/70 border-slate-200 hover:bg-sky-50 hover:border-sky-300 text-slate-700'
+                        ? 'bg-amber-100 border-amber-400 text-amber-950 font-bold ring-1 ring-amber-300'
+                        : 'bg-slate-50 border-slate-200 hover:bg-sky-50 hover:border-sky-300 text-slate-800'
                     }`}
                   >
-                    <span className="font-bold text-[10.5px] truncate">{opt.title}</span>
-                    <span className="font-mono text-[10px] text-sky-700 font-semibold">{opt.preview}</span>
+                    <span className="font-mono text-[11px] font-bold text-sky-800">{opt.preview}</span>
+                    <span className="text-[9.5px] text-slate-500 truncate">{opt.title}</span>
                   </button>
                 ))}
               </div>
-              <div className="pt-1.5 border-t border-slate-100 flex items-center gap-1.5">
+
+              <div className="pt-2 border-t border-slate-100 space-y-1.5">
                 <button
                   type="button"
                   onMouseDown={handleBtnMouseDown}
-                  onClick={() => applyNumberingStyle('restart')}
-                  className="flex-1 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-[10.5px] transition cursor-pointer"
+                  onClick={() => {
+                    try {
+                      const activeEditor = document.querySelector('[data-word-target="body"]:focus') || document.querySelector('[data-word-target="body"]');
+                      const table = activeEditor?.querySelector('table') || document.querySelector('table');
+                      if (table) {
+                        const rows = Array.from(table.querySelectorAll('tr'));
+                        let count = 1;
+                        for (const row of rows) {
+                          const firstCell = row.querySelector('th, td');
+                          if (firstCell) {
+                            if (firstCell.tagName === 'TH' && count === 1) {
+                              count++;
+                              continue;
+                            }
+                            firstCell.textContent = String(count++);
+                          }
+                        }
+                        setActiveDropdown(null);
+                      }
+                    } catch {}
+                  }}
+                  className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-[11px] shadow-xs transition cursor-pointer text-center"
                 >
-                  إعادة الترقيم من 1
+                  🔢 ترقيم تلقائي لصفوف الجدول المدرج
                 </button>
-                <button
-                  type="button"
-                  onMouseDown={handleBtnMouseDown}
-                  onClick={() => applyNumberingStyle('none')}
-                  className="flex-1 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg font-bold text-[10.5px] transition cursor-pointer"
-                >
-                  بلا ترقيم ✕
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyNumberingStyle('restart')}
+                    className="flex-1 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-[10px] transition cursor-pointer"
+                  >
+                    إعادة الترقيم من 1
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyNumberingStyle('none')}
+                    className="flex-1 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg font-bold text-[10px] transition cursor-pointer"
+                  >
+                    بلا ترقيم ✕
+                  </button>
+                </div>
               </div>
             </div>
           )}

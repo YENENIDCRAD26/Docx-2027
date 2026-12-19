@@ -59,6 +59,7 @@ import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
 import { WordExcelSyncModal } from './components/WordExcelSyncModal';
 import { OfflineModeBanner } from './components/OfflineModeBanner';
 import { OfflineModeModal } from './components/OfflineModeModal';
+import { HyperlinkModal } from './components/WordEditor/HyperlinkModal';
 import type { WordAiPanelTab, WordAiApplyMode } from './components/WordEditor/WordAiDockedPanel';
 import { PlatformMiniWindow } from './components/WordEditor/PlatformMiniWindow';
 import {
@@ -71,7 +72,12 @@ import {
   isExternalAiPlatformId,
   isPreparedExternalPromptWrapper,
 } from './utils/externalAiPlatforms';
-import { normalizeCanvaImportedHtml } from './utils/paperDimensions';
+import {
+  normalizeCanvaImportedHtml,
+  type WordHyperlinkData,
+  extractHyperlinkDataFromElement,
+  sanitizeHyperlinkUrl,
+} from './utils/paperDimensions';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { memoryManager } from './utils/memoryManager';
@@ -319,12 +325,12 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
 
-  const [linkPromptState, setLinkPromptState] = useState<{
+  const [hyperlinkModalState, setHyperlinkModalState] = useState<{
     isOpen: boolean;
-    url: string;
+    initialData: Partial<WordHyperlinkData> & { isEditing?: boolean };
   }>({
     isOpen: false,
-    url: 'https://',
+    initialData: { url: 'https://', displayText: '', screenTip: '', type: 'web', isEditing: false },
   });
 
   // Handle opening Android external documents via "Open With" intent or PWA launchQueue
@@ -3760,10 +3766,7 @@ export default function App() {
           break;
         }
         case 'link': {
-          const url = prompt('أدخل رابط الويب (URL):', 'https://');
-          if (url) {
-            handleExecCommand('createLink', url);
-          }
+          handleInsertLink();
           break;
         }
         case 'zoomIn':
@@ -5109,9 +5112,177 @@ export default function App() {
     handleExecCommand('insertHTML', hrHtml);
   };
 
-  // Insert Link
+  // Unified Desktop-Word Hyperlink Modal opener (auto-detects existing link at caret/selection)
+  const handleOpenHyperlinkModal = useCallback((
+    overrideData?: Partial<WordHyperlinkData> & { isEditing?: boolean }
+  ) => {
+    if (overrideData) {
+      setHyperlinkModalState({
+        isOpen: true,
+        initialData: { ...overrideData },
+      });
+      return;
+    }
+
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && sel.anchorNode) {
+      const anchorEl =
+        sel.anchorNode.nodeType === Node.ELEMENT_NODE
+          ? (sel.anchorNode as HTMLElement)
+          : sel.anchorNode.parentElement;
+      const existingLink = anchorEl?.closest?.('a[href], a[data-word-hyperlink="true"]') as HTMLAnchorElement | null;
+      if (existingLink && existingLink.closest('[data-word-target="body"]')) {
+        const extracted = extractHyperlinkDataFromElement(existingLink);
+        setHyperlinkModalState({
+          isOpen: true,
+          initialData: { ...extracted, isEditing: true },
+        });
+        return;
+      }
+    }
+
+    const selectedText = sel ? sel.toString().trim() : '';
+    setHyperlinkModalState({
+      isOpen: true,
+      initialData: {
+        url: 'https://',
+        displayText: selectedText,
+        screenTip: '',
+        type: 'web',
+        openInNewTab: true,
+        isEditing: false,
+      },
+    });
+  }, []);
+
+  // Push exactly ONE undo/redo snapshot before mutating a hyperlink in WordEditor
+  const pushSingleWordHyperlinkUndo = useCallback(() => {
+    const currentWord = wordStateRef.current;
+    let baseHistory = wordHistoryRef.current;
+    if (wordTypingHistoryTimerRef.current) {
+      clearTimeout(wordTypingHistoryTimerRef.current);
+      wordTypingHistoryTimerRef.current = null;
+    }
+    if (wordSnapshotPendingRef.current) {
+      baseHistory = [...baseHistory.slice(-49), wordSnapshotPendingRef.current];
+      wordSnapshotPendingRef.current = null;
+      setHasPendingWordHistory(false);
+    }
+    const nextHist = [...baseHistory.slice(-49), currentWord];
+    wordHistoryRef.current = nextHist;
+    wordRedoStackRef.current = [];
+    setWordHistory(nextHist);
+    setWordRedoStack([]);
+  }, []);
+
+  const handleSaveHyperlink = useCallback((data: WordHyperlinkData, isEditing: boolean) => {
+    pushSingleWordHyperlinkUndo();
+    setWordLastAction({
+      id: Date.now(),
+      type: 'hyperlink',
+      action: 'save',
+      value: JSON.stringify({ data, isEditing }),
+    });
+    const statusLabel =
+      data.type === 'excel'
+        ? 'تم ربط ومزامنة ارتباط Excel ✓'
+        : data.type === 'word'
+        ? 'تم ربط ومزامنة ارتباط Word ✓'
+        : data.type === 'canva'
+        ? 'تم ربط تصميم Canva ✓'
+        : data.type === 'internal'
+        ? 'تم إدراج مرجع داخلي ✓'
+        : isEditing
+        ? 'تم تحديث الارتباط التشعبي ✓'
+        : 'تم إدراج الارتباط التشعبي ✓';
+    setLastSavedText(statusLabel);
+    setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2400);
+  }, [pushSingleWordHyperlinkUndo]);
+
+  const handleRemoveHyperlink = useCallback(() => {
+    pushSingleWordHyperlinkUndo();
+    setWordLastAction({
+      id: Date.now(),
+      type: 'hyperlink',
+      action: 'remove',
+    });
+    setLastSavedText('تمت إزالة الارتباط مع الحفاظ على النص ✓');
+    setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2200);
+  }, [pushSingleWordHyperlinkUndo]);
+
+  const handleNavigateHyperlink = useCallback((data: WordHyperlinkData) => {
+    const checked = sanitizeHyperlinkUrl(data.url);
+    if (!checked.isSafe || !checked.safeUrl) {
+      showToast(checked.reason || 'رابط غير صالح أو غير آمن', 'local');
+      return;
+    }
+
+    const href = checked.safeUrl;
+    if (href.startsWith('#')) {
+      setMode('word');
+      setWordLastAction({
+        id: Date.now(),
+        type: 'hyperlink',
+        action: 'navigateInternal',
+        value: href,
+      });
+      return;
+    }
+
+    if (href.toLowerCase().startsWith('excel://')) {
+      try {
+        const parsed = new URL(href.replace(/^excel:\/\//i, 'https://excel.local/'));
+        const sheetName = data.targetSheetName || parsed.searchParams.get('sheet') || '';
+        const cellRef = (data.targetCellRef || parsed.searchParams.get('cell') || 'A1').toUpperCase();
+        const hostId = decodeURIComponent(parsed.hostname || '');
+
+        setExcelState((prev) => {
+          const matchedSheet =
+            prev.sheets.find((s) => sheetName && s.name === sheetName) ||
+            prev.sheets.find((s) => hostId && s.id === hostId) ||
+            prev.sheets[0];
+          if (!matchedSheet) return prev;
+          return { ...prev, activeSheetId: matchedSheet.id };
+        });
+        if (/^[A-Z]+[0-9]+$/.test(cellRef)) {
+          setSelectedCell(cellRef);
+        }
+        setMode('excel');
+        showToast(`تم فتح جدول Excel المرتبط (${sheetName || 'الورقة النشطة'} — ${cellRef})`, 'local');
+      } catch {
+        setMode('excel');
+        showToast('تم الانتقال إلى محرر Excel المرتبط', 'local');
+      }
+      return;
+    }
+
+    if (href.toLowerCase().startsWith('word://') || href.toLowerCase().startsWith('doc://')) {
+      setMode('word');
+      const targetName = data.targetDocName || 'المستند المرتبط';
+      if (data.targetDocId && data.targetDocId !== 'active-word' && data.targetDocName !== wordStateRef.current.title) {
+        openLocalDocsModal('saved');
+        showToast(`اختر مستند Word المرتبط: ${targetName}`, 'local');
+      } else {
+        showToast(`المستند المرتبط نشط الآن: ${targetName}`, 'local');
+      }
+      return;
+    }
+
+    if (/^(https?:|mailto:|tel:)/i.test(href)) {
+      const tempA = document.createElement('a');
+      tempA.href = href;
+      tempA.target = '_blank';
+      tempA.rel = 'noopener noreferrer';
+      document.body.appendChild(tempA);
+      tempA.click();
+      tempA.remove();
+      showToast('تم فتح الرابط الخارجي في تبويب جديد', 'local');
+    }
+  }, [openLocalDocsModal, showToast]);
+
+  // Insert Link (shared entry point for Insert ribbon, TopHeader, Virtual Keyboard, Ctrl+K)
   const handleInsertLink = () => {
-    setLinkPromptState({ isOpen: true, url: 'https://' });
+    handleOpenHyperlinkModal();
   };
 
   // Keyboard shortcut command executor linked to Word and Excel editors
@@ -5544,6 +5715,12 @@ export default function App() {
           // Open Document (Ctrl+O / Code KeyO / Arabic 'خ')
           e.preventDefault();
           handleOpenDocument();
+        } else if (code === 'KeyK' || key === 'k' || e.key === 'ن') {
+          // Insert/Edit Hyperlink (Ctrl+K / Code KeyK / Arabic 'ن')
+          if (mode === 'word') {
+            e.preventDefault();
+            handleInsertLink();
+          }
         }
       }
     };
@@ -6241,6 +6418,7 @@ export default function App() {
           activeUsers={activeUsers}
           isConnected={isConnected}
           onOpenWordExcelSync={() => setIsWordExcelSyncOpen(true)}
+          onOpenHyperlinkModal={handleInsertLinkCb}
           onOpenWordAi={() => handleOpenWordAi('rewrite')}
           isAutoSyncWordExcel={autoSyncWordExcel}
           isUnifiedTopBar={isUnifiedTopBar}
@@ -6438,6 +6616,9 @@ export default function App() {
             sharedExternalAiResult={sharedExternalAiResult}
             onSharedExternalAiResultChange={setSharedExternalAiResult}
             onLatestAiEnhancementChange={handleLatestAiEnhancementChangeCb}
+            onOpenHyperlinkModal={handleOpenHyperlinkModal}
+            onNavigateHyperlink={handleNavigateHyperlink}
+            onBeforeWordMutate={pushSingleWordHyperlinkUndo}
           />
         ) : (
           <div
@@ -6940,6 +7121,7 @@ export default function App() {
         onInsertOrUpdateSummaryInWord={handleInsertOrUpdateSummaryInWord}
         onSyncWordToExcelSheet={handleSyncWordToExcelSheet}
         onSwitchMode={handleSwitchMode}
+        onOpenHyperlinkModal={handleInsertLinkCb}
       />
 
       {/* Android Exit & Unsaved Changes Confirmation Modal (حفظ التغييرات / تجاهل / إلغاء) */}
@@ -7074,50 +7256,21 @@ export default function App() {
         </div>
       )}
 
-      {/* In-App Hyperlink Prompt Modal (Replaces window.prompt cleanly for Web/APK) */}
-      {linkPromptState.isOpen && (
-        <div className="fixed inset-0 z-[270] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" dir="rtl">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const cleanUrl = linkPromptState.url.trim();
-              setLinkPromptState({ isOpen: false, url: 'https://' });
-              if (cleanUrl && cleanUrl !== 'https://') {
-                handleExecCommand('createLink', cleanUrl);
-              }
-            }}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-3"
-          >
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              إدراج رابط إلكتروني
-            </h3>
-            <input
-              type="url"
-              autoFocus
-              dir="ltr"
-              value={linkPromptState.url}
-              onChange={(e) => setLinkPromptState((prev) => ({ ...prev, url: e.target.value }))}
-              placeholder="https://example.com"
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                className="flex-1 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition cursor-pointer"
-              >
-                إدراج الرابط
-              </button>
-              <button
-                type="button"
-                onClick={() => setLinkPromptState({ isOpen: false, url: 'https://' })}
-                className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition cursor-pointer"
-              >
-                إلغاء
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Unified Desktop-Word Hyperlink Modal (Web / Word / Excel / Canva / Internal Bookmarks) */}
+      <HyperlinkModal
+        isOpen={hyperlinkModalState.isOpen}
+        onClose={() => setHyperlinkModalState((prev) => ({ ...prev, isOpen: false }))}
+        initialData={hyperlinkModalState.initialData}
+        wordState={wordState}
+        excelState={excelState}
+        onSaveLink={handleSaveHyperlink}
+        onRemoveLink={handleRemoveHyperlink}
+        onOpenLink={handleNavigateHyperlink}
+        onCopyLink={(copiedUrl) => {
+          navigator.clipboard?.writeText(copiedUrl).catch(() => {});
+          showToast('تم نسخ عنوان الرابط إلى الحافظة ✓', 'local');
+        }}
+      />
 
     </div>
   );

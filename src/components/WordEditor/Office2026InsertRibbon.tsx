@@ -34,6 +34,7 @@ interface Office2026InsertRibbonProps {
   onInsertTOC?: () => void;
   documentContext?: string;
   onApplyDesignAsset?: (patch: AiDesignAssetPatch) => void;
+  onOpenHyperlinkModal?: () => void;
 }
 
 const AI_CATEGORY_OPTIONS: { id: AiAssetCategory; label: string }[] = [
@@ -57,6 +58,7 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
   onInsertTOC,
   documentContext = '',
   onApplyDesignAsset,
+  onOpenHyperlinkModal,
 }) => {
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [menuCoords, setMenuCoords] = useState<{ top?: number; bottom?: number; right: number; maxHeight?: number } | null>(null);
@@ -574,17 +576,17 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
           <span>خط فاصل</span>
         </button>
 
-        {/* 11. رابط تشعبي */}
+        {/* 11. رابط تشعبي موحّد */}
         <button
           type="button"
           onClick={() => {
-            const url = prompt('أدخل رابط الـ URL المطلوب:', 'https://');
-            if (url) {
-              handleAction(`<a href="${url}" target="_blank" style="color:#2563eb; text-decoration:underline;">${url}</a>`);
+            setActiveDropdown(null);
+            if (onOpenHyperlinkModal) {
+              onOpenHyperlinkModal();
             }
           }}
-          className="flex items-center gap-1 px-2.5 h-[26px] bg-white border border-slate-300 rounded hover:bg-slate-100 shrink-0 text-slate-700 cursor-pointer font-semibold shadow-xs"
-          title="إدراج رابط تشعبي"
+          className="flex items-center gap-1 px-2.5 h-[26px] bg-white border border-slate-300 rounded hover:bg-blue-50 hover:border-blue-300 shrink-0 text-slate-700 cursor-pointer font-semibold shadow-xs"
+          title="إدراج أو تحرير ارتباط تشعبي موحّد (Ctrl+K) — ويب، Word، Excel، Canva، مرجع داخلي"
         >
           <Link2 className="w-3.5 h-3.5 text-blue-600" />
           <span>رابط</span>

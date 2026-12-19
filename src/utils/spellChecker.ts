@@ -5,7 +5,7 @@ export interface SpellCheckResult {
   word: string;
   suggestions: string[];
   explanation?: string;
-  type?: 'spelling' | 'hamza' | 'taa' | 'grammar' | 'legal' | 'tanween';
+  type?: 'spelling' | 'hamza' | 'taa' | 'grammar' | 'legal' | 'tanween' | 'split-word';
 }
 
 export const USER_DICTIONARY_KEY = 'office_user_custom_dictionary';
@@ -544,6 +544,19 @@ export function checkTextSpelling(rawWord: string): SpellCheckResult[] {
   const trimmedWord = rawWord.trim().replace(SURROUNDING_PUNCT_REGEX, '');
   if (!trimmedWord || trimmedWord.length <= 1) return [];
 
+  // كشف المحارف الخفية التي تفصل الحروف المتصلة داخل الكلمة العربية الواحدة
+  if (hasInternalZeroWidthArabic(trimmedWord)) {
+    const mergedClean = stripInternalZeroWidthArabic(trimmedWord);
+    if (mergedClean && mergedClean !== trimmedWord) {
+      return [{
+        word: trimmedWord,
+        suggestions: [mergedClean],
+        explanation: 'توجد محارف خفية (Zero-Width) تفصل حروف الكلمة العربية — انقر للدمج والإصلاح الفوري',
+        type: 'split-word',
+      }];
+    }
+  }
+
   // تجاهل علامات التطويل/الكشيدة المنفردة أو الحروف الممدودة عند الفحص الإملائي
   if (/^[\u0640]+$/.test(trimmedWord)) return [];
   const noTatweelWord = trimmedWord.replace(/\u0640/g, '');
@@ -735,8 +748,22 @@ export function runLocalProofreadAnalysis(rawText: string): LocalProofreadAnalys
     });
   };
 
+  // 0. Detect and repair disconnected/split Arabic words & internal zero-width chars first
+  const splitFixes = fixSplitArabicWordsInText(correctedText);
+  if (splitFixes.fixedCount > 0) {
+    splitFixes.fixes.forEach((f) => {
+      pushCorrection(
+        f.original,
+        f.suggestion,
+        'spelling',
+        'كلمة عربية مقطّعة أو منفصلة الحروف — تم دمجها للحفاظ على اتصال الخط العربي'
+      );
+    });
+    correctedText = splitFixes.text;
+  }
+
   // 1. Word-by-word Arabic spelling/hamza/taa/legal dictionary inspection
-  const tokens = originalText.split(/\s+/);
+  const tokens = correctedText.split(/\s+/);
   for (const token of tokens) {
     const cleanToken = token.replace(SURROUNDING_PUNCT_REGEX, '').trim();
     if (!cleanToken || cleanToken.length <= 1) continue;
@@ -833,4 +860,224 @@ export function runLocalProofreadAnalysis(rawText: string): LocalProofreadAnalys
     source: 'rules',
   };
 }
+
+// =========================================================================
+// Split / Disconnected Arabic Word Detection & Zero-Width Sanitizer
+// =========================================================================
+
+export const ARABIC_FULL_LETTER_CLASS = '\\u0621-\\u064A\\u066E-\\u06D3\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF';
+export const ARABIC_DIACRITIC_CLASS = '\\u064B-\\u065F\\u0670\\u06D6-\\u06ED';
+export const ARABIC_ZW_CLASS = '\\u200B\\u200C\\u200D\\u200E\\u200F\\u2060\\uFEFF\\u00AD\\u034F\\u180E';
+
+const INTERNAL_ZW_ARABIC_RE = new RegExp(
+  `([${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}])[${ARABIC_ZW_CLASS}]+(?=[${ARABIC_FULL_LETTER_CLASS}])`,
+  'g'
+);
+
+const INTERNAL_ZW_TEST_RE = new RegExp(
+  `[${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}][${ARABIC_ZW_CLASS}]+[${ARABIC_FULL_LETTER_CLASS}]`
+);
+
+export function hasInternalZeroWidthArabic(text: string): boolean {
+  if (!text) return false;
+  return INTERNAL_ZW_TEST_RE.test(text);
+}
+
+export function stripInternalZeroWidthArabic(text: string): string {
+  if (!text) return text;
+  let out = text;
+  let prev = '';
+  let guard = 0;
+  while (out !== prev && guard < 4) {
+    prev = out;
+    out = out.replace(INTERNAL_ZW_ARABIC_RE, '$1');
+    guard++;
+  }
+  return out;
+}
+
+export interface SplitArabicWordMatch {
+  start: number;
+  end: number;
+  original: string;
+  suggestion: string;
+  explanation: string;
+}
+
+const HIGH_CONFIDENCE_WAW_PAIRS = new Set([
+  'رحمة', 'بركاته', 'ذلك', 'عليه', 'عليها', 'عليهم', 'لكن', 'قد', 'لقد',
+  'بعد', 'قبل', 'كذلك', 'كما', 'مما', 'عما', 'فيما', 'حيث', 'المدعى', 'المدعي',
+  'بناء', 'نظرا', 'نظراً', 'حرصا', 'حرصاً', 'تأسيسا', 'تأسيساً', 'وفق', 'طبقا',
+  'طبقاً', 'لا', 'لم', 'لن', 'لو', 'إن', 'أن', 'إذا', 'إذ', 'حتى', 'منه', 'منها',
+]);
+
+// Single Arabic letters that are never valid standalone words in normal prose
+const NON_STANDALONE_SINGLE_AR_PREFIXES = new Set([
+  'ب', 'ف', 'ك', 'ت', 'س', 'ل', 'ن', 'ي', 'ق', 'ع', 'ح', 'خ', 'ج',
+  'ش', 'ص', 'ض', 'ط', 'ظ', 'غ', 'ث', 'ذ', 'ز', 'ر', 'د', 'ة', 'ؤ', 'ئ', 'ى', 'م',
+]);
+
+// Common legal/header abbreviation pairs where single letter + punctuation should stay separate
+const ABBREV_NEXT_PUNCT_RE = /^[-–—.:؛،/\\)\]}»]/;
+
+export function findSplitArabicWordsInText(text: string): SplitArabicWordMatch[] {
+  if (!text || text.length < 2) return [];
+  const matches: SplitArabicWordMatch[] = [];
+  const occupied: Array<[number, number]> = [];
+
+  const isOccupied = (start: number, end: number): boolean =>
+    occupied.some(([s, e]) => start < e && end > s);
+
+  const pushMatch = (start: number, end: number, original: string, suggestion: string, explanation: string) => {
+    const cleanOrig = original;
+    const cleanSugg = stripInternalZeroWidthArabic(suggestion);
+    if (!cleanOrig || !cleanSugg || cleanOrig === cleanSugg) return;
+    // Never touch numbers, amounts, dates, or Lam-Alef standalone
+    if (/[0-9٠-٩]/.test(cleanOrig)) return;
+    if (isOccupied(start, end)) return;
+    occupied.push([start, end]);
+    matches.push({ start, end, original: cleanOrig, suggestion: cleanSugg, explanation });
+  };
+
+  // 1) Words broken internally by invisible zero-width characters (e.g. م\u200Cوضوع, ب\u200Bسم)
+  const zwWordRe = new RegExp(
+    `[${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}]+(?:[${ARABIC_ZW_CLASS}]+[${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}]+)+`,
+    'g'
+  );
+  let m: RegExpExecArray | null;
+  while ((m = zwWordRe.exec(text)) !== null) {
+    const orig = m[0];
+    const sugg = stripInternalZeroWidthArabic(orig);
+    pushMatch(
+      m.index,
+      m.index + orig.length,
+      orig,
+      sugg,
+      'توجد محارف خفية تفصل الحروف المتصلة داخل الكلمة — انقر للدمج والإصلاح الفوري'
+    );
+  }
+
+  // 2) Fully spaced-out letters (3+ single Arabic letters separated by spaces: e.g. "ب س م" -> "بسم", "ق ا ن و ن" -> "قانون")
+  const spacedLettersRe = new RegExp(
+    `(^|[^${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}0-9٠-٩])((?:[${ARABIC_FULL_LETTER_CLASS}][${ARABIC_DIACRITIC_CLASS}]?[ \\t\\u00A0]+){2,}[${ARABIC_FULL_LETTER_CLASS}][${ARABIC_DIACRITIC_CLASS}]?)(?=$|[^${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}])`,
+    'g'
+  );
+  while ((m = spacedLettersRe.exec(text)) !== null) {
+    const prefix = m[1] || '';
+    const orig = m[2];
+    const start = m.index + prefix.length;
+    const end = start + orig.length;
+    const afterChar = text[end] || '';
+    if (ABBREV_NEXT_PUNCT_RE.test(afterChar)) continue;
+    const merged = orig.replace(/[ \t\u00A0]+/g, '');
+    if (merged.length >= 3) {
+      pushMatch(
+        start,
+        end,
+        orig,
+        merged,
+        'حروف عربية منفصلة بمسافات داخل كلمة واحدة — انقر لدمجها فورياً'
+      );
+    }
+  }
+
+  // 3) Detached definite article "ال" (e.g. "ال موضوع" -> "الموضوع", "ال مدعى" -> "المدعى", "ال قانون" -> "القانون")
+  const splitAlRe = new RegExp(
+    `(^|[^${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}0-9٠-٩])(ال)[ \\t\\u00A0]+[\\u200B\\u200C\\u200D]*([${ARABIC_FULL_LETTER_CLASS}][${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}]{1,})(?=$|[^${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}])`,
+    'g'
+  );
+  while ((m = splitAlRe.exec(text)) !== null) {
+    const prefix = m[1] || '';
+    const part1 = m[2];
+    const part2 = m[3];
+    const start = m.index + prefix.length;
+    const full = text.slice(start, m.index + m[0].length);
+    const end = start + full.length;
+    const afterChar = text[end] || '';
+    if (ABBREV_NEXT_PUNCT_RE.test(afterChar)) continue;
+    // Skip "ال" before another "ال" or standalone pronoun words rarely intended as attached
+    const basePart2 = stripArabicDiacritics(part2);
+    if (basePart2.startsWith('ال')) continue;
+    pushMatch(
+      start,
+      end,
+      full,
+      `${part1}${part2}`,
+      `انفصال أداة التعريف «ال» عن الكلمة — المقترح: «${part1}${part2}»`
+    );
+  }
+
+  // 4) Detached single connecting letter before an Arabic word fragment (e.g. "ب سم" -> "بسم", "ف ضيلة" -> "فضيلة", "ق انون" -> "قانون")
+  const splitSingleRe = new RegExp(
+    `(^|[^${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}0-9٠-٩])([${ARABIC_FULL_LETTER_CLASS}][${ARABIC_DIACRITIC_CLASS}]?)[ \\t\\u00A0]+[\\u200B\\u200C\\u200D]*([${ARABIC_FULL_LETTER_CLASS}][${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}]{1,})(?=$|[^${ARABIC_FULL_LETTER_CLASS}${ARABIC_DIACRITIC_CLASS}])`,
+    'g'
+  );
+  while ((m = splitSingleRe.exec(text)) !== null) {
+    const prefix = m[1] || '';
+    const letterRaw = m[2];
+    const letterBase = stripArabicDiacritics(letterRaw);
+    const restRaw = m[3];
+    const restBase = stripArabicDiacritics(restRaw);
+    const start = m.index + prefix.length;
+    const full = text.slice(start, m.index + m[0].length);
+    const end = start + full.length;
+
+    // Never merge single-letter list markers like "ب -", "أ .", "س :", or after digits like "1446 هـ"
+    const prevChar = text[start - 1] || '';
+    if (/[0-9٠-٩(\[«]/.test(prevChar)) continue;
+    const afterChar = text[end] || '';
+    if (/^[-–—.:؛/\\)\]}»]/.test(afterChar)) continue;
+    // Skip single letter followed by a short 1-char suffix or currency/abbrev tokens
+    if (restBase === 'هـ' || restBase === 'م' || restBase === 'س' || restBase === 'ص') continue;
+
+    let shouldMerge = false;
+    if (letterBase === 'و' && HIGH_CONFIDENCE_WAW_PAIRS.has(restBase)) {
+      shouldMerge = true;
+    } else if (NON_STANDALONE_SINGLE_AR_PREFIXES.has(letterBase) && restBase.length >= 2) {
+      shouldMerge = true;
+    }
+
+    if (!shouldMerge) continue;
+
+    pushMatch(
+      start,
+      end,
+      full,
+      `${letterRaw}${restRaw}`,
+      `انفصال حرف داخل كلمة عربية متصلة — انقر للدمج: «${letterRaw}${restRaw}»`
+    );
+  }
+
+  return matches.sort((a, b) => a.start - b.start);
+}
+
+export function fixSplitArabicWordsInText(text: string): {
+  text: string;
+  fixedCount: number;
+  fixes: Array<{ original: string; suggestion: string }>;
+} {
+  if (!text) return { text: text || '', fixedCount: 0, fixes: [] };
+  const matches = findSplitArabicWordsInText(text);
+  if (matches.length === 0) {
+    return { text, fixedCount: 0, fixes: [] };
+  }
+
+  let out = '';
+  let cursor = 0;
+  const fixes: Array<{ original: string; suggestion: string }> = [];
+  for (const m of matches) {
+    if (m.start < cursor) continue;
+    out += text.slice(cursor, m.start) + m.suggestion;
+    cursor = m.end;
+    fixes.push({ original: m.original, suggestion: m.suggestion });
+  }
+  out += text.slice(cursor);
+
+  return {
+    text: out,
+    fixedCount: fixes.length,
+    fixes,
+  };
+}
+
 

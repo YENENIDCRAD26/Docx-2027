@@ -115,7 +115,9 @@ export function applyArabicKashidaToText(
   adaptiveProfile?: AdaptiveKashidaProfile
 ): string {
   if (!text) return text;
-  const cleaned = text.replace(/\u0640+/g, '');
+  const cleaned = text
+    .replace(/\u0640+/g, '')
+    .replace(/([\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF\u064B-\u065F\u0670])[\u200B\u200C\u200D\u200E\u200F\u2060\uFEFF\u00AD\u034F\u180E]+(?=[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF])/g, '$1');
   if (level === 'none') {
     return cleaned;
   }
@@ -225,7 +227,7 @@ function applyAdaptiveBlockStylingAndProfile(
     block.style.setProperty('text-justify', 'kashida');
     block.style.setProperty('text-align-last', block.style.direction === 'ltr' ? 'left' : 'right');
     block.style.wordSpacing = profile.wordSpacingCss;
-    block.style.letterSpacing = profile.letterSpacingCss;
+    block.style.letterSpacing = '0px';
   }
 
   if (applyTextTransform) {
@@ -658,7 +660,7 @@ function applyKashidaStyles(
   block.style.setProperty('text-justify', 'kashida');
   block.style.setProperty('text-align-last', block.style.direction === 'ltr' ? 'left' : 'right');
   block.style.wordSpacing = profile.wordSpacingCss;
-  block.style.letterSpacing = profile.letterSpacingCss;
+  block.style.letterSpacing = '0px';
   applyKashidaLevelToElement(block, kashidaLevel, profile);
 }
 

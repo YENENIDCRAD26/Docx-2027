@@ -100,6 +100,7 @@ interface TopHeaderProps {
   activeUsers?: Collaborator[];
   isConnected?: boolean;
   onOpenWordExcelSync?: () => void;
+  onOpenHyperlinkModal?: () => void;
   isAutoSyncWordExcel?: boolean;
   isUnifiedTopBar?: boolean;
   onToggleUnifiedTopBar?: () => void;
@@ -161,6 +162,7 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
   activeUsers = [],
   isConnected = false,
   onOpenWordExcelSync,
+  onOpenHyperlinkModal,
   isAutoSyncWordExcel = true,
   isUnifiedTopBar = false,
   onToggleUnifiedTopBar,
@@ -268,21 +270,37 @@ export const TopHeader: React.FC<TopHeaderProps> = React.memo(({
             </button>
           </div>
 
-          {/* Word <-> Excel Link & Sync Button */}
-          {onOpenWordExcelSync && (
-            <button
-              id="header-word-excel-sync"
-              type="button"
-              onClick={onOpenWordExcelSync}
-              className="flex items-center gap-1 px-2 h-[22px] rounded bg-teal-700 hover:bg-teal-600 text-white border border-teal-500/70 text-[10.5px] font-bold transition shadow-2xs active:scale-95 cursor-pointer shrink-0"
-              title="ربط ومزامنة مستندات وورد وإكسل وإنشاء الخلاصة المختصرة داخل المحرر"
-            >
-              <ArrowLeftRight className="w-3 h-3 text-emerald-200 shrink-0" />
-              <span className="whitespace-nowrap">ربط ومزامنة</span>
-              {isAutoSyncWordExcel && (
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 shrink-0" />
+          {/* Word <-> Excel Link & Sync Button + Unified Hyperlink Trigger */}
+          {(onOpenWordExcelSync || onOpenHyperlinkModal) && (
+            <div className="flex items-center rounded overflow-hidden border border-teal-500/70 shrink-0 shadow-2xs">
+              {onOpenWordExcelSync && (
+                <button
+                  id="header-word-excel-sync"
+                  type="button"
+                  onClick={onOpenWordExcelSync}
+                  className="flex items-center gap-1 px-2 h-[22px] bg-teal-700 hover:bg-teal-600 text-white text-[10.5px] font-bold transition active:scale-95 cursor-pointer shrink-0"
+                  title="ربط ومزامنة مستندات وورد وإكسل وإنشاء الخلاصة المختصرة داخل المحرر"
+                >
+                  <ArrowLeftRight className="w-3 h-3 text-emerald-200 shrink-0" />
+                  <span className="whitespace-nowrap">ربط ومزامنة</span>
+                  {isAutoSyncWordExcel && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 shrink-0" />
+                  )}
+                </button>
               )}
-            </button>
+              {onOpenHyperlinkModal && mode === 'word' && (
+                <button
+                  id="header-word-hyperlink"
+                  type="button"
+                  onClick={onOpenHyperlinkModal}
+                  className="flex items-center gap-1 px-1.5 h-[22px] bg-blue-700 hover:bg-blue-600 text-white border-r border-teal-500/60 text-[10px] font-bold transition active:scale-95 cursor-pointer shrink-0"
+                  title="إدراج أو تحرير ارتباط تشعبي موحّد (Ctrl+K) — ويب، Word، Excel، Canva، مرجع داخلي"
+                >
+                  <ExternalLink className="w-3 h-3 text-blue-100 shrink-0" />
+                  <span className="hidden md:inline whitespace-nowrap">رابط</span>
+                </button>
+              )}
+            </div>
           )}
 
           {/* Word AI Assistant Button */}

@@ -51,6 +51,64 @@ export interface Template {
 
 export const templateList: Template[] = [
   {
+    id: 'ijaza_tuhfat_al_atfal',
+    title: 'إجازة خاصة في متن تحفة الأطفال',
+    category: 'word',
+    subCategory: 'legal',
+    isCustom: true,
+    isBuiltIn: true,
+    pageCountLabel: 'صفحة A4 معتمدة',
+    description: 'قالب إجازة شرعية وعلمية رسمية مع إطار زخرفي إسلامي مزخرف، متن تحفة الأطفال في تجويد القرآن الكريم، والتوقيعات والتصاديق.',
+    content: {
+      wordState: {
+        title: 'إجازة_خاصة_في_متن_تحفة_الأطفال.docx',
+        fontFamily: "'Amiri', serif",
+        fontSize: 14,
+        textColor: '#1e293b',
+        lineSpacing: 1.9,
+        margins: 'fine_02',
+        customMargins: { top: 0.3, bottom: 0.3, left: 0.3, right: 0.3 },
+        contentHtml: `
+          <div style="font-family: 'Amiri', serif; font-size: 14pt; line-height: 2.0; text-align: right; color: #1e293b; padding: 24px; border: 8px double #1e3a8a; border-radius: 16px; background: #fffbeb; position: relative;">
+            <div style="text-align: center; border-bottom: 3px double #b91c1c; padding-bottom: 16px; margin-bottom: 20px;">
+              <h3 style="font-size: 18pt; font-weight: bold; color: #991b1b; margin: 0 0 8px 0;">بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ</h3>
+              <h1 style="font-size: 22pt; font-weight: 900; color: #1e3a8a; margin: 0;">إِجَازَةٌ خَاصَّةٌ فِي مَتْنِ تُحْفَةِ الأَطْفَالِ</h1>
+            </div>
+
+            <p style="text-align: justify; text-indent: 1.2cm; margin-bottom: 12px; font-weight: bold;">
+              الحمد لله رب العالمين والصلاة والسلام على سيدنا محمد وعلى آله وصحبه أجمعين، وبعد:
+            </p>
+
+            <p style="text-align: justify; text-indent: 1.2cm; margin-bottom: 14px; line-height: 2.1;">
+              فقد قرأ علي الطالب / <span style="border-bottom: 1px dashed #2563eb; padding: 0 8px; font-weight: bold; color: #1d4ed8;">[الاسم الكامل]</span> منظومة «تحفة الأطفال والغلمان في تجويد القرآن» للإمام سليمان بن جمزور المرصفي رحمه الله، قراءة تحقيق وإتقان من أولها إلى آخرها، وقد أحسن إحكامها وضبط أحكامها، وسمعتها منه كاملة غيباً.
+            </p>
+
+            <p style="text-align: justify; text-indent: 1.2cm; margin-bottom: 14px; line-height: 2.1;">
+              فأجزته أن يقراها ويقرئها ويرويها عني، فهو راويها بروايتنا عن شيخنا عن الشيخ <span style="border-bottom: 1px dashed #2563eb; padding: 0 8px; font-weight: bold; color: #1d4ed8;">[اسم الشيخ]</span>، وهكذا بسندنا المتصل إلى الناظم رحمه الله.
+            </p>
+
+            <p style="text-align: justify; text-indent: 1.2cm; margin-bottom: 18px; line-height: 2.1;">
+              وأوصيه ونفسي بتقوى الله في السر والعلن، وبالإخلاص في طلب العلم والعمل بما تعلم، وتعهد القرآن الكريم تلاوةً وتدبراً، وألّا ينسانا من صالح دعائه.
+            </p>
+
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-top: 40px; font-size: 13pt;">
+              <div style="text-align: center; width: 45%;">
+                <p style="font-weight: bold; margin: 0 0 4px 0; color: #1e3a8a;">المُجِيز</p>
+                <p style="font-weight: bold; color: #1e293b; margin: 30px 0 0 0;">[اسم المجيز]</p>
+                <p style="margin: 4px 0; font-size: 10pt; color: #64748b;">[التوقيع والختم الرسمي]</p>
+              </div>
+              <div style="text-align: center; width: 45%;">
+                <p style="font-weight: bold; margin: 0 0 4px 0; color: #1e3a8a;">المُكِين</p>
+                <p style="font-weight: bold; color: #1e293b; margin: 30px 0 0 0;">شهد بذلك</p>
+                <p style="margin: 4px 0; font-size: 10pt; color: #64748b;">[التوقيع والاعتماد]</p>
+              </div>
+            </div>
+          </div>
+        `
+      }
+    }
+  },
+  {
     id: LEGAL_CLOSING_TEMPLATE_ID,
     title: LEGAL_CLOSING_TEMPLATE_TITLE,
     category: 'word',
