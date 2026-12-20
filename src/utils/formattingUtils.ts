@@ -510,10 +510,20 @@ export {
   type KashidaLevel,
   type AlignmentOptions,
   type KashidaApplyOptions,
+  type LineFitMode,
+  type LineFitScope,
+  type LineFitPreset,
+  type LineFitOptions,
+  type LineFitResult,
+  type ActiveBlockLineFitState,
   applyArabicKashida,
   applyArabicKashidaToText,
   applyWordParagraphAlignment,
   getActiveParagraphAlignment,
+  isArabicTextPresent,
+  snapRangeToWholeWordBoundaries,
+  getActiveBlockLineFitState,
+  applyA4LineFitToEditor,
 } from './paragraphAlignmentEngine';
 
 

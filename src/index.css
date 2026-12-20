@@ -440,6 +440,28 @@ body {
   text-align-last: left;
 }
 
+[data-doc-editor="true"] [data-align-mode="center"],
+[data-doc-editor="true"] p[style*="text-align: center"],
+[data-doc-editor="true"] p[style*="text-align:center"],
+[data-doc-editor="true"] h1[style*="text-align: center"],
+[data-doc-editor="true"] h1[style*="text-align:center"],
+[data-doc-editor="true"] h2[style*="text-align: center"],
+[data-doc-editor="true"] h2[style*="text-align:center"],
+[data-doc-editor="true"] h3[style*="text-align: center"],
+[data-doc-editor="true"] h3[style*="text-align:center"],
+[data-doc-editor="true"] h4[style*="text-align: center"],
+[data-doc-editor="true"] h4[style*="text-align:center"],
+[data-doc-editor="true"] h5[style*="text-align: center"],
+[data-doc-editor="true"] h5[style*="text-align:center"],
+[data-doc-editor="true"] h6[style*="text-align: center"],
+[data-doc-editor="true"] h6[style*="text-align:center"],
+[data-doc-editor="true"] blockquote[style*="text-align: center"],
+[data-doc-editor="true"] blockquote[style*="text-align:center"] {
+  text-align: center !important;
+  text-align-last: center !important;
+  text-indent: 0 !important;
+}
+
 [data-doc-editor="true"] li[data-flow-part="cont"],
 [data-doc-editor="true"] li[data-flow-part="cont"]::marker {
   list-style-type: none !important;
@@ -1144,12 +1166,26 @@ button[class*="simulation"] {
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
   background-color: #1e3a8a;
-  padding: 6px 8px;
+  padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px)) 8px;
   gap: 6px;
   box-sizing: border-box;
   flex-shrink: 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  border-top: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 -8px 24px rgba(2, 6, 23, 0.45);
+}
+
+.preview-modal-container {
+  overflow-y: auto;
+  overflow-x: auto;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
 }
 
 .print-preview-toolbar .toolbar-item-btn,
@@ -1314,6 +1350,9 @@ button[class*="simulation"] {
   .page-boundary-dot,
   .crop-mark,
   .print-preview-toolbar,
+  .print-preview-top-bar,
+  .preview-page-badge,
+  [data-preview-guide="true"],
   .document-editor-container {
     display: none !important;
   }

@@ -4959,11 +4959,31 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, unifiedPages.length]);
 
   const virtualActionHandlerRef = useRef<
-    (pageIdx: number, detail: { action: 'enter' | 'delete'; shift?: boolean }) => boolean
+    (pageIdx: number, detail: { action: 'enter' | 'delete' | 'sync'; shift?: boolean; isDelete?: boolean; forceRepaginate?: boolean }) => boolean
   >(() => false);
   virtualActionHandlerRef.current = (pageIdx, detail) => {
     const pageEl = pageRefs.current[pageIdx] || (pageIdx === 0 ? editorRef.current : null);
     if (!pageEl || isReadMode) return false;
+    if (detail.action === 'sync') {
+      if (typingSyncTimerRef.current) {
+        clearTimeout(typingSyncTimerRef.current);
+        typingSyncTimerRef.current = null;
+      }
+      if (typingSyncRafRef.current !== null) {
+        cancelAnimationFrame(typingSyncRafRef.current);
+        typingSyncRafRef.current = null;
+      }
+      if (overflowCheckRafRef.current !== null) {
+        cancelAnimationFrame(overflowCheckRafRef.current);
+        overflowCheckRafRef.current = null;
+      }
+      pendingTypingPageIdxRef.current = undefined;
+      if (detail.isDelete) {
+        pendingIsDeleteOpRef.current = true;
+      }
+      syncLinkedDocumentFlow(pageIdx, Boolean(detail.forceRepaginate));
+      return true;
+    }
     if (detail.action === 'enter') {
       return performSmartEnterSplit(pageIdx, Boolean(detail.shift));
     }
@@ -4981,7 +5001,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     pageRefs.current.forEach((pageEl, idx) => {
       if (!pageEl) return;
       const listener = (ev: Event) => {
-        const customEv = ev as CustomEvent<{ action: 'enter' | 'delete'; shift?: boolean }>;
+        const customEv = ev as CustomEvent<{ action: 'enter' | 'delete' | 'sync'; shift?: boolean; isDelete?: boolean; forceRepaginate?: boolean }>;
         if (!customEv?.detail) return;
         if (virtualActionHandlerRef.current(idx, customEv.detail)) {
           customEv.preventDefault();

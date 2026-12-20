@@ -48,6 +48,13 @@ import {
   getActiveParagraphAlignment, 
   WordAlignmentType, 
   KashidaLevel,
+  LineFitMode,
+  LineFitPreset,
+  LineFitScope,
+  applyA4LineFitToEditor,
+  getActiveBlockLineFitState,
+  isArabicTextPresent,
+  snapRangeToWholeWordBoundaries,
   cleanupExtraWhitespaceInWord,
   hasActiveWordTextSelection,
   WhitespaceCleanupMode
@@ -56,6 +63,7 @@ import { AlignmentRibbon } from './AlignmentRibbon';
 import {
   calculateUnifiedPaperDimensionsAndScale,
   calculateUnifiedDocumentPagesWithMeta,
+  resolveWordDocumentMetrics,
   reassembleLinkedDocumentHtml,
   MANUAL_PAGE_BREAK_HTML,
   ensureDocumentFontsLoaded,
@@ -532,6 +540,11 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     value: docState.wordSpacing ?? 0,
     unit: docState.wordSpacingUnit || ((docState.wordSpacing ?? 0) !== 0 ? 'pt' : 'px'),
   });
+  const [lineFitMode, setLineFitMode] = useState<LineFitMode>('fit_stretch_shrink');
+  const [lineFitStep, setLineFitStep] = useState<number>(0);
+  const [lineFitUseKashida, setLineFitUseKashida] = useState<boolean>(true);
+  const [lineFitKashidaChoice, setLineFitKashidaChoice] = useState<KashidaLevel>('auto');
+  const [lineFitFeedback, setLineFitFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     const handleSyncRecent = () => {
@@ -889,6 +902,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         if (inlineWordSp) {
           setActiveCaretWordSpacing(inlineWordSp);
         }
+        const fitState = getActiveBlockLineFitState();
+        setLineFitMode((prev) => (prev === fitState.mode ? prev : fitState.mode));
+        setLineFitStep((prev) => (prev === fitState.stepLevel ? prev : fitState.stepLevel));
       }
     };
 
@@ -1430,10 +1446,16 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
   // Helper: apply an inline CSS property cleanly across single-line OR multi-paragraph selections
   const applyInlineStyleToRange = (
-    effectiveRange: Range,
+    rawRange: Range,
     prop: 'fontFamily' | 'fontWeight' | 'fontSize' | 'letterSpacing' | 'wordSpacing',
     value: string
   ) => {
+    // منع تقطيع الكلمة الواحدة إلى عناصر/وسوم منفصلة عند تطبيق تباعد الكلمات أو الأحرف
+    const effectiveRange =
+      (prop === 'letterSpacing' || prop === 'wordSpacing') && !rawRange.collapsed
+        ? snapRangeToWholeWordBoundaries(rawRange)
+        : rawRange;
+
     const sel = window.getSelection();
     if (sel) {
       sel.removeAllRanges();
@@ -1446,6 +1468,10 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     );
 
     if (!hasBlockNodes) {
+      const fragText = fragmentCheck.textContent || '';
+      const resolvedValue =
+        prop === 'letterSpacing' && isArabicTextPresent(fragText) ? '0px' : value;
+
       // Single inline selection within one paragraph/block
       const extracted = effectiveRange.extractContents();
       extracted.querySelectorAll<HTMLElement>('*').forEach((child) => {
@@ -1481,7 +1507,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       } else if (prop === 'fontSize') {
         span.style.fontSize = value;
       } else if (prop === 'letterSpacing') {
-        span.style.letterSpacing = value;
+        span.style.letterSpacing = resolvedValue;
       } else if (prop === 'wordSpacing') {
         span.style.wordSpacing = value;
       } else {
@@ -1543,9 +1569,11 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         targetText = targetText.splitText(startOff);
       }
       if (!targetText.nodeValue || !targetText.nodeValue.trim().length) {
-        // Still style whitespace if strictly inside selection so typing continues cleanly
         if (!targetText.nodeValue) return;
       }
+
+      const nodeValueCss =
+        prop === 'letterSpacing' && isArabicTextPresent(targetText.nodeValue || '') ? '0px' : value;
 
       const parent = targetText.parentElement;
       if (parent && (parent.tagName === 'STRONG' || parent.tagName === 'B')) {
@@ -1561,7 +1589,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       ) {
         if (prop === 'fontFamily') parent.style.fontFamily = value;
         else if (prop === 'fontSize') parent.style.fontSize = value;
-        else if (prop === 'letterSpacing') parent.style.letterSpacing = value;
+        else if (prop === 'letterSpacing') parent.style.letterSpacing = nodeValueCss;
         else if (prop === 'wordSpacing') parent.style.wordSpacing = value;
         else applyWeightToElement(parent, value);
         createdSpans.push(parent);
@@ -1570,7 +1598,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         span.setAttribute('data-inline-styled', 'true');
         if (prop === 'fontFamily') span.style.fontFamily = value;
         else if (prop === 'fontSize') span.style.fontSize = value;
-        else if (prop === 'letterSpacing') span.style.letterSpacing = value;
+        else if (prop === 'letterSpacing') span.style.letterSpacing = nodeValueCss;
         else if (prop === 'wordSpacing') span.style.wordSpacing = value;
         else applyWeightToElement(span, value);
         targetText.parentNode?.insertBefore(span, targetText);
@@ -1889,6 +1917,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       (allSelected ? 'wholeDoc' : kind === 'letterSpacing' ? letterSpacingScope : wordSpacingScope);
 
     restoreSelection();
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+
     const sel = window.getSelection();
     const effectiveRange =
       sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
@@ -1901,17 +1931,35 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     }
 
     const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+    let arabicProtectedNotice = false;
 
     if (scope === 'wholeDoc') {
       allEditors.forEach((ed) => {
         if (kind === 'letterSpacing') {
-          ed.style.letterSpacing = cssVal;
+          const edDir = (ed.getAttribute('dir') || docState.direction || 'rtl').toLowerCase();
+          const hasArabic = isArabicTextPresent(ed.textContent || '');
+          if ((edDir === 'rtl' || hasArabic) && cleanVal !== 0) {
+            ed.style.letterSpacing = '0px';
+            arabicProtectedNotice = true;
+          } else {
+            ed.style.letterSpacing = cssVal;
+          }
         } else {
           ed.style.wordSpacing = cssVal;
         }
         ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
           if (el.style) {
-            if (kind === 'letterSpacing' && el.style.letterSpacing) el.style.letterSpacing = '';
+            if (kind === 'letterSpacing') {
+              const elDir = (el.getAttribute('dir') || el.closest('[dir]')?.getAttribute('dir') || docState.direction || 'rtl').toLowerCase();
+              const hasArabic = isArabicTextPresent(el.textContent || '');
+              if (elDir === 'rtl' || hasArabic) {
+                if (el.style.letterSpacing) el.style.letterSpacing = '0px';
+              } else if (cleanVal !== 0) {
+                el.style.letterSpacing = cssVal;
+              } else if (el.style.letterSpacing) {
+                el.style.letterSpacing = '';
+              }
+            }
             if (kind === 'wordSpacing' && el.style.wordSpacing) el.style.wordSpacing = '';
           }
         });
@@ -1919,9 +1967,10 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
       if (kind === 'letterSpacing') {
         const lsUnit: 'px' | 'em' = unit === 'em' ? 'em' : 'px';
-        setActiveCaretLetterSpacing({ value: cleanVal, unit: lsUnit });
+        const effectiveStored = arabicProtectedNotice ? 0 : cleanVal;
+        setActiveCaretLetterSpacing({ value: effectiveStored, unit: lsUnit });
         onUpdateDoc({
-          letterSpacing: cleanVal,
+          letterSpacing: effectiveStored,
           letterSpacingUnit: lsUnit,
           contentHtml: getFullDocHtml(),
         });
@@ -1938,8 +1987,18 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
       if (targetBlocks.length > 0) {
         targetBlocks.forEach((blk) => {
-          if (kind === 'letterSpacing') blk.style.letterSpacing = cssVal;
-          else blk.style.wordSpacing = cssVal;
+          if (kind === 'letterSpacing') {
+            const blkDir = (blk.getAttribute('dir') || blk.style.direction || docState.direction || 'rtl').toLowerCase();
+            const hasArabic = isArabicTextPresent(blk.textContent || '');
+            if ((blkDir === 'rtl' || hasArabic) && cleanVal !== 0) {
+              blk.style.letterSpacing = '0px';
+              arabicProtectedNotice = true;
+            } else {
+              blk.style.letterSpacing = cssVal;
+            }
+          } else {
+            blk.style.wordSpacing = cssVal;
+          }
           blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
             if (child.style) {
               if (kind === 'letterSpacing' && child.style.letterSpacing) child.style.letterSpacing = '';
@@ -1949,24 +2008,48 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         });
       } else {
         allEditors.forEach((ed) => {
-          if (kind === 'letterSpacing') ed.style.letterSpacing = cssVal;
-          else ed.style.wordSpacing = cssVal;
+          if (kind === 'letterSpacing') {
+            const hasArabic = isArabicTextPresent(ed.textContent || '');
+            if ((docState.direction !== 'ltr' || hasArabic) && cleanVal !== 0) {
+              ed.style.letterSpacing = '0px';
+              arabicProtectedNotice = true;
+            } else {
+              ed.style.letterSpacing = cssVal;
+            }
+          } else {
+            ed.style.wordSpacing = cssVal;
+          }
         });
       }
       if (kind === 'letterSpacing') {
-        setActiveCaretLetterSpacing({ value: cleanVal, unit: unit === 'em' ? 'em' : 'px' });
+        setActiveCaretLetterSpacing({
+          value: arabicProtectedNotice ? 0 : cleanVal,
+          unit: unit === 'em' ? 'em' : 'px',
+        });
       } else {
         setActiveCaretWordSpacing({ value: cleanVal, unit });
       }
       onUpdateDoc({ contentHtml: getFullDocHtml() });
     } else if (hasSelection && effectiveRange) {
+      const hasArabicSel = isArabicTextPresent(effectiveRange.toString());
+      if (kind === 'letterSpacing' && hasArabicSel && cleanVal !== 0) {
+        arabicProtectedNotice = true;
+      }
       applyInlineStyleToRange(effectiveRange, kind, cssVal);
       if (kind === 'letterSpacing') {
-        setActiveCaretLetterSpacing({ value: cleanVal, unit: unit === 'em' ? 'em' : 'px' });
+        setActiveCaretLetterSpacing({
+          value: arabicProtectedNotice ? 0 : cleanVal,
+          unit: unit === 'em' ? 'em' : 'px',
+        });
       } else {
         setActiveCaretWordSpacing({ value: cleanVal, unit });
       }
       onUpdateDoc({ contentHtml: getFullDocHtml() });
+    }
+
+    if (arabicProtectedNotice) {
+      setLineFitFeedback('تظل الحروف العربية عند 0px لحفظ الاتصال؛ استخدم «احتواء ضمن الأسطر» أو «الكشيدة».');
+      setTimeout(() => setLineFitFeedback(null), 3000);
     }
 
     const activeEditor =
@@ -1978,6 +2061,235 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     }
     dispatchReflow();
   };
+
+  // تطبيق ميزة «احتواء ضمن الأسطر / السطر المحدد» المرتبطة بحدود A4 (210×297mm)
+  const handleApplyLineFit = (params: {
+    scope: LineFitScope;
+    mode?: LineFitMode;
+    stepDelta?: number;
+    stepLevel?: number;
+    preset?: LineFitPreset;
+    kashidaLevelOverride?: KashidaLevel;
+    useKashidaOverride?: boolean;
+    reset?: boolean;
+  }) => {
+    restoreSelection();
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+
+    const sel = window.getSelection();
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const allSelected = isAllDocSelected();
+    const targetScope: LineFitScope = allSelected ? 'wholeDoc' : params.scope;
+    const targetMode = params.mode || lineFitMode;
+    const useK = params.useKashidaOverride ?? lineFitUseKashida;
+    const kLevel = params.kashidaLevelOverride ?? lineFitKashidaChoice;
+
+    const latestDoc = getLatestDocState ? getLatestDocState() : docState;
+    const metrics = resolveWordDocumentMetrics(latestDoc);
+
+    const res = applyA4LineFitToEditor({
+      mode: targetMode,
+      scope: targetScope,
+      stepDelta: params.stepDelta,
+      stepLevel: params.stepLevel,
+      preset: params.preset,
+      useSmartKashida: useK,
+      kashidaLevel: kLevel,
+      printableWidthPx: metrics.printableWidthPx,
+      range: effectiveRange,
+      reset: params.reset,
+    });
+
+    if (params.mode) setLineFitMode(params.mode);
+    if (params.kashidaLevelOverride !== undefined) setLineFitKashidaChoice(params.kashidaLevelOverride);
+    if (params.useKashidaOverride !== undefined) setLineFitUseKashida(params.useKashidaOverride);
+
+    if (res.applied) {
+      setLineFitStep(res.stepLevel);
+      setActiveCaretWordSpacing({ value: res.wordSpacingPx, unit: 'px' });
+      if (res.kashidaApplied !== 'none') {
+        setKashidaLevel(res.kashidaApplied);
+        setActiveAlign('justify');
+      } else if (params.reset) {
+        const st = getActiveParagraphAlignment();
+        setActiveAlign(st.alignment);
+        setKashidaLevel(st.kashidaLevel);
+      }
+      saveCurrentSelection();
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+      dispatchReflow();
+    }
+
+    setLineFitFeedback(res.message);
+    setTimeout(() => setLineFitFeedback(null), 2800);
+  };
+
+  const renderLineFitSection = (activeScope: 'selected' | 'paragraph' | 'wholeDoc') => (
+    <div className="pt-2 border-t border-sky-200/80 space-y-1.5 bg-sky-50/55 -mx-1 px-2 py-1.5 rounded-lg border border-sky-100">
+      <div className="flex items-center justify-between gap-1">
+        <span className="font-black text-sky-900 text-[10.5px] flex items-center gap-1">
+          <Sparkles className="w-3 h-3 text-amber-600 shrink-0" />
+          <span>احتواء ضمن الأسطر (A4)</span>
+        </span>
+        <button
+          type="button"
+          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+          onClick={() => handleApplyLineFit({ scope: activeScope, reset: true })}
+          className="text-[9.5px] font-bold text-rose-600 hover:underline cursor-pointer"
+        >
+          إلغاء الاحتواء
+        </button>
+      </div>
+
+      {/* اختيار الوضع: ضم وإعادة التدفق مقابل تمدد/انكماش الاحتواء */}
+      <div className="grid grid-cols-2 gap-1 bg-white/90 p-0.5 rounded-lg border border-sky-200/80 text-[9.5px] font-bold">
+        <button
+          type="button"
+          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+          onClick={() => handleApplyLineFit({ scope: activeScope, mode: 'reflow_pull', preset: 'auto' })}
+          className={`py-1 px-1 rounded text-center cursor-pointer transition ${
+            lineFitMode === 'reflow_pull'
+              ? 'bg-sky-700 text-white shadow-2xs'
+              : 'text-slate-700 hover:bg-sky-50'
+          }`}
+          title="سحب الأسطر الناقصة وتقليص الفراغات المتبقية"
+        >
+          ضم وإعادة التدفق
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+          onClick={() => handleApplyLineFit({ scope: activeScope, mode: 'fit_stretch_shrink', preset: 'auto' })}
+          className={`py-1 px-1 rounded text-center cursor-pointer transition ${
+            lineFitMode === 'fit_stretch_shrink'
+              ? 'bg-amber-600 text-white shadow-2xs'
+              : 'text-slate-700 hover:bg-amber-50'
+          }`}
+          title="تمدد بالكشيدة ومعايرة تباعد الكلمات لاستواء الحواف"
+        >
+          تمدد/انكماش الاحتواء
+        </button>
+      </div>
+
+      {/* تحكم سلس بالخطوة +/- */}
+      <div className="flex items-center justify-between gap-1">
+        <button
+          type="button"
+          onMouseDown={handleBtnMouseDown}
+          onClick={() => handleApplyLineFit({ scope: activeScope, mode: lineFitMode, stepDelta: -1 })}
+          className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[10px] font-black cursor-pointer"
+          title="تقليص / انكماش خطوة (-)"
+        >
+          − انكماش
+        </button>
+        <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-white border border-sky-200 text-sky-900">
+          {lineFitStep > 0 ? `+${lineFitStep}` : lineFitStep}
+        </span>
+        <button
+          type="button"
+          onMouseDown={handleBtnMouseDown}
+          onClick={() => handleApplyLineFit({ scope: activeScope, mode: lineFitMode, stepDelta: 1 })}
+          className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[10px] font-black cursor-pointer"
+          title="تمديد / توسيع خطوة (+)"
+        >
+          + تمدد
+        </button>
+      </div>
+
+      {/* اختصارات سريعة */}
+      <div className="grid grid-cols-4 gap-1 text-[9px] font-bold">
+        {[
+          { label: 'ضغط', preset: 'tight' as const, mode: 'reflow_pull' as const },
+          { label: 'تلقائي', preset: 'auto' as const, mode: lineFitMode },
+          { label: 'متوازن', preset: 'balanced' as const, mode: 'fit_stretch_shrink' as const },
+          { label: 'ملء السطر', preset: 'full' as const, mode: 'fit_stretch_shrink' as const },
+        ].map((item) => (
+          <button
+            key={item.label}
+            type="button"
+            onMouseDown={handleBtnMouseDown}
+            onClick={() =>
+              handleApplyLineFit({
+                scope: activeScope,
+                mode: item.mode,
+                preset: item.preset,
+              })
+            }
+            className="py-1 px-0.5 rounded border border-sky-200/90 bg-white hover:bg-sky-100/70 text-slate-800 cursor-pointer text-center"
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ربط الكشيدة الذكية */}
+      <div className="pt-1 border-t border-sky-200/60 space-y-1">
+        <label className="flex items-center justify-between text-[9.5px] font-bold text-slate-700 cursor-pointer">
+          <span>دمج الكشيدة الذكية أولاً</span>
+          <input
+            type="checkbox"
+            checked={lineFitUseKashida}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setLineFitUseKashida(checked);
+              handleApplyLineFit({
+                scope: activeScope,
+                mode: lineFitMode,
+                useKashidaOverride: checked,
+                kashidaLevelOverride: checked ? lineFitKashidaChoice : 'none',
+                stepLevel: lineFitStep,
+              });
+            }}
+            className="accent-amber-600 cursor-pointer"
+          />
+        </label>
+
+        {lineFitUseKashida && (
+          <div className="grid grid-cols-5 gap-0.5 text-[9px] font-bold">
+            {(
+              [
+                { id: 'none', label: 'إيقاف' },
+                { id: 'auto', label: 'تلقائي' },
+                { id: 'low', label: 'خفيف' },
+                { id: 'medium', label: 'متوسط' },
+                { id: 'high', label: 'موسّع' },
+              ] as const
+            ).map((kl) => (
+              <button
+                key={kl.id}
+                type="button"
+                onMouseDown={handleBtnMouseDown}
+                onClick={() => {
+                  setLineFitKashidaChoice(kl.id);
+                  handleApplyLineFit({
+                    scope: activeScope,
+                    mode: 'fit_stretch_shrink',
+                    kashidaLevelOverride: kl.id,
+                    useKashidaOverride: kl.id !== 'none',
+                    stepLevel: Math.max(1, lineFitStep),
+                  });
+                }}
+                className={`py-0.5 rounded border text-center cursor-pointer ${
+                  lineFitKashidaChoice === kl.id
+                    ? 'bg-amber-100 border-amber-400 text-amber-950'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {kl.label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {lineFitFeedback && (
+        <div className="text-[9.5px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-1 leading-snug">
+          {lineFitFeedback}
+        </div>
+      )}
+    </div>
+  );
 
   const [fontSizeScope, setFontSizeScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('selected');
 
@@ -3703,9 +4015,12 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         <AlignmentRibbon
           activeAlignment={activeAlign}
           activeKashida={kashidaLevel}
-          onBeforeAction={restoreSelection}
+          onBeforeAction={() => {
+            window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+            restoreSelection();
+          }}
           onAfterAction={saveCurrentSelection}
-            onAlignmentChange={(align, kashida) => {
+          onAlignmentChange={(align, kashida) => {
             setActiveAlign(align);
             setKashidaLevel(kashida);
             saveCurrentSelection();
@@ -3904,11 +4219,11 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             <div
               style={{
                 ...(dropdownCoords.top !== undefined
-                  ? { top: dropdownCoords.top }
+                  ? { top: dropdownCoords.top, maxHeight: '76vh', overflowY: 'auto' }
                   : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
-                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 260)),
+                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 284)),
               }}
-              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[250px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[274px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
               dir="rtl"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
@@ -4025,6 +4340,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   </button>
                 ))}
               </div>
+
+              {renderLineFitSection(wordSpacingScope)}
             </div>
           )}
         </div>
@@ -4053,11 +4370,11 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             <div
               style={{
                 ...(dropdownCoords.top !== undefined
-                  ? { top: dropdownCoords.top }
+                  ? { top: dropdownCoords.top, maxHeight: '76vh', overflowY: 'auto' }
                   : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
-                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 260)),
+                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 284)),
               }}
-              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[250px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[274px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
               dir="rtl"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
@@ -4177,6 +4494,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   </button>
                 ))}
               </div>
+
+              {renderLineFitSection(letterSpacingScope)}
             </div>
           )}
         </div>

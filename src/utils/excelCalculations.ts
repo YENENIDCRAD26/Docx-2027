@@ -1183,6 +1183,9 @@ export function normalizeHtmlFontFamilies(html: string): string {
 
 export function extractFontNamesFromHtml(html?: string): string[] {
   if (!html) return [];
+  const decodedHtml = html
+    .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'");
   const names = new Set<string>();
   const pushStack = (rawStack: string) => {
     // Strip any trailing attribute quote/tag artifact if unclosed style lacked semicolon
@@ -1201,22 +1204,17 @@ export function extractFontNamesFromHtml(html?: string): string[] {
     }
   };
 
-  // 1. Capture font-family inside double-quoted style="...font-family: 'Aref Ruqaa', serif;"
-  const dblQuoteStyleRegex = /font-family\s*:\s*([^;"}<>]+)/gi;
+  // 1. Capture font-family inside style attributes (handles quoted & unquoted font stacks)
+  const dblQuoteStyleRegex = /font-family\s*:\s*([^;<>]+)/gi;
   let match: RegExpExecArray | null;
-  while ((match = dblQuoteStyleRegex.exec(html)) !== null) {
-    pushStack(match[1]);
+  while ((match = dblQuoteStyleRegex.exec(decodedHtml)) !== null) {
+    const candidate = match[1].split(/["'](?=\s*(?:\/?>|\w+\s*=|;))/)[0];
+    pushStack(candidate);
   }
 
-  // 2. Capture font-family inside single-quoted style='...font-family: "Aref Ruqaa", serif;'
-  const sglQuoteStyleRegex = /font-family\s*:\s*([^;'}<>]+)/gi;
-  while ((match = sglQuoteStyleRegex.exec(html)) !== null) {
-    pushStack(match[1]);
-  }
-
-  // 3. Capture legacy <font face="...">
+  // 2. Capture legacy <font face="...">
   const fontFaceRegex = /<font[^>]*\sface=(['"])([^'"]+)\1/gi;
-  while ((match = fontFaceRegex.exec(html)) !== null) {
+  while ((match = fontFaceRegex.exec(decodedHtml)) !== null) {
     pushStack(match[2]);
   }
 

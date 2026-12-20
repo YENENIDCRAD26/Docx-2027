@@ -2341,7 +2341,11 @@ export default function App() {
     return (
       a.contentHtml === b.contentHtml &&
       a.headerText === b.headerText &&
-      a.footerText === b.footerText
+      a.footerText === b.footerText &&
+      a.wordSpacing === b.wordSpacing &&
+      a.wordSpacingUnit === b.wordSpacingUnit &&
+      a.letterSpacing === b.letterSpacing &&
+      a.letterSpacingUnit === b.letterSpacingUnit
     );
   }, []);
 
@@ -2374,6 +2378,10 @@ export default function App() {
             contentHtml: pendingSnap.contentHtml,
             headerText: pendingSnap.headerText,
             footerText: pendingSnap.footerText,
+            wordSpacing: pendingSnap.wordSpacing,
+            wordSpacingUnit: pendingSnap.wordSpacingUnit,
+            letterSpacing: pendingSnap.letterSpacing,
+            letterSpacingUnit: pendingSnap.letterSpacingUnit,
           };
           const nextRedo = [current, ...wordRedoStackRef.current].slice(0, 50);
           wordRedoStackRef.current = nextRedo;
@@ -2411,6 +2419,10 @@ export default function App() {
         contentHtml: previousState.contentHtml,
         headerText: previousState.headerText,
         footerText: previousState.footerText,
+        wordSpacing: previousState.wordSpacing,
+        wordSpacingUnit: previousState.wordSpacingUnit,
+        letterSpacing: previousState.letterSpacing,
+        letterSpacingUnit: previousState.letterSpacingUnit,
       };
       const nextRedo = [current, ...wordRedoStackRef.current].slice(0, 50);
       wordHistoryRef.current = currentHist;
@@ -2513,6 +2525,10 @@ export default function App() {
         contentHtml: nextState.contentHtml,
         headerText: nextState.headerText,
         footerText: nextState.footerText,
+        wordSpacing: nextState.wordSpacing,
+        wordSpacingUnit: nextState.wordSpacingUnit,
+        letterSpacing: nextState.letterSpacing,
+        letterSpacingUnit: nextState.letterSpacingUnit,
       };
       const nextHist = [...wordHistoryRef.current.slice(-49), current];
       wordHistoryRef.current = nextHist;
@@ -2603,7 +2619,7 @@ export default function App() {
             wordTypingHistoryTimerRef.current = null;
           }, 450);
         }
-      } else {
+      } else if (Date.now() >= suppressTypingHistoryUntilRef.current) {
         let baseHistory = wordHistoryRef.current;
         if (wordTypingHistoryTimerRef.current) {
           clearTimeout(wordTypingHistoryTimerRef.current);
@@ -2616,11 +2632,14 @@ export default function App() {
           wordSnapshotPendingRef.current = null;
           setHasPendingWordHistory(false);
         }
-        const nextHist = [...baseHistory.slice(-49), current];
-        wordHistoryRef.current = nextHist;
-        wordRedoStackRef.current = [];
-        setWordHistory(nextHist);
-        setWordRedoStack([]);
+        const topSnap = baseHistory[baseHistory.length - 1];
+        if (!topSnap || !areWordTextStatesEqual(topSnap, current)) {
+          const nextHist = [...baseHistory.slice(-49), current];
+          wordHistoryRef.current = nextHist;
+          wordRedoStackRef.current = [];
+          setWordHistory(nextHist);
+          setWordRedoStack([]);
+        }
       }
     }
 
@@ -5155,7 +5174,7 @@ export default function App() {
     });
   }, []);
 
-  // Push exactly ONE undo/redo snapshot before mutating a hyperlink in WordEditor
+  // Push exactly ONE undo/redo snapshot before mutating a hyperlink, spacing, kashida, or line-fit in WordEditor
   const pushSingleWordHyperlinkUndo = useCallback(() => {
     const currentWord = wordStateRef.current;
     let baseHistory = wordHistoryRef.current;
@@ -5164,16 +5183,32 @@ export default function App() {
       wordTypingHistoryTimerRef.current = null;
     }
     if (wordSnapshotPendingRef.current) {
-      baseHistory = [...baseHistory.slice(-49), wordSnapshotPendingRef.current];
+      if (!areWordTextStatesEqual(wordSnapshotPendingRef.current, currentWord)) {
+        baseHistory = [...baseHistory.slice(-49), wordSnapshotPendingRef.current];
+      }
       wordSnapshotPendingRef.current = null;
       setHasPendingWordHistory(false);
     }
-    const nextHist = [...baseHistory.slice(-49), currentWord];
-    wordHistoryRef.current = nextHist;
-    wordRedoStackRef.current = [];
-    setWordHistory(nextHist);
-    setWordRedoStack([]);
-  }, []);
+    const topSnap = baseHistory[baseHistory.length - 1];
+    if (!topSnap || !areWordTextStatesEqual(topSnap, currentWord)) {
+      const nextHist = [...baseHistory.slice(-49), currentWord];
+      wordHistoryRef.current = nextHist;
+      wordRedoStackRef.current = [];
+      setWordHistory(nextHist);
+      setWordRedoStack([]);
+    }
+    suppressTypingHistoryUntilRef.current = Date.now() + 900;
+  }, [areWordTextStatesEqual]);
+
+  useEffect(() => {
+    const onPrepareAtomicHistory = () => {
+      pushSingleWordHyperlinkUndo();
+    };
+    window.addEventListener('word-prepare-atomic-history', onPrepareAtomicHistory);
+    return () => {
+      window.removeEventListener('word-prepare-atomic-history', onPrepareAtomicHistory);
+    };
+  }, [pushSingleWordHyperlinkUndo]);
 
   const handleSaveHyperlink = useCallback((data: WordHyperlinkData, isEditing: boolean) => {
     pushSingleWordHyperlinkUndo();

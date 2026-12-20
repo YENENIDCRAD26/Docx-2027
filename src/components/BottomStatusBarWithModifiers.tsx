@@ -125,7 +125,7 @@ const getEstimatedFloatingDims = (hasPredictionBar: boolean, isTopBarHidden: boo
   const rowsHeight = vw >= 640 ? 150 : 138;
   const bottomBarHeight = 49;
   const topBarHeight = isTopBarHidden ? 0 : 38;
-  const predBarHeight = hasPredictionBar ? 32 : 0;
+  const predBarHeight = hasPredictionBar ? 28 : 0;
   const baseHeight = topBarHeight + predBarHeight + rowsHeight + bottomBarHeight + 6;
   const height = Math.min(baseHeight, Math.max(178, vh - 86));
   return { vw, vh, width, height };
@@ -518,6 +518,12 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
 
   const triggerShortcutAction = (action: string) => {
     playKeyClickSound('modifier', isSoundEnabled);
+    if (mode === 'word' && (action === 'undo' || action === 'redo')) {
+      const { targetEl } = resolveActiveEditableAndRange();
+      if (targetEl && targetEl.isContentEditable) {
+        dispatchWordVirtualSync(targetEl);
+      }
+    }
     if (mode === 'word' && EDITOR_SCOPED_WORD_ACTIONS.has(action)) {
       ensureEditableFocus();
     }
@@ -575,10 +581,13 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const [longPressPopup, setLongPressPopup] = useState<LongPressDiacriticPopupState | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
-  const longPressPointerStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const longPressPointerStartRef = useRef<{ x: number; y: number; pointerId: number; char?: string } | null>(null);
+  const arabicPointerHandledRef = useRef<{ pointerId: number; at: number } | null>(null);
+  const directPointerHandledRef = useRef<{ pointerId: number; at: number } | null>(null);
   const longPressPopupRef = useRef<LongPressDiacriticPopupState | null>(null);
   longPressPopupRef.current = longPressPopup;
   const handleVirtualKeyClickRef = useRef<(char: string) => void>(() => {});
+  const stopDeleteHoldRef = useRef<() => void>(() => {});
 
   const clearLongPressTimer = () => {
     if (longPressTimerRef.current !== null) {
@@ -590,6 +599,9 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   useEffect(() => {
     setLongPressPopup(null);
     clearLongPressTimer();
+    stopDeleteHoldRef.current();
+    longPressPointerStartRef.current = null;
+    longPressTriggeredRef.current = false;
   }, [keyboardLayer, showKeyboardTab]);
 
   useEffect(() => {
@@ -611,7 +623,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       if (!start || e.pointerId !== start.pointerId) return;
 
       if (longPressTimerRef.current !== null) {
-        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 16) {
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 18) {
           clearLongPressTimer();
           longPressPointerStartRef.current = null;
         }
@@ -628,6 +640,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     };
 
     const handleGlobalPointerUpOrCancel = (e: PointerEvent) => {
+      stopDeleteHoldRef.current();
       clearLongPressTimer();
       const start = longPressPointerStartRef.current;
       if (start && e.pointerId === start.pointerId) {
@@ -639,13 +652,28 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
           if (chosenIdx !== null && popup.variants[chosenIdx] !== undefined) {
             const chosenChar = popup.variants[chosenIdx];
             setLongPressPopup(null);
+            arabicPointerHandledRef.current = { pointerId: e.pointerId, at: performance.now() };
             handleVirtualKeyClickRef.current(chosenChar);
           }
           window.setTimeout(() => {
             longPressTriggeredRef.current = false;
           }, 80);
+        } else if (
+          e.type === 'pointerup' &&
+          !longPressTriggeredRef.current &&
+          !popup &&
+          start.char &&
+          Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 18
+        ) {
+          arabicPointerHandledRef.current = { pointerId: e.pointerId, at: performance.now() };
+          handleVirtualKeyClickRef.current(start.char);
         }
       }
+    };
+
+    const handleGlobalBlur = () => {
+      stopDeleteHoldRef.current();
+      clearLongPressTimer();
     };
 
     const handleOutsidePointerDown = (e: PointerEvent) => {
@@ -659,12 +687,15 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     window.addEventListener('pointermove', handleGlobalPointerMove, true);
     window.addEventListener('pointerup', handleGlobalPointerUpOrCancel, true);
     window.addEventListener('pointercancel', handleGlobalPointerUpOrCancel, true);
+    window.addEventListener('blur', handleGlobalBlur);
     window.addEventListener('pointerdown', handleOutsidePointerDown, true);
     return () => {
+      stopDeleteHoldRef.current();
       clearLongPressTimer();
       window.removeEventListener('pointermove', handleGlobalPointerMove, true);
       window.removeEventListener('pointerup', handleGlobalPointerUpOrCancel, true);
       window.removeEventListener('pointercancel', handleGlobalPointerUpOrCancel, true);
+      window.removeEventListener('blur', handleGlobalBlur);
       window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
     };
   }, []);
@@ -916,7 +947,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     } catch {}
   };
 
-  // حالة شريط التنبؤ بالكلمات أثناء الكتابة (يظهر أثناء الكتابة ويختفي تلقائياً عند الانتهاء)
+  // حالة شريط التنبؤ بالكلمات أثناء الكتابة (يظهر أثناء الكتابة ويختفي تلقائياً عند الانتهاء أو التجاهل)
   const [isPredictionBarEnabled, setIsPredictionBarEnabled] = useState(true);
   const [isActivelyTyping, setIsActivelyTyping] = useState(false);
   const typingIdleTimerRef = useRef<number | null>(null);
@@ -926,6 +957,8 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const [activeTypingPrefix, setActiveTypingPrefix] = useState('');
   const [typingSuggestions, setTypingSuggestions] = useState<TextSuggestion[]>([]);
   const [predictionDir, setPredictionDir] = useState<'rtl' | 'ltr'>('rtl');
+  const dismissedPredictionSigRef = useRef<string | null>(null);
+  const lastPredictionSigRef = useRef<string>('');
   const docContextCacheRef = useRef<{ textLen: number; updatedAt: number; cache: DocumentContextCache }>({
     textLen: -1,
     updatedAt: 0,
@@ -936,12 +969,48 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const [isClipboardPanelOpen, setIsClipboardPanelOpen] = useState(false);
   const [clipboardItems, setClipboardItems] = useState<ClipboardHistoryItem[]>(() => getClipboardHistory());
 
-  // مراجع قفل المنع الزمني (80ms Debounce / Lock Flag) لمنع التكرار التلقائي أو الازدواج لزر الحذف وزر الإدخال
+  // مراجع قفل المنع الزمني والحذف المستمر بالضغط المطوّل لزر الحذف وزر الإدخال
   const deleteLockUntilRef = useRef<number>(0);
   const isDeletingRef = useRef<boolean>(false);
+  const deleteHoldDelayTimerRef = useRef<number | null>(null);
+  const deleteRepeatIntervalRef = useRef<number | null>(null);
+  const deleteHoldActiveRef = useRef<boolean>(false);
+  const deleteRepeatCountRef = useRef<number>(0);
+  const deleteLastTargetElRef = useRef<HTMLElement | null>(null);
   const enterLockUntilRef = useRef<number>(0);
   const isEnteringRef = useRef<boolean>(false);
   const isRestoringFocusRef = useRef<boolean>(false);
+
+  const dispatchWordVirtualSync = (
+    targetEl: HTMLElement | null,
+    opts?: { isDelete?: boolean; forceRepaginate?: boolean }
+  ) => {
+    if (!targetEl || !targetEl.isConnected || !targetEl.isContentEditable) return;
+    try {
+      targetEl.dispatchEvent(
+        new CustomEvent('word-editor-virtual-action', {
+          bubbles: false,
+          cancelable: true,
+          detail: {
+            action: 'sync',
+            isDelete: Boolean(opts?.isDelete),
+            forceRepaginate: Boolean(opts?.forceRepaginate),
+          },
+        })
+      );
+    } catch {}
+  };
+
+  const clearDeleteHoldTimers = () => {
+    if (deleteHoldDelayTimerRef.current !== null) {
+      window.clearTimeout(deleteHoldDelayTimerRef.current);
+      deleteHoldDelayTimerRef.current = null;
+    }
+    if (deleteRepeatIntervalRef.current !== null) {
+      window.clearInterval(deleteRepeatIntervalRef.current);
+      deleteRepeatIntervalRef.current = null;
+    }
+  };
 
   const scheduleBookmarkSync = (host?: HTMLElement | null) => {
     if (bookmarkSyncTimerRef.current !== null) {
@@ -961,16 +1030,21 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     }, 85);
   };
 
-  const hidePredictionBarNow = () => {
+  const hidePredictionBarNow = (dismissCurrentContext = false) => {
     if (typingIdleTimerRef.current !== null) {
       window.clearTimeout(typingIdleTimerRef.current);
       typingIdleTimerRef.current = null;
+    }
+    if (dismissCurrentContext && lastPredictionSigRef.current) {
+      dismissedPredictionSigRef.current = lastPredictionSigRef.current;
+      setTypingSuggestions([]);
     }
     setIsActivelyTyping((prev) => (prev ? false : prev));
   };
 
   const markUserTypingActivity = (hideAfterMs = 2600) => {
     if (!isPredictionBarEnabled) return;
+    dismissedPredictionSigRef.current = null;
     setIsActivelyTyping((prev) => (prev ? prev : true));
     if (typingIdleTimerRef.current !== null) {
       window.clearTimeout(typingIdleTimerRef.current);
@@ -983,6 +1057,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
 
   useEffect(() => {
     return () => {
+      clearDeleteHoldTimers();
       if (typingIdleTimerRef.current !== null) {
         window.clearTimeout(typingIdleTimerRef.current);
       }
@@ -1406,12 +1481,20 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     targetEl: HTMLElement | null;
     range: Range | null;
     textBeforeCaret: string;
+    activeParagraphText: string;
     charAfterCaret: string;
     fullText: string;
   } => {
     const { targetEl, range } = resolveActiveEditableAndRange();
     if (!targetEl) {
-      return { targetEl: null, range: null, textBeforeCaret: '', charAfterCaret: '', fullText: '' };
+      return {
+        targetEl: null,
+        range: null,
+        textBeforeCaret: '',
+        activeParagraphText: '',
+        charAfterCaret: '',
+        fullText: '',
+      };
     }
 
     if (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA') {
@@ -1422,6 +1505,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         targetEl,
         range: null,
         textBeforeCaret: inputEl.value.slice(0, pos),
+        activeParagraphText: inputEl.value,
         charAfterCaret: inputEl.value.slice(end, end + 1),
         fullText: inputEl.value,
       };
@@ -1433,14 +1517,17 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         targetEl,
         range: null,
         textBeforeCaret: '',
+        activeParagraphText: '',
         charAfterCaret: '',
         fullText,
       };
     }
 
     let textBeforeCaret = '';
+    let activeParagraphText = '';
     try {
       const blockEl = getNearestEditableBlock(range.startContainer, targetEl);
+      activeParagraphText = blockEl.textContent || '';
       if (
         range.startContainer.nodeType === Node.TEXT_NODE &&
         blockEl.childNodes.length === 1 &&
@@ -1463,6 +1550,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     } catch {
       if (range.startContainer.nodeType === Node.TEXT_NODE) {
         textBeforeCaret = (range.startContainer.textContent || '').slice(0, range.startOffset);
+        activeParagraphText = range.startContainer.parentElement?.textContent || textBeforeCaret;
       }
     }
 
@@ -1475,6 +1563,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       targetEl,
       range,
       textBeforeCaret,
+      activeParagraphText,
       charAfterCaret,
       fullText,
     };
@@ -1485,7 +1574,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     const now = Date.now();
     const cacheMeta = docContextCacheRef.current;
     const shouldInspectFullDoc = forceDocRefresh || now - cacheMeta.updatedAt > 1500;
-    const { textBeforeCaret, fullText } = getCaretTextSnapshot(shouldInspectFullDoc);
+    const { textBeforeCaret, activeParagraphText, fullText } = getCaretTextSnapshot(shouldInspectFullDoc);
     if (shouldInspectFullDoc && (forceDocRefresh || Math.abs(fullText.length - cacheMeta.textLen) > 12 || now - cacheMeta.updatedAt > 1500)) {
       docContextCacheRef.current = {
         textLen: fullText.length,
@@ -1496,12 +1585,24 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
 
     const preferredLang: 'ar' | 'en' = keyboardLayer === 'letters' ? 'en' : 'ar';
     const ctx = extractTypingContext(textBeforeCaret, preferredLang);
+    const sig = `${ctx.detectedLang}:${ctx.prefix}:${ctx.prevWord}:${ctx.isAfterSpace ? '1' : '0'}`;
+    if (lastPredictionSigRef.current && lastPredictionSigRef.current !== sig) {
+      dismissedPredictionSigRef.current = null;
+    }
+    lastPredictionSigRef.current = sig;
+
     setActiveTypingPrefix((prev) => (prev === ctx.prefix ? prev : ctx.prefix));
     const nextDir: 'rtl' | 'ltr' = ctx.detectedLang === 'en' || ctx.prefix.startsWith('=') ? 'ltr' : 'rtl';
     setPredictionDir((prev) => (prev === nextDir ? prev : nextDir));
 
+    if (dismissedPredictionSigRef.current === sig) {
+      setTypingSuggestions([]);
+      return;
+    }
+
     const nextSuggestions = getContextualKeyboardSuggestions({
       textBeforeCaret,
+      activeParagraphText,
       preferredLang,
       mode,
       docContext: docContextCacheRef.current.cache,
@@ -1629,12 +1730,17 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     const snapshot = getCaretTextSnapshot();
     const preferredLang: 'ar' | 'en' = keyboardLayer === 'letters' ? 'en' : 'ar';
     const ctx = extractTypingContext(snapshot.textBeforeCaret, preferredLang);
-    const prefix = suggestion.actionType === 'insert-next' ? '' : ctx.prefix;
-    const needsSpace =
+    const prefix = suggestion.actionType === 'insert-next' || ctx.isNumericPrefix ? '' : ctx.prefix;
+    const needsLeadingSpace =
+      prefix.length === 0 &&
+      snapshot.textBeforeCaret.length > 0 &&
+      !/[\s\u00A0(\[{«"'ـ]$/.test(snapshot.textBeforeCaret);
+    const needsTrailingSpace =
       !suggestion.text.endsWith('(') &&
       !suggestion.text.endsWith('ـ') &&
-      !/^\s/.test(snapshot.charAfterCaret);
-    const textToInsert = suggestion.text + (needsSpace ? ' ' : '');
+      !/^[\s\u00A0)\]}»"',،؛.؟!:]/.test(snapshot.charAfterCaret);
+    const textToInsert =
+      (needsLeadingSpace ? ' ' : '') + suggestion.text + (needsTrailingSpace ? ' ' : '');
 
     if (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA') {
       const inputEl = targetEl as HTMLInputElement | HTMLTextAreaElement;
@@ -1676,6 +1782,25 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         sel.addRange(activeRange);
       }
 
+      // Unwrap any partial spellcheck-error span enclosing the caret so Arabic words never split into separate elements
+      const startAnchorEl =
+        activeRange.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (activeRange.startContainer as HTMLElement)
+          : activeRange.startContainer.parentElement;
+      const spellSpan = startAnchorEl?.closest?.('.spellcheck-error') as HTMLElement | null;
+      if (spellSpan && spellSpan.parentNode && targetEl.contains(spellSpan)) {
+        const spanText = spellSpan.textContent || '';
+        const spanCaretOffset = measureLogicalLenBefore(spellSpan, activeRange.startContainer, activeRange.startOffset);
+        const replacementTextNode = document.createTextNode(spanText);
+        spellSpan.parentNode.replaceChild(replacementTextNode, spellSpan);
+        const fixedR = document.createRange();
+        fixedR.setStart(replacementTextNode, Math.min(spanCaretOffset, replacementTextNode.length));
+        fixedR.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(fixedR);
+        activeRange = fixedR;
+      }
+
       if (prefix.length > 0) {
         let rangePositioned = false;
         const sc = activeRange.startContainer;
@@ -1695,7 +1820,6 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         }
 
         if (!rangePositioned) {
-          // Walk backwards through text nodes in current block to span split inline elements
           const blockEl = getNearestEditableBlock(sc, targetEl);
           const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT);
           const textNodes: Text[] = [];
@@ -1711,7 +1835,6 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
             caretNodeIdx = textNodes.indexOf(sc as Text);
             caretLocalOffset = so;
           } else {
-            // Find last text node located before (sc, so)
             for (let i = textNodes.length - 1; i >= 0; i--) {
               const cmpRange = document.createRange();
               cmpRange.setStart(textNodes[i], textNodes[i].length);
@@ -1767,28 +1890,38 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         activeRange.deleteContents();
         const textNode = document.createTextNode(textToInsert);
         activeRange.insertNode(textNode);
+        let mergedCaretNode: Text = textNode;
+        let mergedCaretOffset = textToInsert.length;
+        if (textNode.previousSibling && textNode.previousSibling.nodeType === Node.TEXT_NODE) {
+          const prevText = textNode.previousSibling as Text;
+          const prevLen = prevText.length;
+          prevText.appendData(textNode.data);
+          textNode.remove();
+          mergedCaretNode = prevText;
+          mergedCaretOffset = prevLen + textToInsert.length;
+        }
+        if (mergedCaretNode.nextSibling && mergedCaretNode.nextSibling.nodeType === Node.TEXT_NODE) {
+          const nextText = mergedCaretNode.nextSibling as Text;
+          mergedCaretNode.appendData(nextText.data);
+          nextText.remove();
+        }
         const nextRange = document.createRange();
-        nextRange.setStartAfter(textNode);
+        nextRange.setStart(mergedCaretNode, Math.min(mergedCaretOffset, mergedCaretNode.length));
         nextRange.collapse(true);
         sel.removeAllRanges();
         sel.addRange(nextRange);
-        targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+        dispatchEditableInput(targetEl, 'insertReplacementText');
       }
 
-      const selAfter = window.getSelection();
-      if (selAfter && selAfter.rangeCount > 0) {
-        try {
-          lastEditorRangeRef.current = selAfter.getRangeAt(0).cloneRange();
-          lastEditableElRef.current = targetEl;
-        } catch {
-          // ignore
-        }
-      }
+      syncRangeAndBookmark(targetEl);
+      dispatchWordVirtualSync(targetEl);
+      scrollCaretIntoViewAboveKeyboard(targetEl);
     }
 
+    dismissedPredictionSigRef.current = null;
     recordLearnedWord(suggestion.text);
-    markUserTypingActivity(2200);
-    requestAnimationFrame(() => refreshPredictionsRef.current(true));
+    markUserTypingActivity(2600);
+    refreshPredictionsRef.current(true);
   };
 
   const handlePasteClipboardItem = async (text: string) => {
@@ -2074,6 +2207,10 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         const cp = txt.codePointAt(offset - 2) ?? 0;
         if (cp > 0xffff) return 2;
       }
+      // Skip invisible zero-width joiners/BOM together with previous char so delete feels responsive without leaving orphan diacritics
+      if ((code === 0x200b || code === 0xfeff) && offset >= 2) {
+        return 2;
+      }
       // Arabic diacritics (Tashkeel \u064B-\u065F, \u0670, \u06D6-\u06ED) are 1 BMP unit and deleted individually first
       return 1;
     };
@@ -2181,6 +2318,150 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     }
 
     return false;
+  };
+
+  /**
+   * Bracket-safe & Tashkeel-safe backward word deletion:
+   * - Deletes one whole vocalized word cleanly (preserving diacritics on prior words).
+   * - Isolates brackets ()[]{}«» and punctuation so deleting a word never swallows adjacent brackets.
+   */
+  const performSmartBackwardWordDelete = (targetEl: HTMLElement, sel: Selection): boolean => {
+    if (!sel || sel.rangeCount === 0) return false;
+    const r = sel.getRangeAt(0);
+    if (!r.collapsed) {
+      r.deleteContents();
+      r.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return true;
+    }
+
+    const startEl =
+      r.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (r.startContainer as HTMLElement)
+        : r.startContainer.parentElement;
+    const enclosingBlock = startEl?.closest('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre') as HTMLElement | null;
+    const scopeRoot = enclosingBlock && targetEl.contains(enclosingBlock) ? enclosingBlock : targetEl;
+
+    const segments: Array<{ node: Text; availableLen: number }> = [];
+    const walker = document.createTreeWalker(scopeRoot, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, null);
+    let node: Node | null;
+    let sawBrRightBeforeCaret = false;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const tn = node as Text;
+        if (tn === r.startContainer) {
+          if (r.startOffset > 0) {
+            segments.push({ node: tn, availableLen: r.startOffset });
+            sawBrRightBeforeCaret = false;
+          }
+          break;
+        }
+        try {
+          const cmp = document.createRange();
+          cmp.setStartBefore(tn);
+          cmp.collapse(true);
+          if (cmp.compareBoundaryPoints(Range.START_TO_START, r) < 0) {
+            if ((tn.nodeValue || '').length > 0) {
+              segments.push({ node: tn, availableLen: tn.length });
+              sawBrRightBeforeCaret = false;
+            }
+          } else {
+            break;
+          }
+        } catch {
+          break;
+        }
+      } else if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === 'BR') {
+        try {
+          const cmp = document.createRange();
+          cmp.setStartAfter(node);
+          cmp.collapse(true);
+          if (cmp.compareBoundaryPoints(Range.START_TO_START, r) <= 0) {
+            sawBrRightBeforeCaret = true;
+          } else {
+            break;
+          }
+        } catch {}
+      }
+    }
+
+    if (segments.length === 0 || sawBrRightBeforeCaret) {
+      return performManualBackwardDelete(targetEl, sel);
+    }
+
+    const availableText = segments.map((s) => (s.node.nodeValue || '').slice(0, s.availableLen)).join('');
+    if (!availableText.length) {
+      return performManualBackwardDelete(targetEl, sel);
+    }
+
+    const BRACKET_OR_PUNCT_RE = /[()\[\]{}«»"'،؛.؟!:;+\-*/=%$#@~|\\<>]/;
+    const DIGIT_RE = /[0-9\u0660-\u0669\u06F0-\u06F9]/;
+    let idx = availableText.length;
+
+    while (idx > 0 && /[ \t\u00A0\u200B\uFEFF]/.test(availableText[idx - 1])) {
+      idx--;
+    }
+    if (idx > 0 && BRACKET_OR_PUNCT_RE.test(availableText[idx - 1])) {
+      idx--;
+    } else {
+      while (idx > 0) {
+        const ch = availableText[idx - 1];
+        if (/[ \t\u00A0]/.test(ch)) break;
+        if (BRACKET_OR_PUNCT_RE.test(ch)) {
+          const keepNumericSeparator =
+            (ch === '.' || ch === ',' || ch === '،' || ch === '٫' || ch === '٬') &&
+            idx >= 2 &&
+            DIGIT_RE.test(availableText[idx - 2]) &&
+            idx < availableText.length &&
+            DIGIT_RE.test(availableText[idx]);
+          if (!keepNumericSeparator) break;
+        }
+        idx--;
+      }
+    }
+
+    let remainingToDelete = availableText.length - idx;
+    if (remainingToDelete <= 0) {
+      return performManualBackwardDelete(targetEl, sel);
+    }
+
+    let caretNode: Node = scopeRoot;
+    let caretOffset = 0;
+
+    for (let i = segments.length - 1; i >= 0 && remainingToDelete > 0; i--) {
+      const seg = segments[i];
+      const delCount = Math.min(seg.availableLen, remainingToDelete);
+      const delStart = seg.availableLen - delCount;
+      seg.node.deleteData(delStart, delCount);
+      remainingToDelete -= delCount;
+
+      if (remainingToDelete === 0) {
+        if (seg.node.length > 0) {
+          caretNode = seg.node;
+          caretOffset = delStart;
+        } else {
+          const parent = seg.node.parentNode;
+          const nodeIdx = parent ? Array.from(parent.childNodes).indexOf(seg.node as ChildNode) : 0;
+          seg.node.remove();
+          if (parent && parent.nodeType === Node.ELEMENT_NODE) {
+            caretNode = parent;
+            caretOffset = Math.max(0, Math.min(nodeIdx, parent.childNodes.length));
+          }
+        }
+      } else if (seg.node.length === 0) {
+        seg.node.remove();
+      }
+    }
+
+    try {
+      const nextRange = document.createRange();
+      nextRange.setStart(caretNode, caretOffset);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    } catch {}
+    return true;
   };
 
   const insertCharacterAtCaret = (char: string): boolean => {
@@ -2313,17 +2594,18 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     }
   };
 
-  const handleVirtualDeleteClick = () => {
+  const handleVirtualDeleteClick = (options?: { fromRepeat?: boolean; forceWordDelete?: boolean }) => {
+    const fromRepeat = Boolean(options?.fromRepeat);
     const now = performance.now();
-    if (isDeletingRef.current || now < deleteLockUntilRef.current) {
+    if (isDeletingRef.current || (!fromRepeat && now < deleteLockUntilRef.current)) {
       return;
     }
     isDeletingRef.current = true;
-    deleteLockUntilRef.current = now + 80;
+    deleteLockUntilRef.current = now + (fromRepeat ? 30 : 45);
     playKeyClickSound('delete', isSoundEnabled);
 
     try {
-      const isCtrlDelete = ctrlActive || isPhysicalModifierActive.ctrl;
+      const isCtrlDelete = Boolean(options?.forceWordDelete) || ctrlActive || isPhysicalModifierActive.ctrl;
 
       if (mode === 'excel') {
         const activeEl = document.activeElement as HTMLElement | null;
@@ -2352,6 +2634,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       if (!targetEl) {
         return;
       }
+      deleteLastTargetElRef.current = targetEl;
 
       if (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA') {
         const inputEl = targetEl as HTMLInputElement | HTMLTextAreaElement;
@@ -2364,13 +2647,15 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         let delStart = start;
         if (start === end) {
           if (isCtrlDelete) {
-            // حذف الكلمة السابقة بالكامل
             let idx = start;
             while (idx > 0 && /\s/.test(inputEl.value[idx - 1])) idx--;
-            while (idx > 0 && !/\s/.test(inputEl.value[idx - 1])) idx--;
+            if (idx > 0 && /[()\[\]{}«»"'،؛.؟!:;+\-*/=%$#@~|\\<>]/.test(inputEl.value[idx - 1])) {
+              idx--;
+            } else {
+              while (idx > 0 && !/[\s()\[\]{}«»"'،؛.؟!:;+\-*/=%$#@~|\\<>]/.test(inputEl.value[idx - 1])) idx--;
+            }
             delStart = idx;
           } else {
-            // احترام الأزواج البديلة (Surrogate Pairs / Emoji) عند الحذف
             const prevUnit = start >= 2 ? inputEl.value.codePointAt(start - 2) : undefined;
             const step = prevUnit !== undefined && prevUnit > 0xffff ? 2 : 1;
             delStart = Math.max(0, start - step);
@@ -2390,7 +2675,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         dispatchEditableInput(inputEl, isCtrlDelete ? 'deleteWordBackward' : 'deleteContentBackward');
         inputEl.selectionStart = inputEl.selectionEnd = delStart;
         setHasActiveSelection(false);
-        if (isCtrlDelete && !isStickyMode) setCtrlActive(false);
+        if (ctrlActive && !isStickyMode && !fromRepeat) setCtrlActive(false);
         markUserTypingActivity(2500);
         requestAnimationFrame(() => refreshPredictionsRef.current(false));
         return;
@@ -2415,29 +2700,35 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         return;
       }
 
-      // CTRL + DELETE في contenteditable: حذف الكلمة السابقة بالكامل مباشرة دون beforeinput
+      // حذف كلمة كاملة عند تفعيل CTRL أو تسارع الحذف المستمر مع الحفاظ على التشكيل والأقواس
       if (isCtrlDelete && sel && sel.rangeCount > 0) {
         try {
-          const anySel = sel as Selection & {
-            modify?: (alter: string, direction: string, granularity: string) => void;
-          };
-          if (typeof anySel.modify === 'function') {
-            anySel.modify('extend', 'backward', 'word');
+          let handledBoundary = false;
+          try {
+            const rCheck = sel.getRangeAt(0);
+            const anchorEl =
+              rCheck.startContainer.nodeType === Node.ELEMENT_NODE
+                ? (rCheck.startContainer as HTMLElement)
+                : rCheck.startContainer.parentElement;
+            const blk = anchorEl?.closest('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre') as HTMLElement | null;
+            if (blk && measureLogicalLenBefore(blk, rCheck.startContainer, rCheck.startOffset) === 0) {
+              const virtualDelEv = new CustomEvent('word-editor-virtual-action', {
+                bubbles: false,
+                cancelable: true,
+                detail: { action: 'delete' },
+              });
+              handledBoundary = !targetEl.dispatchEvent(virtualDelEv);
+            }
+          } catch {}
+
+          if (!handledBoundary) {
+            performSmartBackwardWordDelete(targetEl, sel);
+            ensureEditableCaretIntegrity(targetEl);
+            dispatchEditableInput(targetEl, 'deleteWordBackward');
           }
-          if (sel.rangeCount > 0 && !sel.isCollapsed) {
-            const wr = sel.getRangeAt(0);
-            wr.deleteContents();
-            wr.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(wr);
-          } else {
-            performManualBackwardDelete(targetEl, sel);
-          }
-          ensureEditableCaretIntegrity(targetEl);
-          dispatchEditableInput(targetEl, 'deleteWordBackward');
           syncRangeAndBookmark(targetEl, true);
         } catch {}
-        if (!isStickyMode) setCtrlActive(false);
+        if (ctrlActive && !isStickyMode && !fromRepeat) setCtrlActive(false);
         setHasActiveSelection(false);
         markUserTypingActivity(2500);
         scrollCaretIntoViewAboveKeyboard(targetEl);
@@ -2445,7 +2736,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         return;
       }
 
-      // عند عدم وجود تحديد مسبق: تنفيذ الحذف البرمجي مباشرة عبر الجسر المخصص ثم البديل اليدوي دون keydown/beforeinput
+      // عند عدم وجود تحديد مسبق: تنفيذ الحذف البرمجي مباشرة عبر الجسر المخصص ثم البديل اليدوي
       syncRangeAndBookmark(targetEl, true);
       let handledByWordEditor = false;
       try {
@@ -2473,6 +2764,49 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     } finally {
       isDeletingRef.current = false;
     }
+  };
+
+  const stopDeleteHold = () => {
+    const wasActive = deleteHoldActiveRef.current;
+    deleteHoldActiveRef.current = false;
+    deleteRepeatCountRef.current = 0;
+    clearDeleteHoldTimers();
+    if (wasActive) {
+      const targetEl = deleteLastTargetElRef.current || resolveActiveEditableAndRange().targetEl;
+      if (targetEl && targetEl.isContentEditable) {
+        dispatchWordVirtualSync(targetEl, { isDelete: true });
+      }
+      deleteLastTargetElRef.current = null;
+    }
+  };
+  stopDeleteHoldRef.current = stopDeleteHold;
+
+  const startDeleteHold = () => {
+    clearDeleteHoldTimers();
+    deleteHoldActiveRef.current = true;
+    deleteRepeatCountRef.current = 0;
+    handleVirtualDeleteClick({ fromRepeat: false });
+
+    deleteHoldDelayTimerRef.current = window.setTimeout(() => {
+      deleteHoldDelayTimerRef.current = null;
+      if (!deleteHoldActiveRef.current) return;
+      deleteRepeatIntervalRef.current = window.setInterval(() => {
+        if (!deleteHoldActiveRef.current) {
+          clearDeleteHoldTimers();
+          return;
+        }
+        deleteRepeatCountRef.current += 1;
+        // Smooth char-by-char deletion initially, transitioning smoothly to word-by-word after sustained hold (every 2 ticks)
+        const isAcceleratedWordPhase = deleteRepeatCountRef.current > 14;
+        if (isAcceleratedWordPhase && deleteRepeatCountRef.current % 2 === 1) {
+          return;
+        }
+        handleVirtualDeleteClick({
+          fromRepeat: true,
+          forceWordDelete: isAcceleratedWordPhase,
+        });
+      }, 72);
+    }, 360);
   };
 
   const handleVirtualTabClick = () => {
@@ -2744,46 +3078,11 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     }
   };
 
-  const handleInsertSpace = (e: React.MouseEvent | React.TouchEvent) => {
-    e.preventDefault();
+  const handleInsertSpace = (e?: React.SyntheticEvent) => {
+    e?.preventDefault();
     playKeyClickSound('space', isSoundEnabled);
-
-    let selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) {
-      const targetEl = ensureEditableFocus();
-      if (targetEl && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA')) {
-        insertCharacterAtCaret(' ');
-        markUserTypingActivity(2200);
-        requestAnimationFrame(() => refreshPredictionsRef.current(false));
-        return;
-      }
-      selection = window.getSelection();
-    }
-    if (!selection || selection.rangeCount === 0) return;
-
-    const inserted = document.execCommand('insertText', false, ' ');
-    if (!inserted) {
-      const range = selection.getRangeAt(0);
-      range.deleteContents();
-      const spaceNode = document.createTextNode(' ');
-      range.insertNode(spaceNode);
-      range.setStartAfter(spaceNode);
-      range.setEndAfter(spaceNode);
-      selection.removeAllRanges();
-      selection.addRange(range);
-    }
-
-    const anchorEl =
-      selection.anchorNode?.nodeType === Node.ELEMENT_NODE
-        ? (selection.anchorNode as HTMLElement)
-        : selection.anchorNode?.parentElement;
-    const activePage = anchorEl?.closest('[contenteditable="true"]') as HTMLElement | null;
-    if (activePage) {
-      activePage.dispatchEvent(new Event('input', { bubbles: true }));
-      syncRangeAndBookmark(activePage, true);
-      scrollCaretIntoViewAboveKeyboard(activePage);
-    }
-    markUserTypingActivity(2200);
+    insertCharacterAtCaret(' ');
+    markUserTypingActivity(2400);
     schedulePredictionRefresh(false);
   };
 
@@ -3001,17 +3300,20 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       ? 'bg-slate-900 hover:bg-slate-800 active:bg-slate-700 text-white border-slate-500 border-b-[3px] border-b-black shadow-[0_2px_6px_rgba(0,0,0,0.6)]'
       : 'bg-white hover:bg-sky-50 active:bg-slate-200 text-slate-950 border-slate-400 border-b-[3px] border-b-slate-500 shadow-[0_2px_5px_rgba(15,23,42,0.18)]';
 
-    const isLettersOrArabicLayer = keyboardLayer === 'letters' || keyboardLayer === 'arabic';
-    const threeRowLayerSpec = THREE_ROW_LAYERS[keyboardLayer as ThreeRowLayerId];
-    const letterKeyButtonClass = isDark
-      ? 'flex-1 min-w-[38px] sm:min-w-[46px] h-[44px] sm:h-[48px] px-1.5 sm:px-2.5 bg-slate-900 hover:bg-slate-800 active:bg-blue-600 active:text-white active:scale-95 text-white rounded-lg font-extrabold text-[20px] sm:text-[22px] leading-none shadow-[0_2px_6px_rgba(0,0,0,0.65)] transition-all duration-75 cursor-pointer flex items-center justify-center shrink-0 border border-slate-500 border-b-[3px] border-b-black'
-      : 'flex-1 min-w-[38px] sm:min-w-[46px] h-[44px] sm:h-[48px] px-1.5 sm:px-2.5 bg-white hover:bg-sky-50 active:bg-blue-600 active:text-white active:scale-95 text-slate-950 rounded-lg font-extrabold text-[20px] sm:text-[22px] leading-none shadow-[0_2px_6px_rgba(15,23,42,0.22)] transition-all duration-75 cursor-pointer flex items-center justify-center shrink-0 border border-slate-400 border-b-[3px] border-b-slate-500';
-    const symbolThreeRowKeyClass = isDark
-      ? 'w-full min-w-[40px] h-[44px] sm:h-[48px] px-1 bg-slate-900 hover:bg-slate-800 active:bg-blue-600 active:text-white active:scale-95 text-white rounded-lg font-extrabold text-[17px] sm:text-[20px] leading-none shadow-[0_2px_6px_rgba(0,0,0,0.65)] transition-all duration-75 cursor-pointer flex items-center justify-center border border-slate-500 border-b-[3px] border-b-black'
-      : 'w-full min-w-[40px] h-[44px] sm:h-[48px] px-1 bg-white hover:bg-sky-50 active:bg-blue-600 active:text-white active:scale-95 text-slate-950 rounded-lg font-extrabold text-[17px] sm:text-[20px] leading-none shadow-[0_2px_6px_rgba(15,23,42,0.22)] transition-all duration-75 cursor-pointer flex items-center justify-center border border-slate-400 border-b-[3px] border-b-slate-500';
-
     const isPredictionBarVisible =
       !isClipboardPanelOpen && isPredictionBarEnabled && isActivelyTyping;
+    const isLettersOrArabicLayer = keyboardLayer === 'letters' || keyboardLayer === 'arabic';
+    const threeRowLayerSpec = THREE_ROW_LAYERS[keyboardLayer as ThreeRowLayerId];
+    const keyHeightClass = isPredictionBarVisible
+      ? 'h-[39px] sm:h-[43px]'
+      : 'h-[44px] sm:h-[48px]';
+    const letterKeyButtonClass = isDark
+      ? `flex-1 min-w-0 ${keyHeightClass} px-0.5 sm:px-2 bg-slate-900 hover:bg-slate-800 active:bg-blue-600 active:text-white active:scale-95 text-white rounded-lg font-extrabold text-[18px] sm:text-[21px] leading-none shadow-[0_2px_6px_rgba(0,0,0,0.65)] transition-all duration-75 cursor-pointer flex items-center justify-center border border-slate-500 border-b-[3px] border-b-black`
+      : `flex-1 min-w-0 ${keyHeightClass} px-0.5 sm:px-2 bg-white hover:bg-sky-50 active:bg-blue-600 active:text-white active:scale-95 text-slate-950 rounded-lg font-extrabold text-[18px] sm:text-[21px] leading-none shadow-[0_2px_6px_rgba(15,23,42,0.22)] transition-all duration-75 cursor-pointer flex items-center justify-center border border-slate-400 border-b-[3px] border-b-slate-500`;
+    const symbolThreeRowKeyClass = isDark
+      ? `w-full min-w-0 ${keyHeightClass} px-0.5 bg-slate-900 hover:bg-slate-800 active:bg-blue-600 active:text-white active:scale-95 text-white rounded-lg font-extrabold text-[16px] sm:text-[19px] leading-none shadow-[0_2px_6px_rgba(0,0,0,0.65)] transition-all duration-75 cursor-pointer flex items-center justify-center border border-slate-500 border-b-[3px] border-b-black`
+      : `w-full min-w-0 ${keyHeightClass} px-0.5 bg-white hover:bg-sky-50 active:bg-blue-600 active:text-white active:scale-95 text-slate-950 rounded-lg font-extrabold text-[16px] sm:text-[19px] leading-none shadow-[0_2px_6px_rgba(15,23,42,0.22)] transition-all duration-75 cursor-pointer flex items-center justify-center border border-slate-400 border-b-[3px] border-b-slate-500`;
+
     const isFloating = keyboardLayoutMode === 'floating';
     const floatingDims = getEstimatedFloatingDims(isPredictionBarVisible, isTopBarHidden);
     const clampedFloating = clampFloatingPos(
@@ -3022,15 +3324,8 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       isTopBarHidden ? 28 : 8
     );
 
-    const dockedStripHeight = isClipboardPanelOpen
-      ? isTopBarHidden
-        ? 'min(5.75cm, calc(100dvh - 1.0cm - 32px))'
-        : 'min(6.75cm, calc(100dvh - 1.0cm - 32px))'
-      : isPredictionBarVisible
-      ? isTopBarHidden
-        ? 'min(6.55cm, calc(100dvh - 1.0cm - 32px))'
-        : 'min(7.55cm, calc(100dvh - 1.0cm - 32px))'
-      : isTopBarHidden
+    // ثبات ارتفاع اللوحة المثبتة عند 6.75cm (أو 5.75cm عند إخفاء الشريط العلوي) كي لا تتعدى على صفحات A4
+    const dockedStripHeight = isTopBarHidden
       ? 'min(5.75cm, calc(100dvh - 1.0cm - 32px))'
       : 'min(6.75cm, calc(100dvh - 1.0cm - 32px))';
 
@@ -3043,12 +3338,12 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         : keyboardLayer === 'letters'
         ? 'EN'
         : keyboardLayer === 'numbers'
-        ? 'أرقام'
+        ? '123'
         : keyboardLayer === 'math'
-        ? 'رياضيات'
+        ? '∑'
         : keyboardLayer === 'shapes'
-        ? 'رموز'
-        : 'ترقيم';
+        ? '◆'
+        : '؟!';
 
     return (
       <>
@@ -3220,20 +3515,53 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
               <span>{isFloating ? 'عائمة' : 'مُثبّتة'}</span>
             </span>
 
-            <span
-              className={`inline-flex items-center px-1.5 h-[26px] rounded-md text-[10px] font-black shrink-0 border shadow-xs ${
-                isDark ? 'bg-indigo-950 border-indigo-600 text-indigo-100' : 'bg-indigo-50 border-indigo-300 text-indigo-900'
+            {/* زر تبديل اللغة EN/AR مباشرة إلى يمين زر TAB في اتجاه RTL */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-keyboard-lang-toggle="true"
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setIsClipboardPanelOpen(false);
+                cycleKeyboardLayer();
+                requestAnimationFrame(() => refreshPredictionsRef.current(false));
+              }}
+              onClick={(e) => {
+                if (e.detail !== 0) return;
+                setIsClipboardPanelOpen(false);
+                cycleKeyboardLayer();
+                requestAnimationFrame(() => refreshPredictionsRef.current(false));
+              }}
+              aria-label="EN/AR"
+              title="تبديل اللغة وتخطيط الحروف والتشكيل (عربي / EN / أرقام / رياضيات / رموز)"
+              className={`h-[28px] min-w-[66px] px-2 rounded-md border flex items-center justify-center gap-1 text-[10.5px] font-black transition active:scale-95 cursor-pointer shrink-0 whitespace-nowrap touch-manipulation select-none shadow-xs ${
+                isDark ? activeLayerMeta.badgeClassDark : activeLayerMeta.badgeClassLight
               }`}
             >
-              {activeLayerHumanLabel}
-            </span>
+              <span>EN/AR</span>
+              <span className="px-1 py-0.2 rounded bg-black/20 text-[9.5px] font-extrabold leading-tight">
+                {activeLayerHumanLabel}
+              </span>
+            </button>
 
-            {/* زر TAB بجانب حافظة النسخ والصوت مع محاذاة لليمين */}
+            {/* زر TAB يقع مباشرة إلى يسار زر EN/AR (أي EN/AR يمين TAB) */}
             <button
               type="button"
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={handleVirtualTabClick}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                handleVirtualTabClick();
+              }}
+              onClick={(e) => {
+                if (e.detail !== 0) return;
+                handleVirtualTabClick();
+              }}
               aria-label="TAB"
               title={
                 mode === 'excel'
@@ -3247,12 +3575,20 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
               TAB
             </button>
 
-            {/* زر Caps Lock المختصر (CAPL) بجوار زر TAB */}
+            {/* زر Caps Lock المختصر (CAPL) */}
             <button
               type="button"
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                playKeyClickSound('modifier', isSoundEnabled);
+                setIsCapsLock((prev) => !prev);
+              }}
+              onClick={(e) => {
+                if (e.detail !== 0) return;
                 playKeyClickSound('modifier', isSoundEnabled);
                 setIsCapsLock((prev) => !prev);
               }}
@@ -3440,12 +3776,12 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         </div>
         )}
 
-        {/* شريط التنبؤ بالكلمات والاقتراحات الفورية أثناء الكتابة (يظهر أثناء الكتابة ويختفي تلقائياً عند الانتهاء) */}
+        {/* شريط التنبؤ بالكلمات والاقتراحات الفورية الخفيف دون تعدي على صفحة A4 */}
         {isPredictionBarVisible && (
           <div
             dir={predictionDir}
             data-keyboard-prediction-bar="true"
-            className={`w-full flex items-center gap-1.5 px-2 shrink-0 ${
+            className={`w-full flex items-center gap-1 px-1.5 shrink-0 ${
               isTransparentGapsMode
                 ? 'bg-transparent border-0'
                 : isDark
@@ -3453,9 +3789,9 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                 : 'bg-gradient-to-b from-sky-50 via-sky-100/85 to-blue-100/75 border-b border-sky-200/90'
             }`}
             style={{
-              height: '0.85cm',
-              minHeight: '0.85cm',
-              maxHeight: '0.85cm',
+              height: '28px',
+              minHeight: '28px',
+              maxHeight: '28px',
               ...(isTransparentGapsMode ? { backgroundColor: 'transparent' } : {}),
             }}
           >
@@ -3463,21 +3799,31 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
               type="button"
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => hidePredictionBarNow()}
-              title="إخفاء شريط التنبؤ الآن"
-              className={`shrink-0 h-[23px] px-2 rounded-lg border flex items-center gap-1 text-[10.5px] font-bold transition cursor-pointer shadow-xs ${
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                hidePredictionBarNow(true);
+              }}
+              onClick={(e) => {
+                if (e.detail !== 0) return;
+                hidePredictionBarNow(true);
+              }}
+              title="تجاهل اقتراحات هذه الكلمة"
+              className={`shrink-0 h-[21px] px-1.5 rounded-md border flex items-center gap-1 text-[10px] font-bold transition cursor-pointer shadow-xs touch-manipulation select-none ${
                 isDark
-                  ? 'bg-amber-900 border-amber-500 text-amber-100'
+                  ? 'bg-amber-900/90 border-amber-500 text-amber-100'
                   : 'bg-amber-100 border-amber-400 text-amber-950'
               }`}
+              style={{ letterSpacing: '0px' }}
             >
-              <Sparkles className="w-3 h-3 shrink-0" />
-              <span className="whitespace-nowrap">
+              <Sparkles className="w-2.5 h-2.5 shrink-0" />
+              <span className="whitespace-nowrap max-w-[78px] truncate">
                 {activeTypingPrefix ? activeTypingPrefix : 'تنبؤ'}
               </span>
             </button>
 
-            <div className="flex-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none touch-pan-x py-0.5">
+            <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto scrollbar-none touch-pan-x">
               {typingSuggestions.length > 0 ? (
                 typingSuggestions.map((s, idx) => {
                   const isTop = idx === 0;
@@ -3487,7 +3833,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                       {idx > 0 && !isTransparentGapsMode && (
                         <span
                           aria-hidden="true"
-                          className={`w-px h-3.5 shrink-0 ${isDark ? 'bg-slate-700' : 'bg-sky-300/70'}`}
+                          className={`w-px h-3 shrink-0 ${isDark ? 'bg-slate-700' : 'bg-sky-300/70'}`}
                         />
                       )}
                       <button
@@ -3495,8 +3841,18 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                         tabIndex={-1}
                         dir={isFormula ? 'ltr' : predictionDir}
                         onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => applyPredictedSuggestion(s)}
-                        className={`shrink-0 h-[24px] px-2.5 rounded-lg border text-[12px] leading-none flex items-center justify-center whitespace-nowrap transition-all duration-100 cursor-pointer active:scale-95 shadow-xs ${
+                        onPointerDown={(e) => {
+                          if (e.pointerType === 'mouse' && e.button !== 0) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          applyPredictedSuggestion(s);
+                        }}
+                        onClick={(e) => {
+                          if (e.detail !== 0) return;
+                          applyPredictedSuggestion(s);
+                        }}
+                        style={{ letterSpacing: '0px', unicodeBidi: 'plaintext' }}
+                        className={`shrink-0 h-[22px] px-2 rounded-md border text-[11.5px] leading-none flex items-center justify-center whitespace-nowrap transition-all duration-75 cursor-pointer active:scale-95 touch-manipulation select-none shadow-xs ${
                           isFormula
                             ? isDark
                               ? 'font-mono bg-emerald-950 border-emerald-500 text-emerald-100 font-bold'
@@ -3517,7 +3873,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                 })
               ) : (
                 <span
-                  className={`text-[11px] px-2 py-0.5 rounded-md whitespace-nowrap ${
+                  className={`text-[10.5px] px-2 py-0.5 rounded-md whitespace-nowrap ${
                     isTransparentGapsMode
                       ? isDark
                         ? 'bg-slate-900 border border-slate-600 text-slate-200'
@@ -3527,10 +3883,35 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                       : 'text-slate-500'
                   }`}
                 >
-                  ابدأ بالكتابة لعرض اقتراحات الكلمات...
+                  اقتراحات تلقائية فورية...
                 </span>
               )}
             </div>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                hidePredictionBarNow(true);
+              }}
+              onClick={(e) => {
+                if (e.detail !== 0) return;
+                hidePredictionBarNow(true);
+              }}
+              aria-label="إغلاق شريط التنبؤ"
+              title="إغلاق شريط التنبؤ للسياق الحالي"
+              className={`shrink-0 w-[21px] h-[21px] rounded-md border flex items-center justify-center transition cursor-pointer touch-manipulation select-none ${
+                isDark
+                  ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-300'
+                  : 'bg-white/90 hover:bg-slate-100 border-slate-300 text-slate-600'
+              }`}
+            >
+              <X className="w-3 h-3" />
+            </button>
           </div>
         )}
 
@@ -3717,34 +4098,43 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
           <>
           <div
             data-keyboard-rows-container="true"
-            className={`w-full min-h-0 flex flex-col m-0 scroll-smooth touch-pan-x touch-pan-y overscroll-contain bg-transparent ${
-              isFloating ? 'flex-initial pt-[3px] pb-0 gap-[3px]' : 'flex-1 py-0.5 gap-1'
+            className={`w-full min-h-0 flex flex-col justify-evenly m-0 overscroll-contain bg-transparent ${
+              isFloating ? 'flex-initial pt-[3px] pb-0 gap-[3px]' : 'flex-1 py-0.5 gap-[3px]'
             }`}
             style={{
-              overflowY: 'auto',
-              overflowX: 'auto',
-              WebkitOverflowScrolling: 'touch',
+              overflowY: 'hidden',
+              overflowX: 'hidden',
               backgroundColor: 'transparent',
             }}
           >
-            {threeRowLayerSpec.rows.map((rowSpec, rowIdx) => (
+            {threeRowLayerSpec.rows.map((rowSpec, rowIdx) => {
+              const englishStaggerPadding =
+                keyboardLayer === 'letters'
+                  ? rowIdx === 1
+                    ? 'px-4 sm:px-7'
+                    : rowIdx === 2
+                    ? 'px-8 sm:px-14'
+                    : 'px-1'
+                  : isTransparentGapsMode
+                  ? 'px-1.5'
+                  : 'px-1';
+              return (
               <div
                 key={`${keyboardLayer}-row-${rowIdx}`}
                 dir={rowSpec.dir}
                 className={
                   isLettersOrArabicLayer
-                    ? `min-w-max w-full flex items-center flex-nowrap shrink-0 m-0 ${
-                        isFloating ? 'py-0' : 'py-0.5'
-                      } ${isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'} bg-transparent`
-                    : `min-w-max w-full grid items-center shrink-0 m-0 ${
-                        isFloating ? 'py-0' : 'py-0.5'
-                      } ${isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'} bg-transparent`
+                    ? `w-full flex items-center justify-center flex-nowrap shrink-0 m-0 ${
+                        isFloating ? 'py-0' : 'py-0'
+                      } ${isTransparentGapsMode ? 'gap-1 sm:gap-1.5' : 'gap-[3px] sm:gap-1'} ${englishStaggerPadding} bg-transparent`
+                    : `w-full grid items-center shrink-0 m-0 ${
+                        isFloating ? 'py-0' : 'py-0'
+                      } ${isTransparentGapsMode ? 'gap-1 sm:gap-1.5 px-1.5' : 'gap-[3px] sm:gap-1 px-1'} bg-transparent`
                 }
                 style={{
                   ...(isLettersOrArabicLayer
                     ? {}
-                    : { gridTemplateColumns: `repeat(${rowSpec.keys.length}, minmax(40px, 1fr))` }),
-                  ...(isFloating ? {} : { minHeight: '46px' }),
+                    : { gridTemplateColumns: `repeat(${rowSpec.keys.length}, minmax(0, 1fr))` }),
                   boxSizing: 'border-box',
                   backgroundColor: 'transparent',
                 }}
@@ -3757,7 +4147,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                       : ch;
                   const longPressVariants =
                     keyboardLayer === 'arabic' ? getArabicLongPressVariants(displayChar) : null;
-                  const shortcutHint = (ctrlActive || isPhysicalModifierActive.ctrl)
+                  const shortcutHint = effectiveCtrl
                     ? AndroidShortcutEngine.getShortcutHintForChar(displayChar)
                     : null;
                   const dualLangHint = getDualLanguageMirrorChar(keyboardLayer, ch);
@@ -3770,15 +4160,22 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                       onMouseDown={(e) => e.preventDefault()}
                       onContextMenu={(e) => e.preventDefault()}
                       onPointerDown={(e) => {
-                        if (!longPressVariants || ctrlActive || isPhysicalModifierActive.ctrl) return;
                         if (e.pointerType === 'mouse' && e.button !== 0) return;
                         e.preventDefault();
+                        e.stopPropagation();
+                        if (!longPressVariants || effectiveCtrl) {
+                          directPointerHandledRef.current = { pointerId: e.pointerId, at: performance.now() };
+                          if (longPressPopup) setLongPressPopup(null);
+                          handleVirtualKeyClick(displayChar);
+                          return;
+                        }
                         longPressTriggeredRef.current = false;
                         const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
                         longPressPointerStartRef.current = {
                           x: e.clientX,
                           y: e.clientY,
                           pointerId: e.pointerId,
+                          char: displayChar,
                         };
                         clearLongPressTimer();
                         longPressTimerRef.current = window.setTimeout(() => {
@@ -3798,11 +4195,19 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                             },
                             activeIndex: null,
                           });
-                        }, 350);
+                        }, 340);
                       }}
-                      onClick={() => {
+                      onClick={(e) => {
                         if (longPressTriggeredRef.current) {
                           longPressTriggeredRef.current = false;
+                          return;
+                        }
+                        const now = performance.now();
+                        if (
+                          e.detail !== 0 &&
+                          ((arabicPointerHandledRef.current && now - arabicPointerHandledRef.current.at < 450) ||
+                            (directPointerHandledRef.current && now - directPointerHandledRef.current.at < 450))
+                        ) {
                           return;
                         }
                         if (longPressPopup) {
@@ -3811,6 +4216,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                         handleVirtualKeyClick(displayChar);
                       }}
                       aria-label={isTatweelKey ? 'تطويل الحرف' : undefined}
+                      style={{ letterSpacing: '0px' }}
                       className={`${isLettersOrArabicLayer ? letterKeyButtonClass : symbolThreeRowKeyClass} select-none touch-manipulation ${
                         shortcutHint
                           ? 'ring-2 ring-amber-400 bg-amber-950 text-amber-200 border-amber-400 shadow-sm'
@@ -3829,7 +4235,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                       <div className="relative flex flex-col items-center justify-center w-full h-full">
                         {longPressVariants && !shortcutHint && (
                           <span
-                            className={`absolute top-1 left-1 w-1.5 h-1.5 rounded-full ${
+                            className={`hidden sm:block absolute top-1 left-1 w-1 h-1 rounded-full ${
                               isDark ? 'bg-slate-400' : 'bg-slate-400'
                             }`}
                           />
@@ -3838,7 +4244,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                           <span
                             aria-hidden="true"
                             data-dual-lang-hint={dualLangHint}
-                            className={`absolute top-[2px] right-[4px] text-[9.5px] sm:text-[10.5px] font-bold leading-none pointer-events-none select-none ${
+                            className={`hidden sm:inline absolute top-[2px] right-[3px] text-[9px] font-bold leading-none pointer-events-none select-none ${
                               isDark ? 'text-slate-400/85' : 'text-slate-500/90'
                             }`}
                           >
@@ -3847,15 +4253,18 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                         )}
                         {isTatweelKey ? (
                           <div className="flex flex-col items-center justify-center leading-none">
-                            <span className="text-[19px] sm:text-[21px] font-extrabold leading-none inline-block scale-x-150">
+                            <span className="text-[17px] sm:text-[20px] font-extrabold leading-none inline-block scale-x-125">
                               ـ
                             </span>
-                            <span className="text-[8px] sm:text-[8.5px] font-bold opacity-80 leading-none mt-1">
+                            <span className="text-[7.5px] sm:text-[8.5px] font-bold opacity-80 leading-none mt-0.5">
                               تطويل
                             </span>
                           </div>
                         ) : (
-                          <span className={`${isLettersOrArabicLayer ? 'text-[20px] sm:text-[22px]' : 'text-[17px] sm:text-[20px]'} font-extrabold leading-none`}>
+                          <span
+                            style={{ letterSpacing: '0px' }}
+                            className={`${isLettersOrArabicLayer ? 'text-[18px] sm:text-[21px]' : 'text-[15px] sm:text-[19px]'} font-extrabold leading-none`}
+                          >
                             {displayChar}
                           </span>
                         )}
@@ -3869,34 +4278,62 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                   );
                 })}
               </div>
-            ))}
+              );
+            })}
 
           </div>
 
-            {/* الشريط السفلي للكيبورد: ENTER، المسافة، CTRL، SHIFT، ALT، EN/AR، DELETE */}
+            {/* الشريط السفلي للكيبورد من اليسار إلى اليمين: [SHIFT] ← [ENTER] ← [مسافة / SPACE] ← [ALT] ← [CTRL] ← [DELETE] */}
             <div
               dir="ltr"
               data-keyboard-bottom-bar="true"
-              className={`w-full flex items-center justify-start flex-nowrap ${
+              className={`w-full flex items-center justify-between flex-nowrap ${
                 isFloating
-                  ? `h-[49px] min-h-[49px] pt-[3px] pb-[3px] bg-transparent border-0 ${
-                      isTransparentGapsMode ? 'gap-2 px-2' : 'gap-1.5 px-1.5'
+                  ? `h-[46px] min-h-[46px] pt-[3px] pb-[3px] bg-transparent border-0 ${
+                      isTransparentGapsMode ? 'gap-1.5 px-1.5' : 'gap-1 px-1.5'
                     }`
-                  : `h-[50px] min-h-[50px] py-1 ${
+                  : `h-[48px] min-h-[48px] py-1 ${
                       isTransparentGapsMode
-                        ? 'gap-2 px-2 bg-transparent border-0'
+                        ? 'gap-1.5 px-1.5 bg-transparent border-0'
                         : isDark
-                        ? 'gap-1.5 px-2 border-t border-slate-700/80 bg-slate-950/45'
-                        : 'gap-1.5 px-2 border-t border-sky-200/90 bg-white/55'
+                        ? 'gap-1 sm:gap-1.5 px-1.5 sm:px-2 border-t border-slate-700/80 bg-slate-950/45'
+                        : 'gap-1 sm:gap-1.5 px-1.5 sm:px-2 border-t border-sky-200/90 bg-white/55'
                     }`
-              } shrink-0 overflow-x-auto scroll-smooth touch-pan-x scrollbar-none`}
+              } shrink-0 overflow-hidden`}
               style={{
-                WebkitOverflowScrolling: 'touch',
                 boxSizing: 'border-box',
                 ...(isTransparentGapsMode || isFloating ? { backgroundColor: 'transparent' } : {}),
               }}
             >
-              {/* 1- ENTER (في الموضع السابق لزر المسافة) */}
+              {/* 1- SHIFT */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setShiftActive((prev) => !prev);
+                }}
+                onClick={(e) => {
+                  if (e.detail !== 0) return;
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setShiftActive((prev) => !prev);
+                }}
+                aria-pressed={effectiveShift}
+                aria-label="SHIFT"
+                className={`min-w-[46px] sm:min-w-[66px] flex items-center justify-center whitespace-nowrap px-1.5 sm:px-2.5 h-full rounded-lg font-extrabold text-[11px] sm:text-[12.5px] transition-all duration-75 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
+                  effectiveShift
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 ring-2 ring-emerald-300/80 shadow-md font-black'
+                    : controlBtnBase
+                }`}
+              >
+                SHIFT
+              </button>
+
+              {/* 2- ENTER */}
               <button
                 type="button"
                 tabIndex={-1}
@@ -3907,7 +4344,11 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                   e.stopPropagation();
                   handleVirtualEnterClick();
                 }}
-                aria-label="إدخال"
+                onClick={(e) => {
+                  if (e.detail !== 0) return;
+                  handleVirtualEnterClick();
+                }}
+                aria-label="ENTER"
                 title={
                   mode === 'excel'
                     ? altActive
@@ -3921,121 +4362,23 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                     ? 'فاصل أسطر مرن (Shift+Enter)'
                     : 'فقرة جديدة (Enter)'
                 }
-                className={`min-w-[78px] sm:min-w-[86px] flex items-center justify-center gap-1 whitespace-nowrap px-3 h-full border rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 cursor-pointer shrink-0 active:scale-95 touch-manipulation select-none ${
+                className={`min-w-[58px] sm:min-w-[82px] flex items-center justify-center gap-1 whitespace-nowrap px-2 sm:px-3 h-full border rounded-lg font-extrabold text-[11px] sm:text-[12.5px] transition-all duration-75 cursor-pointer shrink-0 active:scale-95 touch-manipulation select-none ${
                   effectiveCtrl && mode === 'word'
                     ? 'bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-slate-950 border-amber-400 font-black shadow-sm'
                     : 'bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white border-blue-500 border-b-2 border-b-blue-900 shadow-sm'
                 }`}
               >
-                <CornerDownLeft className="w-4 h-4 shrink-0" />
+                <CornerDownLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>
                   {effectiveCtrl && mode === 'word'
-                    ? 'فاصل صفحة'
+                    ? 'فاصل'
                     : effectiveShift && mode === 'word'
-                    ? 'سطر مرن'
+                    ? 'مرن'
                     : 'ENTER'}
                 </span>
               </button>
 
-              {/* 2- المسافة (في الموضع السابق لزر ENTER) */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={handleInsertSpace}
-                onTouchStart={(e) => {
-                  e.stopPropagation();
-                }}
-                aria-label="مسافة"
-                title="إدراج مسافة (Space)"
-                className={`flex-1 min-w-[96px] sm:min-w-[120px] px-4 h-full flex items-center justify-center whitespace-nowrap shrink-0 cursor-pointer rounded-lg text-[13px] font-extrabold border transition-all duration-75 active:scale-95 touch-manipulation select-none shadow-xs ${
-                  isDark
-                    ? 'bg-slate-700 hover:bg-slate-600 active:bg-slate-500 text-white border-slate-500 border-b-2 border-b-black'
-                    : 'bg-white hover:bg-sky-50 active:bg-slate-200 text-slate-900 border-slate-300 border-b-2 border-b-slate-400'
-                }`}
-              >
-                مسافة ␣
-              </button>
-
-              {/* 3- CTRL */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setCtrlActive((prev) => !prev);
-                }}
-                aria-pressed={effectiveCtrl}
-                className={`min-w-[58px] sm:min-w-[64px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  effectiveCtrl
-                    ? 'bg-amber-500 text-slate-950 border-amber-300 ring-2 ring-amber-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                CTRL
-              </button>
-
-              {/* 4- SHIFT */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setShiftActive((prev) => !prev);
-                }}
-                aria-pressed={effectiveShift}
-                className={`min-w-[62px] sm:min-w-[68px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  effectiveShift
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 ring-2 ring-emerald-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                SHIFT
-              </button>
-
-              {/* 5- ALT */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  playKeyClickSound('modifier', isSoundEnabled);
-                  setAltActive((prev) => !prev);
-                }}
-                aria-pressed={effectiveAlt}
-                className={`min-w-[54px] sm:min-w-[60px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
-                  effectiveAlt
-                    ? 'bg-sky-500 text-slate-950 border-sky-300 ring-2 ring-sky-300/80 shadow-md font-black'
-                    : controlBtnBase
-                }`}
-              >
-                ALT
-              </button>
-
-              {/* 6- EN/AR */}
-              <button
-                type="button"
-                tabIndex={-1}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setIsClipboardPanelOpen(false);
-                  cycleKeyboardLayer();
-                }}
-                aria-label="EN/AR"
-                className={`min-w-[66px] sm:min-w-[74px] flex items-center justify-center whitespace-nowrap px-2.5 h-full rounded-lg font-extrabold text-[12px] sm:text-[12.5px] leading-none transition-all duration-100 active:scale-95 cursor-pointer shrink-0 border shadow-xs touch-manipulation select-none ${
-                  isDark ? activeLayerMeta.badgeClassDark : activeLayerMeta.badgeClassLight
-                }`}
-                title="تبديل اللغة والطبقة (EN / AR / أرقام / رياضيات / رموز)"
-              >
-                <span>
-                  {keyboardLayer === 'letters' || keyboardLayer === 'arabic'
-                    ? 'EN/AR'
-                    : activeLayerMeta.label}
-                </span>
-              </button>
-
-              {/* 7- DELETE (مباشرة بعد زر EN/AR) */}
+              {/* 3- مسافة / SPACE (الأعرض والأسهل للمس) */}
               <button
                 type="button"
                 tabIndex={-1}
@@ -4044,9 +4387,98 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                   if (e.pointerType === 'mouse' && e.button !== 0) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  handleVirtualDeleteClick();
+                  handleInsertSpace(e);
                 }}
-                aria-label="حذف"
+                onClick={(e) => {
+                  if (e.detail !== 0) return;
+                  handleInsertSpace(e);
+                }}
+                aria-label="مسافة"
+                title="إدراج مسافة (Space)"
+                className={`flex-1 min-w-[88px] sm:min-w-[156px] px-3 sm:px-5 h-full flex items-center justify-center whitespace-nowrap cursor-pointer rounded-lg text-[12.5px] sm:text-[13.5px] font-extrabold border transition-all duration-75 active:scale-95 touch-manipulation select-none shadow-xs ${
+                  isDark
+                    ? 'bg-slate-700 hover:bg-slate-600 active:bg-slate-500 text-white border-slate-500 border-b-2 border-b-black'
+                    : 'bg-white hover:bg-sky-50 active:bg-slate-200 text-slate-900 border-slate-300 border-b-2 border-b-slate-400'
+                }`}
+              >
+                مسافة ␣
+              </button>
+
+              {/* 4- ALT */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setAltActive((prev) => !prev);
+                }}
+                onClick={(e) => {
+                  if (e.detail !== 0) return;
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setAltActive((prev) => !prev);
+                }}
+                aria-pressed={effectiveAlt}
+                aria-label="ALT"
+                className={`min-w-[40px] sm:min-w-[56px] flex items-center justify-center whitespace-nowrap px-1.5 sm:px-2.5 h-full rounded-lg font-extrabold text-[11px] sm:text-[12.5px] transition-all duration-75 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
+                  effectiveAlt
+                    ? 'bg-sky-500 text-slate-950 border-sky-300 ring-2 ring-sky-300/80 shadow-md font-black'
+                    : controlBtnBase
+                }`}
+              >
+                ALT
+              </button>
+
+              {/* 5- CTRL */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setCtrlActive((prev) => !prev);
+                }}
+                onClick={(e) => {
+                  if (e.detail !== 0) return;
+                  playKeyClickSound('modifier', isSoundEnabled);
+                  setCtrlActive((prev) => !prev);
+                }}
+                aria-pressed={effectiveCtrl}
+                aria-label="CTRL"
+                className={`min-w-[44px] sm:min-w-[62px] flex items-center justify-center whitespace-nowrap px-1.5 sm:px-2.5 h-full rounded-lg font-extrabold text-[11px] sm:text-[12.5px] transition-all duration-75 active:scale-95 cursor-pointer shrink-0 border touch-manipulation select-none ${
+                  effectiveCtrl
+                    ? 'bg-amber-500 text-slate-950 border-amber-300 ring-2 ring-amber-300/80 shadow-md font-black'
+                    : controlBtnBase
+                }`}
+              >
+                CTRL
+              </button>
+
+              {/* 6- DELETE (دعم الضغط المفرد والضغط المطوّل المستمر السلس مع حفظ نقطة تراجع واحدة) */}
+              <button
+                type="button"
+                tabIndex={-1}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  startDeleteHold();
+                }}
+                onPointerUp={() => stopDeleteHold()}
+                onPointerCancel={() => stopDeleteHold()}
+                onPointerLeave={() => stopDeleteHold()}
+                onClick={(e) => {
+                  if (e.detail !== 0) return;
+                  handleVirtualDeleteClick({ fromRepeat: false });
+                }}
+                aria-label="DELETE"
                 title={
                   mode === 'excel'
                     ? `مسح محتوى الخلية أو النطاق المحدد (${selectedCell || 'الخلية النشطة'})`
@@ -4054,9 +4486,9 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                     ? 'حذف الكلمة السابقة بالكامل (Ctrl+Backspace)'
                     : hasActiveSelection
                     ? 'حذف النص أو النطاق المحدد بالكامل'
-                    : 'حذف الحرف السابق أو التحديد (استجابة فورية بضغطة واحدة)'
+                    : 'حذف الحرف السابق أو الحذف المستمر بالضغط المطوّل'
                 }
-                className={`min-w-[78px] sm:min-w-[86px] flex items-center justify-center gap-1 whitespace-nowrap px-2.5 h-full rounded-lg text-[12px] sm:text-[12.5px] transition-all duration-100 cursor-pointer shrink-0 border active:scale-95 touch-manipulation select-none shadow-xs ${
+                className={`min-w-[64px] sm:min-w-[84px] flex items-center justify-center gap-1 whitespace-nowrap px-1.5 sm:px-2.5 h-full rounded-lg text-[11px] sm:text-[12.5px] transition-all duration-75 cursor-pointer shrink-0 border active:scale-95 touch-manipulation select-none shadow-xs ${
                   (mode === 'excel' ? Boolean(selectedCell) : hasActiveSelection)
                     ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-400 font-black shadow-md ring-2 ring-rose-400'
                     : isDark
@@ -4064,7 +4496,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                     : 'bg-rose-100 hover:bg-rose-200 active:bg-rose-300 text-rose-900 border-rose-400 border-b-[3px] border-b-rose-500 font-bold'
                 }`}
               >
-                <Delete className="w-4 h-4 shrink-0" />
+                <Delete className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 <span>
                   {effectiveCtrl && mode === 'word' ? 'حذف كلمة' : 'DELETE'}
                 </span>
@@ -4110,16 +4542,22 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                   data-diacritic-idx={vIdx}
                   onMouseDown={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
                     e.preventDefault();
                     e.stopPropagation();
+                    directPointerHandledRef.current = { pointerId: e.pointerId, at: performance.now() };
+                    setLongPressPopup(null);
+                    handleVirtualKeyClick(variant);
                   }}
                   onClick={(e) => {
+                    if (e.detail !== 0) return;
                     e.preventDefault();
                     e.stopPropagation();
                     setLongPressPopup(null);
                     handleVirtualKeyClick(variant);
                   }}
-                  className={`min-w-[36px] h-[42px] px-1.5 rounded-lg font-extrabold text-[19px] leading-none flex items-center justify-center cursor-pointer select-none transition-transform duration-75 border ${
+                  style={{ letterSpacing: '0px' }}
+                  className={`min-w-[36px] h-[42px] px-1.5 rounded-lg font-extrabold text-[19px] leading-none flex items-center justify-center cursor-pointer select-none touch-manipulation transition-transform duration-75 border ${
                     isActive
                       ? 'bg-blue-600 text-white border-blue-400 scale-110 shadow-md'
                       : isDark
@@ -4149,14 +4587,10 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const renderShortcutsModeDeck = () => {
     if (!isShortcutsModeActive) return null;
 
-    const isPredictionBarVisible =
-      !isClipboardPanelOpen && isPredictionBarEnabled && isActivelyTyping;
     const keyboardStripOffset =
       showKeyboardTab && keyboardLayoutMode === 'docked'
-        ? isClipboardPanelOpen
-          ? 'min(6.75cm, calc(100dvh - 1.0cm - 32px))'
-          : isPredictionBarVisible
-          ? 'min(7.55cm, calc(100dvh - 1.0cm - 32px))'
+        ? isTopBarHidden
+          ? 'min(5.75cm, calc(100dvh - 1.0cm - 32px))'
           : 'min(6.75cm, calc(100dvh - 1.0cm - 32px))'
         : '0cm';
 

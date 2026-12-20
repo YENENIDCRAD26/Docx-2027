@@ -999,6 +999,12 @@ export function enforcePdfExportRtlAndAlignment(
       }
     } else if (explicitAlign) {
       el.style.textAlign = explicitAlign;
+      if (explicitAlign === 'center') {
+        el.style.setProperty('text-align-last', 'center');
+        el.style.setProperty('text-indent', '0px');
+      } else if (explicitAlign === 'left' || explicitAlign === 'right') {
+        el.style.setProperty('text-align-last', explicitAlign);
+      }
     } else if (rawTag !== 'td' && rawTag !== 'th') {
       if (effectiveDir !== effectiveRootDir) {
         el.style.textAlign = effectiveDir === 'ltr' ? 'left' : 'right';
@@ -1242,11 +1248,15 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
 
       const inlineAlign = (blockEl.style.textAlign || blockEl.getAttribute('align') || '').trim().toLowerCase();
       const alignMode = (blockEl.getAttribute('data-align-mode') || '').trim().toLowerCase();
+      const rootInheritedAlign = (contentRootEl.style.textAlign || '').trim().toLowerCase();
       const insideTableCell = Boolean(blockEl.closest('td, th'));
       if (
         !insideTableCell &&
         inlineAlign !== 'center' &&
         inlineAlign !== 'justify' &&
+        alignMode !== 'center' &&
+        alignMode !== 'justify' &&
+        !(inlineAlign === '' && rootInheritedAlign === 'justify') &&
         !(inlineAlign === 'left' && alignMode === 'left')
       ) {
         blockEl.style.setProperty('text-align', 'right', 'important');
@@ -1893,7 +1903,7 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} p:empty::before {
       content: '\\FEFF';
     }
-    ${scopeSelector} p:not([style*="text-align: center"]):not([style*="text-align:center"]):not([style*="text-align: left"]):not([style*="text-align:left"]) {
+    ${scopeSelector} p:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]):not([style*="text-align: left"]):not([style*="text-align:left"]) {
       text-indent: ${firstLineIndentCss};
     }
     ${scopeSelector} h1,
@@ -1921,11 +1931,16 @@ export function buildUnifiedWordContentCss(
       text-justify: inter-word;
       text-align-last: ${direction === 'rtl' ? 'right' : 'left'};
     }
-    ${scopeSelector} p[data-kashida="low"],
-    ${scopeSelector} p[data-kashida="medium"],
-    ${scopeSelector} p[data-kashida="high"],
-    ${scopeSelector} p[data-canva-kashida="true"],
-    ${scopeSelector} p[data-kashida-isolated="true"] {
+    ${scopeSelector} p[data-kashida="auto"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} p[data-kashida="low"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} p[data-kashida="medium"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} p[data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} p[data-canva-kashida="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} p[data-kashida-isolated="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="auto"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="low"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="medium"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
       display: block !important;
       clear: both !important;
       text-indent: 0 !important;
@@ -1933,6 +1948,42 @@ export function buildUnifiedWordContentCss(
       text-justify: kashida !important;
       text-align-last: ${direction === 'rtl' ? 'right' : 'left'};
       unicode-bidi: isolate !important;
+    }
+    ${scopeSelector} [data-line-fit="reflow_pull"],
+    ${scopeSelector} [data-line-fit="fit_stretch_shrink"] {
+      unicode-bidi: isolate !important;
+      font-variant-ligatures: normal common-ligatures contextual;
+      font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+    }
+    ${scopeSelector} [dir="rtl"] [data-line-fit],
+    ${scopeSelector} [data-line-fit][dir="rtl"] {
+      letter-spacing: 0px !important;
+    }
+    ${scopeSelector} [data-line-fit="fit_stretch_shrink"][data-line-fit-full="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
+      text-align: justify !important;
+      text-justify: kashida !important;
+      text-align-last: justify !important;
+    }
+    ${scopeSelector} [data-align-mode="center"],
+    ${scopeSelector} p[style*="text-align: center"],
+    ${scopeSelector} p[style*="text-align:center"],
+    ${scopeSelector} h1[style*="text-align: center"],
+    ${scopeSelector} h1[style*="text-align:center"],
+    ${scopeSelector} h2[style*="text-align: center"],
+    ${scopeSelector} h2[style*="text-align:center"],
+    ${scopeSelector} h3[style*="text-align: center"],
+    ${scopeSelector} h3[style*="text-align:center"],
+    ${scopeSelector} h4[style*="text-align: center"],
+    ${scopeSelector} h4[style*="text-align:center"],
+    ${scopeSelector} h5[style*="text-align: center"],
+    ${scopeSelector} h5[style*="text-align:center"],
+    ${scopeSelector} h6[style*="text-align: center"],
+    ${scopeSelector} h6[style*="text-align:center"],
+    ${scopeSelector} blockquote[style*="text-align: center"],
+    ${scopeSelector} blockquote[style*="text-align:center"] {
+      text-align: center !important;
+      text-align-last: center !important;
+      text-indent: 0 !important;
     }
     ${scopeSelector} ol,
     ${scopeSelector} ul {
@@ -4637,7 +4688,22 @@ export function normalizeCanvaImportedHtml(rawHtml: string, lineSpacingVal: numb
         if (!el.style.lineHeight) {
           el.style.lineHeight = String(lineSpacingVal || 1.6);
         }
-        if (hasIntentionalKashida && tag === 'p') {
+        const isExplicitCenter =
+          el.getAttribute('data-align-mode') === 'center' ||
+          el.style.textAlign === 'center' ||
+          /\btext-align\s*:\s*center\b/i.test(el.getAttribute('style') || '');
+        if (isExplicitCenter) {
+          el.removeAttribute('data-kashida-isolated');
+          el.removeAttribute('data-canva-kashida');
+          el.removeAttribute('data-kashida');
+          el.removeAttribute('data-line-fit-full');
+          el.setAttribute('data-align-mode', 'center');
+          el.style.display = 'block';
+          el.style.width = '100%';
+          el.style.textAlign = 'center';
+          el.style.setProperty('text-align-last', 'center');
+          el.style.setProperty('text-indent', '0px');
+        } else if (hasIntentionalKashida && tag === 'p') {
           el.setAttribute('data-canva-kashida', 'true');
           el.setAttribute('data-kashida-isolated', 'true');
           if (!el.getAttribute('data-kashida')) {
@@ -4715,7 +4781,7 @@ export const UNIFIED_STUDIO_TYPOGRAPHY_PRESET = {
   clauseAccentColor: '#1e3a8a',
 } as const;
 
-export type CanvaKashidaLevel = 'low' | 'medium' | 'high';
+export type CanvaKashidaLevel = 'auto' | 'low' | 'medium' | 'high';
 
 export interface AdaptiveKashidaConfig {
   /** عتبة الفراغ الكبير في السطر الأخير (الافتراضي: 0.70 أي 70%) */
@@ -5021,6 +5087,118 @@ export function computeParagraphLastLineGapRatio(
   }
 
   return estimateLastLineGapRatioFallback(cleanText, lineWidthPx, fontSizePt, fontFamily);
+}
+
+export interface ElementLineFitMetrics extends LastLineGapMeasurement {
+  spaceCount: number;
+  lastLineSpaceCount: number;
+  isTrailingOrphan: boolean;
+  isSparseSingleLine: boolean;
+  allLineWidthsPx: number[];
+}
+
+/**
+ * قياس مقاييس الأسطر داخل بلوك التحرير نسبة لعرض A4 القابل للطباعة دون حقن وسوم تقطّع الكلمات.
+ */
+export function measureElementLineFitMetrics(
+  blockEl: HTMLElement,
+  printableWidthPx?: number
+): ElementLineFitMetrics {
+  const rawText = (blockEl.textContent || '').replace(/\u0640+/g, '');
+  const normalizedText = rawText.replace(/\s+/g, ' ').trim();
+  const totalSpaces = Math.max(0, (normalizedText.match(/ /g) || []).length);
+
+  let effectiveLineWidthPx =
+    printableWidthPx && printableWidthPx > 120
+      ? printableWidthPx
+      : blockEl.clientWidth || 718;
+
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(blockEl);
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    if (blockEl.clientWidth > 40) {
+      const boxContentW = Math.max(120, blockEl.clientWidth - padL - padR);
+      effectiveLineWidthPx =
+        printableWidthPx && printableWidthPx > 120
+          ? Math.min(printableWidthPx, boxContentW)
+          : boxContentW;
+    }
+  }
+
+  // قياس مباشر لعقدة DOM الحالية باستخدام Range.getClientRects() دون تعديل DOM
+  if (typeof document !== 'undefined' && blockEl.isConnected && normalizedText.length > 0) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(blockEl);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+      if (rects.length > 0) {
+        const fontSizePx =
+          typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+            ? parseFloat(window.getComputedStyle(blockEl).fontSize) || 18.6
+            : 18.6;
+        const lineSnapTol = Math.max(4, fontSizePx * 0.45);
+        const lines: Array<{ top: number; minLeft: number; maxRight: number }> = [];
+        for (const r of rects) {
+          let target = lines.find((ln) => Math.abs(ln.top - r.top) <= lineSnapTol);
+          if (!target) {
+            target = { top: r.top, minLeft: r.left, maxRight: r.right };
+            lines.push(target);
+          } else {
+            target.minLeft = Math.min(target.minLeft, r.left);
+            target.maxRight = Math.max(target.maxRight, r.right);
+          }
+        }
+        lines.sort((a, b) => a.top - b.top);
+        const allLineWidthsPx = lines.map((ln) => Math.min(effectiveLineWidthPx, Math.max(0, ln.maxRight - ln.minLeft)));
+        const lastLineWidthPx = allLineWidthsPx[allLineWidthsPx.length - 1] ?? 0;
+        const remainingGapPx = Math.max(0, effectiveLineWidthPx - lastLineWidthPx);
+        const gapRatio = Math.min(1, Math.max(0, remainingGapPx / effectiveLineWidthPx));
+        const avgSpacesPerLine = lines.length > 0 ? totalSpaces / lines.length : totalSpaces;
+        const lastLineSpaceCount =
+          lines.length <= 1
+            ? totalSpaces
+            : Math.max(0, Math.round(avgSpacesPerLine * Math.max(0.25, 1 - gapRatio)));
+
+        return {
+          gapRatio,
+          remainingGapPx,
+          lineWidthPx: effectiveLineWidthPx,
+          lastLineWidthPx,
+          lineCount: lines.length,
+          spaceCount: totalSpaces,
+          lastLineSpaceCount,
+          isTrailingOrphan: lines.length > 1 && lastLineWidthPx <= effectiveLineWidthPx * 0.38,
+          isSparseSingleLine:
+            lines.length === 1 &&
+            lastLineWidthPx < effectiveLineWidthPx * 0.92 &&
+            lastLineWidthPx >= effectiveLineWidthPx * 0.25,
+          allLineWidthsPx,
+        };
+      }
+    } catch {
+      // fall through to sandbox measurement
+    }
+  }
+
+  const base = measureElementLastLineGapRatio(blockEl);
+  const ratioLineW = base.lineWidthPx > 40 ? base.lineWidthPx : effectiveLineWidthPx;
+  const lastLineSpaceCount =
+    base.lineCount <= 1
+      ? totalSpaces
+      : Math.max(0, Math.round((totalSpaces / Math.max(1, base.lineCount)) * Math.max(0.25, 1 - base.gapRatio)));
+
+  return {
+    ...base,
+    spaceCount: totalSpaces,
+    lastLineSpaceCount,
+    isTrailingOrphan: base.lineCount > 1 && base.lastLineWidthPx <= ratioLineW * 0.38,
+    isSparseSingleLine:
+      base.lineCount === 1 &&
+      base.lastLineWidthPx < ratioLineW * 0.92 &&
+      base.lastLineWidthPx >= ratioLineW * 0.25,
+    allLineWidthsPx: [base.lastLineWidthPx],
+  };
 }
 
 /**
@@ -5631,7 +5809,9 @@ export function applySmartCanvaKashidaToHtml(
         numbersFixed.replace(/[\u064B-\u065F\u0670]/g, '')
       );
       htmlParts.push(
-        `<p dir="rtl" data-kashida-isolated="true" style="display: block; clear: both; direction: rtl; text-align: ${isCentered ? 'center' : 'right'}; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.color}; line-height: ${lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; width: 100%; max-width: 100%; box-sizing: border-box;">${formatHierarchicalPrefixHtml(numbersFixed)}</p>`
+        isCentered
+          ? `<p dir="rtl" data-align-mode="center" style="display: block; clear: both; direction: rtl; text-align: center; text-align-last: center; text-indent: 0px; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.color}; line-height: ${lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; width: 100%; max-width: 100%; box-sizing: border-box;">${formatHierarchicalPrefixHtml(numbersFixed)}</p>`
+          : `<p dir="rtl" data-align-mode="right" style="display: block; clear: both; direction: rtl; text-align: right; text-align-last: right; unicode-bidi: isolate; font-family: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.bodyFontFamily}; color: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.color}; line-height: ${lineSpacing}; margin-top: 0pt; margin-bottom: ${UNIFIED_STUDIO_TYPOGRAPHY_PRESET.paragraph.marginBottomPt}pt; width: 100%; max-width: 100%; box-sizing: border-box;">${formatHierarchicalPrefixHtml(numbersFixed)}</p>`
       );
       textParts.push(numbersFixed);
       continue;

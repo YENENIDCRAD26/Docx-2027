@@ -3278,45 +3278,48 @@ async function getGoogleFontsStylesheetText(): Promise<string> {
   return '';
 }
 
-function collectTargetFontFamilyNames(rawFontNames: string[]): Set<string> {
-  const targets = new Set<string>(['cairo', 'amiri', 'tajawal', 'noto naskh arabic']);
-  const addStack = (stackStr: string) => {
+function collectTargetFontFamilyNames(rawFontNames: string[]): {
+  targets: Set<string>;
+  primaryRequested: Set<string>;
+} {
+  const targets = new Set<string>(['cairo', 'amiri']);
+  const primaryRequested = new Set<string>();
+  const isGenericOrSystemFont = (s: string) =>
+    /^(sans-serif|serif|monospace|cursive|fantasy|system-ui|inherit|initial|unset|arial|times new roman|tahoma|calibri|segoe ui|verdana|georgia|courier new)$/i.test(
+      s
+    );
+  const addStack = (stackStr: string, targetSet: Set<string>) => {
     stackStr
+      .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+      .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
       .split(',')
       .map((s) => s.replace(/['"]/g, '').trim().toLowerCase())
-      .filter((s) => s && !/^(sans-serif|serif|monospace|cursive|system-ui|inherit|arial|times new roman|tahoma|calibri|segoe ui|verdana|georgia|courier new)$/i.test(s))
-      .forEach((s) => targets.add(s));
+      .filter((s) => s && !isGenericOrSystemFont(s))
+      .forEach((s) => targetSet.add(s));
   };
   for (const name of rawFontNames) {
     if (!name) continue;
-    addStack(name);
-    addStack(resolveFontStack(name, 'word'));
+    addStack(name, targets);
+    addStack(name, primaryRequested);
+    const resolved = resolveFontStack(name, 'word');
+    addStack(resolved, targets);
+    addStack(resolved, primaryRequested);
   }
-  return targets;
+  return { targets, primaryRequested };
 }
 
 const cachedInlineFontCssByKey = new Map<string, string>();
 let cachedSameOriginCss: { signature: string; css: string } | null = null;
 
 async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string> {
-  const targetFamilies = collectTargetFontFamilyNames(fontNames);
+  const { targets: targetFamilies, primaryRequested } = collectTargetFontFamilyNames(fontNames);
   const cacheKey = Array.from(targetFamilies).sort().join('|');
   if (cachedInlineFontCssByKey.has(cacheKey)) {
     return cachedInlineFontCssByKey.get(cacheKey)!;
   }
   const rules: string[] = [];
-  const amiriB64 = await getCachedAmiriRegularBase64();
 
-  if (amiriB64) {
-    rules.push(
-      `@font-face { font-family: 'Amiri'; font-style: normal; font-weight: 400; src: url(data:font/ttf;base64,${amiriB64}) format('truetype'); }`
-    );
-    rules.push(
-      `@font-face { font-family: 'Traditional Arabic'; font-style: normal; font-weight: 400; src: url(data:font/ttf;base64,${amiriB64}) format('truetype'); }`
-    );
-  }
-
-  // Include any local/same-origin @font-face rules already registered in document.styleSheets
+  // Include any local/same-origin @font-face rules already registered with data: URIs
   if (typeof document !== 'undefined') {
     try {
       for (const sheet of Array.from(document.styleSheets || [])) {
@@ -3341,28 +3344,22 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
     } catch {}
   }
 
+  let hasResolvedAmiriFromGf = false;
   const gfCss = await getGoogleFontsStylesheetText();
   if (gfCss) {
     // Match optional subset comment (/* arabic */, /* latin */, etc.) followed by @font-face { ... }
     const blockRegex = /(?:\/\*\s*([a-z0-9-]+)\s*\*\/\s*)?(@font-face\s*\{[^}]*\})/gi;
-    const primaryRequested = new Set(
-      fontNames
-        .flatMap((n) => (n || '').split(','))
-        .map((s) => s.replace(/['"]/g, '').trim().toLowerCase())
-        .filter(Boolean)
-    );
-    const candidates: Array<{ block: string; url: string; priority: number }> = [];
+    const candidates: Array<{ block: string; url: string; priority: number; famName: string }> = [];
     let match: RegExpExecArray | null;
 
     while ((match = blockRegex.exec(gfCss)) !== null) {
       const subset = (match[1] || '').toLowerCase();
       const block = match[2];
-      // Keep Arabic & Latin subsets only so SVG foreignObject stays compact and loads reliably on mobile browsers
+      // Keep Arabic & Latin subsets only so SVG foreignObject stays compact and loads fast on mobile browsers
       if (subset && subset !== 'arabic' && subset !== 'latin') {
         continue;
       }
       if (!subset) {
-        // Skip emoji-only unlabelled chunks (e.g. Playpen Sans Arabic emoji woff2 slices) while retaining Arabic/Latin blocks
         const urMatch = block.match(/unicode-range\s*:\s*([^;]+)/i);
         const ur = (urMatch?.[1] || '').toLowerCase();
         if (ur && !/u\+0?600|u\+0?000|u\+fb50|u\+fe70/.test(ur)) {
@@ -3373,33 +3370,52 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
       const famName = famMatch?.[1]?.trim().toLowerCase();
       if (!famName || !targetFamilies.has(famName)) continue;
 
+      const isPrimary = primaryRequested.has(famName);
       const weightMatch = block.match(/font-weight\s*:\s*([^;]+)/i);
       const weightVal = (weightMatch?.[1] || '').trim();
-      // Skip ultra-thin/extra-black weights unless needed to keep inline SVG blob small and fast
-      if (/^(100|200|900)$/.test(weightVal)) continue;
+      // Always retain bold/black weights (700/800/900) for primary document fonts; only prune 100/200 on non-primary fallbacks
+      if (!isPrimary && /^(100|200|900)$/.test(weightVal)) continue;
 
       const urlMatch = block.match(/url\(([^)]+)\)/i);
       const rawUrl = urlMatch?.[1]?.replace(/['"]/g, '').trim();
       if (!rawUrl) continue;
 
       const isArabic = subset === 'arabic' || !subset;
-      const isPrimary = primaryRequested.has(famName);
-      const priority = (isPrimary ? 2 : 0) + (isArabic ? 1 : 0);
-      candidates.push({ block, url: rawUrl, priority });
+      const isCommonWeight = /^(400|700|800|900|\d+\s+\d+)$/.test(weightVal);
+      const priority = (isPrimary ? 4 : 0) + (isArabic ? 2 : 0) + (isCommonWeight ? 1 : 0);
+      candidates.push({ block, url: rawUrl, priority, famName });
     }
 
     candidates.sort((a, b) => b.priority - a.priority);
-    const pendingBlocks = candidates.slice(0, 120);
+    const pendingBlocks = candidates.slice(0, 32);
 
     const resolved = await Promise.all(
-      pendingBlocks.map(async ({ block, url }) => {
+      pendingBlocks.map(async ({ block, url, famName }) => {
         const dataUri = await fetchAsDataUri(url, 3200);
-        if (!dataUri) return '';
-        return block.replace(/url\([^)]+\)/i, `url(${dataUri})`);
+        if (!dataUri) return { css: '', famName };
+        return { css: block.replace(/url\([^)]+\)/i, `url(${dataUri})`), famName };
       })
     );
     for (const r of resolved) {
-      if (r) rules.push(r);
+      if (r.css) {
+        rules.push(r.css);
+        if (r.famName === 'amiri') {
+          hasResolvedAmiriFromGf = true;
+        }
+      }
+    }
+  }
+
+  // Only embed the ~500KB fallback Amiri TTF when compact Google Fonts .woff2 Amiri was unavailable (offline / native)
+  if (!hasResolvedAmiriFromGf) {
+    const amiriB64 = await getCachedAmiriRegularBase64();
+    if (amiriB64) {
+      rules.push(
+        `@font-face { font-family: 'Amiri'; font-style: normal; font-weight: 400; src: url(data:font/ttf;base64,${amiriB64}) format('truetype'); }`
+      );
+      rules.push(
+        `@font-face { font-family: 'Traditional Arabic'; font-style: normal; font-weight: 400; src: url(data:font/ttf;base64,${amiriB64}) format('truetype'); }`
+      );
     }
   }
 
@@ -3407,7 +3423,7 @@ async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string>
   if (cachedInlineFontCssByKey.size > 16) {
     cachedInlineFontCssByKey.clear();
   }
-  if (gfCss) {
+  if (gfCss || hasResolvedAmiriFromGf) {
     cachedInlineFontCssByKey.set(cacheKey, finalCss);
   }
   return finalCss;
@@ -3417,12 +3433,16 @@ function collectComputedFontNamesFromElement(root: HTMLElement): string[] {
   if (typeof window === 'undefined' || !root) return [];
   const found = new Set<string>();
   const addCssStack = (stack: string) => {
-    stack.split(',').forEach((part) => {
-      const clean = part.replace(/['"]/g, '').trim();
-      if (clean && !/^(sans-serif|serif|monospace|cursive|fantasy|system-ui|inherit)$/i.test(clean)) {
-        found.add(clean);
-      }
-    });
+    stack
+      .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+      .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+      .split(',')
+      .forEach((part) => {
+        const clean = part.replace(/['"]/g, '').trim();
+        if (clean && !/^(sans-serif|serif|monospace|cursive|fantasy|system-ui|inherit)$/i.test(clean)) {
+          found.add(clean);
+        }
+      });
   };
   try {
     addCssStack(window.getComputedStyle(root).fontFamily || '');
@@ -3487,6 +3507,48 @@ async function inlineImagesInClonedElement(
       }
     })
   );
+
+  // Also inline CSS background-image: url(...) references on cloned nodes so SVG foreignObject never loads external URLs
+  const bgNodes = Array.from(clone.querySelectorAll<HTMLElement>('[style*="url("]'));
+  await Promise.all(
+    bgNodes.map(async (el) => {
+      const bgImg = el.style?.backgroundImage || '';
+      if (!bgImg || !bgImg.includes('url(')) return;
+      const urlMatch = bgImg.match(/url\((['"]?)([^'")]+)\1\)/i);
+      const rawUrl = urlMatch?.[2]?.trim();
+      if (!rawUrl || rawUrl.startsWith('data:') || rawUrl.startsWith('#')) return;
+      const cached = imageCache?.get(rawUrl);
+      if (cached) {
+        el.style.backgroundImage = bgImg.replace(rawUrl, cached);
+        return;
+      }
+      const dataUrl = await fetchAsDataUri(rawUrl, 1500);
+      if (dataUrl) {
+        imageCache?.set(rawUrl, dataUrl);
+        el.style.backgroundImage = bgImg.replace(rawUrl, dataUrl);
+      } else {
+        el.style.backgroundImage = 'none';
+      }
+    })
+  );
+}
+
+function sanitizeCssForInlineSvg(cssText: string): string {
+  if (!cssText) return '';
+  return cssText
+    // External @import inside an SVG <style> fails/blocks image load
+    .replace(/@import\s+[^;]+;/gi, '')
+    .replace(/@charset\s+[^;]+;/gi, '')
+    .replace(/@namespace\s+[^;]+;/gi, '')
+    // Strip animations/registered properties not used in static page snapshots (reduces bloat on mobile SVG decoder)
+    .replace(/@keyframes\s+[^{]+\{(?:[^{}]*\{[^}]*\})*[^}]*\}/gi, '')
+    .replace(/@property\s+[^{]+\{[^}]*\}/gi, '')
+    // Non-data @font-face rules inside document stylesheets are replaced by embedded data: rules in inlineFontCss
+    .replace(/@font-face\s*\{[^}]*\}/gi, (block) => (block.includes('data:') ? block : ''))
+    // Strip backdrop-filter which can taint or fail mobile Chromium SVG foreignObject decoding
+    .replace(/(?:-webkit-)?backdrop-filter\s*:[^;!}]+(?:!important)?\s*;?/gi, '')
+    // Neutralize any non-data, non-fragment url(...) references inside CSS declarations
+    .replace(/url\((?!\s*['"]?(?:data:|#))[^)]+\)/gi, 'none');
 }
 
 function collectSameOriginDocumentCss(): string {
@@ -3570,11 +3632,306 @@ function isCanvasUniformColor(canvas: HTMLCanvasElement, expectedBgHex: string):
   }
 }
 
+interface LockedWordFragment {
+  text: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontFamily: string;
+  fontSize: string;
+  fontWeight: string;
+  fontStyle: string;
+  fontVariant: string;
+  fontFeatureSettings: string;
+  fontVariantLigatures: string;
+  color: string;
+  backgroundColor: string;
+  textDecorationLine: string;
+  direction: 'rtl' | 'ltr';
+}
+
+interface JustifiedBlockSnapshot {
+  index: number;
+  width: number;
+  height: number;
+  paddingBoxWidth: number;
+  paddingBoxHeight: number;
+  borderLeft: number;
+  borderTop: number;
+  words: LockedWordFragment[];
+}
+
+const PDF_JUSTIFY_LOCK_SELECTOR = 'p, div, li, h1, h2, h3, h4, h5, h6, blockquote, td, th';
+
+function isTransparentCssColor(color: string): boolean {
+  const c = (color || '').replace(/\s+/g, '').toLowerCase();
+  return !c || c === 'transparent' || c === 'rgba(0,0,0,0)' || c === 'hsla(0,0%,0%,0)';
+}
+
+const PDF_REMOVED_UI_SELECTOR =
+  '.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]';
+
+function isInsideRemovedUiWithinRoot(el: HTMLElement, root: HTMLElement): boolean {
+  let cur: HTMLElement | null = el;
+  while (cur && cur !== root) {
+    if (cur.matches(PDF_REMOVED_UI_SELECTOR)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function getLockCandidateBlocks(root: HTMLElement): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(PDF_JUSTIFY_LOCK_SELECTOR)).filter(
+    (el) => !isInsideRemovedUiWithinRoot(el, root)
+  );
+}
+
+function captureJustifiedWordSnapshots(
+  sourceRoot: HTMLElement,
+  expectedWidth: number,
+  expectedHeight: number
+): JustifiedBlockSnapshot[] {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return [];
+  const rootRect = sourceRoot.getBoundingClientRect();
+  const scaleX = rootRect.width > 1 && expectedWidth > 1 ? rootRect.width / expectedWidth : 1;
+  const scaleY = rootRect.height > 1 && expectedHeight > 1 ? rootRect.height / expectedHeight : 1;
+  const candidates = getLockCandidateBlocks(sourceRoot);
+  const snapshots: JustifiedBlockSnapshot[] = [];
+
+  candidates.forEach((blk, idx) => {
+    if (
+      blk.matches(
+        '.preview-word-content, .print-worksheet-content, .pdf-preview-word-content, .pdf-word-content, [data-word-image-wrapper], [data-word-shape], .word-shape-wrapper, .word-shape-visual'
+      ) ||
+      blk.closest('style, svg, [data-protected="true"], [data-word-image-wrapper], [data-word-shape], .word-shape-wrapper') ||
+      blk.hasAttribute('data-pdf-list-marker') ||
+      blk.hasAttribute('data-page-lines-layer') ||
+      blk.hasAttribute('data-page-background-layer')
+    ) {
+      return;
+    }
+    // Skip container blocks holding nested blocks, tables, or embedded media
+    if (blk.querySelector('p, div, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, table, img, svg, figure, canvas, input, textarea, button, video, audio, hr')) {
+      return;
+    }
+    const blkStyle = window.getComputedStyle(blk);
+    const blkAlign = (blk.style.textAlign || blkStyle.textAlign || '').trim().toLowerCase();
+    const blkDir: 'rtl' | 'ltr' = (blk.getAttribute('dir') || blk.style.direction || blkStyle.direction || 'rtl').toLowerCase() === 'ltr' ? 'ltr' : 'rtl';
+    if (blkDir !== 'rtl') return;
+
+    const hasKashida =
+      blk.hasAttribute('data-kashida') ||
+      blk.hasAttribute('data-canva-kashida') ||
+      blk.hasAttribute('data-line-fit') ||
+      blk.hasAttribute('data-line-fit-full') ||
+      (blkStyle.wordSpacing && blkStyle.wordSpacing !== '0px' && blkStyle.wordSpacing !== 'normal');
+    const needsLock = blkAlign === 'justify' || hasKashida;
+    if (!needsLock) return;
+
+    // Never lock explicitly centered blocks
+    if (blk.getAttribute('data-align-mode') === 'center' || blkAlign === 'center') {
+      return;
+    }
+
+    const rawText = (blk.textContent || '').trim();
+    if (!rawText) return;
+
+    const blkRect = blk.getBoundingClientRect();
+    if (blkRect.width < 10 || blkRect.height < 6) return;
+
+    const borderLeft = (parseFloat(blkStyle.borderLeftWidth) || 0);
+    const borderRight = (parseFloat(blkStyle.borderRightWidth) || 0);
+    const borderTop = (parseFloat(blkStyle.borderTopWidth) || 0);
+    const borderBottom = (parseFloat(blkStyle.borderBottomWidth) || 0);
+
+    const words: LockedWordFragment[] = [];
+    const walker = document.createTreeWalker(blk, NodeFilter.SHOW_TEXT, null);
+    let node: Node | null;
+    const range = document.createRange();
+    let aborted = false;
+
+    while ((node = walker.nextNode())) {
+      const txtNode = node as Text;
+      const parentEl = txtNode.parentElement;
+      if (!parentEl || parentEl.closest('[data-pdf-list-marker], script, style, svg')) continue;
+      const value = txtNode.nodeValue || '';
+      if (!value || !/\S/.test(value)) continue;
+
+      const elStyle = window.getComputedStyle(parentEl);
+      const tokenDir: 'rtl' | 'ltr' =
+        (parentEl.getAttribute('dir') || parentEl.style.direction || elStyle.direction || blkDir).toLowerCase() === 'ltr'
+          ? 'ltr'
+          : 'rtl';
+      const rawBg = elStyle.backgroundColor || '';
+      const bg = isTransparentCssColor(rawBg) ? '' : rawBg;
+      const decLine = (elStyle.textDecorationLine || '').trim();
+      const textDecorationLine = decLine && decLine !== 'none' ? decLine : '';
+
+      const wordRe = /\S+/g;
+      let match: RegExpExecArray | null;
+      while ((match = wordRe.exec(value)) !== null) {
+        const wordText = match[0];
+        const start = match.index;
+        const end = start + wordText.length;
+        try {
+          range.setStart(txtNode, start);
+          range.setEnd(txtNode, end);
+          const rects = range.getClientRects();
+          if (!rects || rects.length === 0) continue;
+
+          // Keep whole word intact (never split a single Arabic word into separate letter spans)
+          let minL = Number.POSITIVE_INFINITY;
+          let minT = Number.POSITIVE_INFINITY;
+          let maxR = Number.NEGATIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (let i = 0; i < rects.length; i++) {
+            const r = rects[i];
+            if (r.width <= 0 && r.height <= 0) continue;
+            if (r.left < minL) minL = r.left;
+            if (r.top < minT) minT = r.top;
+            if (r.right > maxR) maxR = r.right;
+            if (r.bottom > maxB) maxB = r.bottom;
+          }
+          if (!Number.isFinite(minL) || maxR <= minL) continue;
+
+          words.push({
+            text: wordText,
+            left: (minL - blkRect.left) / scaleX - borderLeft,
+            top: (minT - blkRect.top) / scaleY - borderTop,
+            width: (maxR - minL) / scaleX,
+            height: (maxB - minT) / scaleY,
+            fontFamily: elStyle.fontFamily,
+            fontSize: elStyle.fontSize,
+            fontWeight: elStyle.fontWeight,
+            fontStyle: elStyle.fontStyle,
+            fontVariant: elStyle.fontVariant,
+            fontFeatureSettings: elStyle.fontFeatureSettings,
+            fontVariantLigatures: elStyle.fontVariantLigatures,
+            color: elStyle.color,
+            backgroundColor: bg,
+            textDecorationLine,
+            direction: tokenDir,
+          });
+        } catch {
+          aborted = true;
+          break;
+        }
+      }
+      if (aborted) break;
+    }
+
+    if (!aborted && words.length > 0) {
+      const width = blkRect.width / scaleX;
+      const height = blkRect.height / scaleY;
+      snapshots.push({
+        index: idx,
+        width,
+        height,
+        paddingBoxWidth: Math.max(1, width - borderLeft - borderRight),
+        paddingBoxHeight: Math.max(1, height - borderTop - borderBottom),
+        borderLeft,
+        borderTop,
+        words,
+      });
+    }
+  });
+
+  return snapshots;
+}
+
+function applyJustifiedWordSnapshotsToClone(
+  clonedRoot: HTMLElement,
+  snapshots: JustifiedBlockSnapshot[]
+): void {
+  if (!snapshots || snapshots.length === 0) return;
+  const candidates = getLockCandidateBlocks(clonedRoot);
+  const ownerDoc = clonedRoot.ownerDocument || document;
+
+  snapshots.forEach((snap) => {
+    const blk = candidates[snap.index];
+    if (!blk) return;
+
+    // Preserve any explicit list marker created by transformPdfCloneListsToExplicitRtlMarkers
+    const preservedMarkers = Array.from(blk.querySelectorAll(':scope > [data-pdf-list-marker]'));
+
+    while (blk.firstChild) {
+      blk.removeChild(blk.firstChild);
+    }
+
+    blk.setAttribute('data-pdf-word-locked', 'true');
+    blk.style.setProperty('position', 'relative', 'important');
+    blk.style.setProperty('display', blk.tagName === 'LI' ? 'list-item' : 'block', 'important');
+    blk.style.setProperty('width', `${snap.width.toFixed(2)}px`, 'important');
+    blk.style.setProperty('height', `${snap.height.toFixed(2)}px`, 'important');
+    blk.style.setProperty('min-height', `${snap.height.toFixed(2)}px`, 'important');
+    blk.style.setProperty('max-height', 'none', 'important');
+    blk.style.setProperty('overflow', 'visible', 'important');
+    blk.style.setProperty('text-indent', '0px', 'important');
+    blk.style.setProperty('text-align', 'left', 'important');
+    blk.style.setProperty('text-align-last', 'left', 'important');
+    blk.style.setProperty('text-justify', 'auto', 'important');
+    blk.style.setProperty('word-spacing', '0px', 'important');
+    blk.style.setProperty('letter-spacing', '0px', 'important');
+    blk.style.setProperty('box-sizing', 'border-box', 'important');
+
+    preservedMarkers.forEach((m) => blk.appendChild(m));
+
+    const frag = ownerDoc.createDocumentFragment();
+    snap.words.forEach((w) => {
+      const span = ownerDoc.createElement('span');
+      span.setAttribute('data-pdf-locked-word', 'true');
+      span.setAttribute('dir', w.direction);
+      span.textContent = w.text;
+      span.style.setProperty('position', 'absolute', 'important');
+      span.style.setProperty('left', `${w.left.toFixed(2)}px`, 'important');
+      span.style.setProperty('top', `${w.top.toFixed(2)}px`, 'important');
+      span.style.setProperty('white-space', 'nowrap', 'important');
+      span.style.setProperty('margin', '0', 'important');
+      span.style.setProperty('padding', '0', 'important');
+      span.style.setProperty('border', 'none', 'important');
+      span.style.setProperty('overflow', 'visible', 'important');
+      span.style.setProperty('line-height', 'normal', 'important');
+      span.style.setProperty('direction', w.direction, 'important');
+      span.style.setProperty('unicode-bidi', 'isolate', 'important');
+      span.style.setProperty('text-align', 'left', 'important');
+      span.style.setProperty('letter-spacing', '0px', 'important');
+      span.style.setProperty('word-spacing', '0px', 'important');
+      span.style.setProperty('font-family', w.fontFamily, 'important');
+      span.style.setProperty('font-size', w.fontSize, 'important');
+      span.style.setProperty('font-weight', w.fontWeight, 'important');
+      span.style.setProperty('font-style', w.fontStyle, 'important');
+      if (w.fontVariant && w.fontVariant !== 'normal') {
+        span.style.setProperty('font-variant', w.fontVariant, 'important');
+      }
+      span.style.setProperty(
+        'font-variant-ligatures',
+        w.fontVariantLigatures || 'normal common-ligatures contextual',
+        'important'
+      );
+      span.style.setProperty(
+        'font-feature-settings',
+        w.fontFeatureSettings || '"kern" 1, "liga" 1, "calt" 1',
+        'important'
+      );
+      span.style.setProperty('color', w.color, 'important');
+      if (w.backgroundColor) {
+        span.style.setProperty('background-color', w.backgroundColor, 'important');
+      }
+      if (w.textDecorationLine) {
+        span.style.setProperty('text-decoration-line', w.textDecorationLine, 'important');
+      }
+      frag.appendChild(span);
+    });
+    blk.appendChild(frag);
+  });
+}
+
 /**
  * Renders any DOM element into a crisp, Arabic-safe high-DPI Canvas.
  * Primary path uses native browser Blink/HarfBuzz rendering via SVG <foreignObject>
  * with embedded base64 fonts so Arabic shaping, ligatures, tashkeel, and justification
- * match Print Preview 100%. Falls back safely to Arabic-hardened html2canvas if needed.
+ * match Print Preview 100%. Falls back safely to word-coordinate-locked html2canvas if needed.
  */
 export async function renderDomElementToCanvas(
   element: HTMLElement,
@@ -3613,7 +3970,7 @@ export async function renderDomElementToCanvas(
           Array.from(new Set([...(options.fontNames || []), ...collectComputedFontNamesFromElement(element)]))
         );
 
-  const lockCloneRtlAndAlign = (rootClone: HTMLElement) => {
+  const lockCloneRtlAndAlign = (rootClone: HTMLElement, replaceListMarkers: boolean) => {
     const wordContentNodes = Array.from(
       rootClone.querySelectorAll<HTMLElement>(
         '.print-worksheet-content, .preview-word-content, .pdf-preview-word-content, .pdf-word-content'
@@ -3626,14 +3983,18 @@ export async function renderDomElementToCanvas(
             ? 'ltr'
             : 'rtl';
         enforcePdfExportRtlAndAlignment(contentNode, nodeDir, contentNode.style.textAlign || undefined);
-        transformPdfCloneListsToExplicitRtlMarkers(contentNode, nodeDir);
+        if (replaceListMarkers) {
+          transformPdfCloneListsToExplicitRtlMarkers(contentNode, nodeDir);
+        }
       });
     } else if (
       rootClone.matches('.print-worksheet-content, .preview-word-content, .pdf-preview-word-content, .pdf-word-content')
     ) {
       enforcePdfExportRtlAndAlignment(rootClone, elementDir, rootClone.style.textAlign || undefined);
-      transformPdfCloneListsToExplicitRtlMarkers(rootClone, elementDir);
-    } else if (rootClone.querySelector('ul, ol, li')) {
+      if (replaceListMarkers) {
+        transformPdfCloneListsToExplicitRtlMarkers(rootClone, elementDir);
+      }
+    } else if (replaceListMarkers && rootClone.querySelector('ul, ol, li')) {
       transformPdfCloneListsToExplicitRtlMarkers(rootClone, elementDir);
     }
   };
@@ -3641,12 +4002,13 @@ export async function renderDomElementToCanvas(
   // Primary Engine: Native SVG <foreignObject> (100% HarfBuzz Arabic Shaping & Zero Letter-Splitting)
   let blobUrlToRevoke: string | null = null;
   try {
-    const extraDocCss =
+    const rawExtraDocCss =
       options.precomputedExtraDocCss !== undefined
         ? options.precomputedExtraDocCss
         : options.copyDocumentStyles !== false
         ? collectSameOriginDocumentCss()
         : '';
+    const extraDocCss = sanitizeCssForInlineSvg(rawExtraDocCss);
 
     const clone = element.cloneNode(true) as HTMLElement;
     clone.style.position = 'relative';
@@ -3655,6 +4017,9 @@ export async function renderDomElementToCanvas(
     clone.style.margin = '0';
     clone.style.transform = 'none';
     clone.style.zoom = '1';
+    clone.style.opacity = '1';
+    clone.style.visibility = 'visible';
+    clone.style.pointerEvents = 'auto';
     clone.style.display = 'flex';
     clone.style.flexDirection = 'column';
     clone.style.justifyContent = 'flex-start';
@@ -3673,24 +4038,37 @@ export async function renderDomElementToCanvas(
     clone.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((el) => {
       el.remove();
     });
+    clone.querySelectorAll('svg').forEach((svgEl) => {
+      if (!svgEl.getAttribute('xmlns')) {
+        svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      }
+    });
 
     if (!preservePreviewLayout) {
-      lockCloneRtlAndAlign(clone);
-      const pdfCloneListFixStyle = document.createElement('style');
-      pdfCloneListFixStyle.setAttribute('data-pdf-list-fix', '1');
-      pdfCloneListFixStyle.textContent = PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS;
-      clone.appendChild(pdfCloneListFixStyle);
+      // Blink natively renders RTL ::marker lists identically to PrintPreviewModal — keep native markers in SVG foreignObject
+      lockCloneRtlAndAlign(clone, false);
     }
 
     // Extract non-SVG <style> tags from the clone into the SVG CDATA <style> block
     // so XMLSerializer never escapes CSS combinators ('>' -> '&gt;') inside <foreignObject>.
     const extractedCloneStyles: string[] = [];
+    const seenCloneStyles = new Set<string>();
     clone.querySelectorAll('style').forEach((styleEl) => {
       if (styleEl.closest('svg')) return;
       const css = styleEl.textContent || '';
-      if (css.trim()) extractedCloneStyles.push(css);
+      if (css.trim()) {
+        const sanitized = sanitizeCssForInlineSvg(css);
+        if (sanitized && !seenCloneStyles.has(sanitized)) {
+          seenCloneStyles.add(sanitized);
+          extractedCloneStyles.push(sanitized);
+        }
+      }
       styleEl.remove();
     });
+
+    // Clear backdrop-filter inside clone to avoid mobile Chromium SVG foreignObject rejection
+    clone.style.removeProperty('backdrop-filter');
+    clone.style.removeProperty('-webkit-backdrop-filter');
 
     await inlineImagesInClonedElement(clone, element, options.imageDataUriCache);
 
@@ -3701,6 +4079,8 @@ export async function renderDomElementToCanvas(
     xhtmlRoot.style.unicodeBidi = 'isolate';
     xhtmlRoot.style.margin = '0';
     xhtmlRoot.style.padding = '0';
+    xhtmlRoot.style.opacity = '1';
+    xhtmlRoot.style.visibility = 'visible';
     xhtmlRoot.style.width = `${width}px`;
     xhtmlRoot.style.height = `${height}px`;
     xhtmlRoot.style.overflow = 'hidden';
@@ -3723,15 +4103,52 @@ export async function renderDomElementToCanvas(
       }
       [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
       .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
-      .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"] {
+      .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"],
+      [dir="rtl"] [data-line-fit], [data-line-fit][dir="rtl"] {
         letter-spacing: 0px !important;
         font-variant-ligatures: normal common-ligatures contextual !important;
         font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
       }
+      [data-kashida="auto"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      [data-kashida="low"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      [data-kashida="medium"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      [data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      p[data-kashida="auto"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      p[data-kashida="low"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      p[data-kashida="medium"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      p[data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      p[data-canva-kashida="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+      p[data-kashida-isolated="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
+        text-align: justify;
+        text-justify: kashida !important;
+        unicode-bidi: isolate !important;
+      }
+      [data-line-fit="reflow_pull"], [data-line-fit="fit_stretch_shrink"] {
+        unicode-bidi: isolate !important;
+        font-variant-ligatures: normal common-ligatures contextual !important;
+        font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
+      }
+      [data-line-fit="fit_stretch_shrink"][data-line-fit-full="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
+        text-align: justify !important;
+        text-justify: kashida !important;
+        text-align-last: justify !important;
+      }
+      [data-align-mode="center"],
+      p[style*="text-align: center"], p[style*="text-align:center"],
+      h1[style*="text-align: center"], h1[style*="text-align:center"],
+      h2[style*="text-align: center"], h2[style*="text-align:center"],
+      h3[style*="text-align: center"], h3[style*="text-align:center"],
+      h4[style*="text-align: center"], h4[style*="text-align:center"],
+      h5[style*="text-align: center"], h5[style*="text-align:center"],
+      h6[style*="text-align: center"], h6[style*="text-align:center"],
+      blockquote[style*="text-align: center"], blockquote[style*="text-align:center"] {
+        text-align: center !important;
+        text-align-last: center !important;
+        text-indent: 0 !important;
+      }
       ${inlineFontCss}
       ${extraDocCss}
       ${extractedCloneStyles.join('\n')}
-      ${preservePreviewLayout ? '' : PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS}
     `.replace(/\]\]>/g, ']]&gt;');
 
     const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style type="text/css"><![CDATA[${safeCssText}]]></style><foreignObject x="0" y="0" width="${width}" height="${height}">${cleanSerialized}</foreignObject></svg>`;
@@ -3772,9 +4189,13 @@ export async function renderDomElementToCanvas(
     let img: HTMLImageElement;
     try {
       img = await loadSvgImg(blobUrlToRevoke);
-    } catch {
-      const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-      img = await loadSvgImg(svgDataUrl);
+    } catch (blobErr) {
+      if (svgMarkup.length < 1_800_000) {
+        const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+        img = await loadSvgImg(svgDataUrl);
+      } else {
+        throw blobErr;
+      }
     }
 
     const canvas = document.createElement('canvas');
@@ -3808,7 +4229,11 @@ export async function renderDomElementToCanvas(
     }
   }
 
-  // Secondary Engine: Arabic-Hardened html2canvas fallback (preserves PageBorderDecorator transforms & inline fonts!)
+  // Secondary Engine: Word-Coordinate-Locked html2canvas fallback
+  // Locks every whole Arabic word inside justified/kashida blocks to its exact live Blink/HarfBuzz (x, y)
+  // coordinate before rasterizing so line endings, Kashida gaps, and margins match Preview 100%.
+  const justifiedWordSnapshots = captureJustifiedWordSnapshots(element, width, height);
+
   return await html2canvas(element, {
     scale,
     useCORS: true,
@@ -3830,6 +4255,8 @@ export async function renderDomElementToCanvas(
         clonedEl.style.transform = 'none';
         clonedEl.style.zoom = '1';
         clonedEl.style.margin = '0';
+        clonedEl.style.opacity = '1';
+        clonedEl.style.visibility = 'visible';
         clonedEl.style.display = 'flex';
         clonedEl.style.flexDirection = 'column';
         clonedEl.style.justifyContent = 'flex-start';
@@ -3841,27 +4268,57 @@ export async function renderDomElementToCanvas(
         clonedEl.setAttribute('dir', elementDir);
         clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
         clonedEl.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((n) => n.remove());
-        // html2canvas-pro cannot reliably shape Arabic RTL text-align:justify (words collapse/overlap)
-        // and places native RTL ::marker bullets on the left margin.
-        // Fix ONLY inside the html2canvas clone — never touches Editor, Preview, or SVG foreignObject!
-        lockCloneRtlAndAlign(clonedEl);
+
+        // Lock whole-word coordinates BEFORE list-marker/style overrides mutate block widths
+        lockCloneRtlAndAlign(clonedEl, true);
+        applyJustifiedWordSnapshotsToClone(clonedEl, justifiedWordSnapshots);
+
         if (elementDir === 'rtl') {
-          clonedEl.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote').forEach((blk) => {
-            const blkDir = (blk.getAttribute('dir') || blk.style.direction || elementDir).toLowerCase();
-            if (blkDir === 'ltr') return;
-            const compAlign = clonedDoc.defaultView?.getComputedStyle(blk)?.textAlign || blk.style.textAlign || '';
-            if (compAlign.toLowerCase() === 'justify' || blk.style.textAlign.toLowerCase() === 'justify') {
-              blk.style.textAlign = 'right';
-              (blk.style as any).textJustify = 'auto';
-              blk.style.textAlignLast = 'right';
-            }
-            if (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal') {
-              blk.style.wordSpacing = '0px';
-            }
-            if (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal') {
-              blk.style.letterSpacing = '0px';
-            }
-          });
+          clonedEl
+            .querySelectorAll<HTMLElement>(
+              'p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, span, strong, b, em, i, u, a, font, mark'
+            )
+            .forEach((blk) => {
+              if (
+                blk.hasAttribute('data-pdf-list-marker') ||
+                blk.hasAttribute('data-pdf-word-locked') ||
+                blk.hasAttribute('data-pdf-locked-word') ||
+                blk.closest('[data-pdf-word-locked="true"]') ||
+                blk.hasAttribute('data-page-lines-layer') ||
+                blk.hasAttribute('data-page-background-layer')
+              ) {
+                return;
+              }
+              const blkDir = (blk.getAttribute('dir') || blk.style.direction || elementDir).toLowerCase();
+              if (blkDir === 'ltr') return;
+              const compStyle = clonedDoc.defaultView?.getComputedStyle(blk);
+              const compAlign = compStyle?.textAlign || blk.style.textAlign || '';
+              const isBlockTag = /^(P|DIV|LI|H[1-6]|TD|TH|BLOCKQUOTE)$/.test(blk.tagName);
+              const isExplicitlyCentered =
+                blk.getAttribute('data-align-mode') === 'center' ||
+                blk.style.textAlign.toLowerCase() === 'center';
+              if (isExplicitlyCentered || (isBlockTag && compAlign.toLowerCase() === 'center')) {
+                blk.style.setProperty('text-align', 'center', 'important');
+                blk.style.setProperty('text-align-last', 'center', 'important');
+                blk.style.setProperty('text-indent', '0px', 'important');
+              } else if (compAlign.toLowerCase() === 'justify' || blk.style.textAlign.toLowerCase() === 'justify') {
+                blk.style.setProperty('text-align', 'right', 'important');
+                blk.style.setProperty('text-justify', 'auto', 'important');
+                blk.style.setProperty('text-align-last', 'right', 'important');
+              }
+              if (
+                (compStyle?.wordSpacing && compStyle.wordSpacing !== '0px' && compStyle.wordSpacing !== 'normal') ||
+                (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal')
+              ) {
+                blk.style.setProperty('word-spacing', '0px', 'important');
+              }
+              if (
+                (compStyle?.letterSpacing && compStyle.letterSpacing !== '0px' && compStyle.letterSpacing !== 'normal') ||
+                (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal')
+              ) {
+                blk.style.setProperty('letter-spacing', '0px', 'important');
+              }
+            });
         }
 
         let ancestor = clonedEl.parentElement;
@@ -3890,20 +4347,59 @@ export async function renderDomElementToCanvas(
         * {
           -webkit-font-smoothing: antialiased;
         }
-        [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
+        [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
+        [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-list-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
+        [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
         .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
         .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"] {
           letter-spacing: 0px !important;
+          word-spacing: 0px !important;
+          text-justify: auto !important;
           font-variant-ligatures: normal common-ligatures contextual !important;
           font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
         }
-        [dir="rtl"] .preview-word-content p, [dir="rtl"] .preview-word-content li,
-        [dir="rtl"] .preview-word-content div, [dir="rtl"] .preview-word-content h1,
-        [dir="rtl"] .preview-word-content h2, [dir="rtl"] .preview-word-content h3,
-        [dir="rtl"] .print-worksheet-content p, [dir="rtl"] .print-worksheet-content li,
-        .preview-word-content[dir="rtl"] p, .preview-word-content[dir="rtl"] li,
-        .print-worksheet-content[dir="rtl"] p, .print-worksheet-content[dir="rtl"] li {
+        .preview-word-content p[data-kashida]:not([data-pdf-word-locked="true"]):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+        .preview-word-content p[data-canva-kashida]:not([data-pdf-word-locked="true"]):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+        .print-worksheet-content p[data-kashida]:not([data-pdf-word-locked="true"]):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+        .print-worksheet-content p[data-canva-kashida]:not([data-pdf-word-locked="true"]):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
+          text-align: right !important;
           text-justify: auto !important;
+          text-align-last: right !important;
+          word-spacing: 0px !important;
+          letter-spacing: 0px !important;
+        }
+        [data-pdf-word-locked="true"] {
+          position: relative !important;
+          text-align: left !important;
+          text-align-last: left !important;
+          text-justify: auto !important;
+          text-indent: 0px !important;
+          word-spacing: 0px !important;
+          letter-spacing: 0px !important;
+          overflow: visible !important;
+        }
+        [data-pdf-locked-word="true"] {
+          position: absolute !important;
+          white-space: nowrap !important;
+          letter-spacing: 0px !important;
+          word-spacing: 0px !important;
+          line-height: normal !important;
+          overflow: visible !important;
+          font-variant-ligatures: normal common-ligatures contextual !important;
+          font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
+        }
+        [data-align-mode="center"],
+        p[style*="text-align: center"], p[style*="text-align:center"],
+        h1[style*="text-align: center"], h1[style*="text-align:center"],
+        h2[style*="text-align: center"], h2[style*="text-align:center"],
+        h3[style*="text-align: center"], h3[style*="text-align:center"],
+        h4[style*="text-align: center"], h4[style*="text-align:center"],
+        h5[style*="text-align: center"], h5[style*="text-align:center"],
+        h6[style*="text-align: center"], h6[style*="text-align:center"],
+        blockquote[style*="text-align: center"], blockquote[style*="text-align:center"] {
+          text-align: center !important;
+          text-align-last: center !important;
+          text-indent: 0 !important;
         }
         [dir="auto"] {
           unicode-bidi: isolate !important;
@@ -4215,6 +4711,10 @@ function buildWordPdfCacheKey(doc: WordDocumentState, options?: PdfExportOptions
     fw: doc.fontWeight,
     ls: doc.lineSpacing,
     ws: doc.wordSpacing,
+    lsp: doc.letterSpacing,
+    lsu: doc.letterSpacingUnit,
+    ta: doc.textAlign,
+    dir: doc.direction,
     fi: doc.firstLineIndent,
     pb: doc.paragraphSpacingBefore,
     pa: doc.paragraphSpacingAfter,
@@ -4222,6 +4722,7 @@ function buildWordPdfCacheKey(doc: WordDocumentState, options?: PdfExportOptions
     sf: doc.showFooter,
     bg: doc.pageBgColor,
     pbg: doc.pageBackground,
+    pls: [doc.pageLineStyle, doc.pageLineColor, doc.pageLineSpacing, doc.pageLineMarginRule, doc.pageLineOpacity],
     br: [doc.showBorders, doc.pageBorderStyle, doc.pageBorderPreset, doc.pageBorderArt, doc.pageBorderColor, doc.pageBorderWidth],
     wm: doc.watermarkText,
     pn: doc.pageNumbering,
@@ -4364,6 +4865,7 @@ export async function generateWordPdfBlob(
     }
   }
 
+  let mountedExtraWorksheetCss = '';
   // Priority 2: Build and mount the unified worksheet DOM tree when PrintPreviewModal isn't open (zero raw-text reflow)
   if (elementsToRender.length === 0 && typeof document !== 'undefined') {
     const { container } = buildUnifiedPrintWorksheetDomTree(doc, {
@@ -4373,13 +4875,15 @@ export async function generateWordPdfBlob(
       precomputedMetrics: metrics,
       skipFullHtml: true,
     });
-    const mountedStyle = document.createElement('style');
-    mountedStyle.textContent = `
+    const mountedCssText = `
       ${buildUnifiedWordContentCss('.print-worksheet-content', metrics)}
       .print-worksheet-content table:not([style*="border: none"]):not([style*="border:none"]) { border: 1px solid #cbd5e1; }
       .print-worksheet-content td:not([style*="border"]), .print-worksheet-content th:not([style*="border"]) { border: 1px solid #cbd5e1; padding: 6px; }
       .print-worksheet-content tr { break-inside: avoid !important; page-break-inside: avoid !important; }
     `;
+    mountedExtraWorksheetCss = mountedCssText;
+    const mountedStyle = document.createElement('style');
+    mountedStyle.textContent = mountedCssText;
     container.prepend(mountedStyle);
 
     container.style.position = 'fixed';
@@ -4417,6 +4921,9 @@ export async function generateWordPdfBlob(
       if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
         await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
       }
+      const effectiveExtraDocCss = mountedExtraWorksheetCss
+        ? `${precomputedExtraDocCss}\n${mountedExtraWorksheetCss}`
+        : precomputedExtraDocCss;
       const totalExportCount = elementsToRender.length;
       for (let i = 0; i < totalExportCount; i++) {
         options?.onProgress?.(i + 1, totalExportCount);
@@ -4436,7 +4943,7 @@ export async function generateWordPdfBlob(
           preservePreviewLayout: isLivePreview,
           renderCanvas: renderDomElementToCanvas,
           precomputedInlineFontCss,
-          precomputedExtraDocCss,
+          precomputedExtraDocCss: effectiveExtraDocCss,
           imageDataUriCache,
         });
         outputPageIdx += 1;
@@ -4493,8 +5000,8 @@ export async function generateWordPdfBlob(
           [
             pdfBlob,
             marker === 'GZ'
-              ? `\n%OFFICE_PRO_DOC_STATE_GZ_START%${payload}%OFFICE_PRO_DOC_STATE_GZ_END%\n`
-              : `\n%OFFICE_PRO_DOC_STATE_START%${payload}%OFFICE_PRO_DOC_STATE_END%\n`,
+              ? `\n%OFFICE_PRO_DOC_STATE_GZ_START%${payload}%OFFICE_PRO_DOC_STATE_GZ_END%\n%%EOF\n`
+              : `\n%OFFICE_PRO_DOC_STATE_START%${payload}%OFFICE_PRO_DOC_STATE_END%\n%%EOF\n`,
           ],
           { type: 'application/pdf' }
         )

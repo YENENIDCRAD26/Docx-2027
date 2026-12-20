@@ -329,8 +329,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   // Navigation tabs in sidebar
   const [activeSidebarTab, setActiveSidebarTab] = useState<'printer' | 'layout'>('printer');
 
-  // View Mode: Single page vs Full Document
-  const [viewMode, setViewMode] = useState<'single' | 'all'>('single');
+  // View Mode: Continuous vertical scroll ('all') vs Single page ('single')
+  const [viewMode, setViewMode] = useState<'single' | 'all'>('all');
 
   // Layout states editable directly inside preview
   const anyWordState = wordState as any;
@@ -406,9 +406,19 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     typeof window !== 'undefined' ? window.innerWidth : 900
   );
   const previewCanvasRef = React.useRef<HTMLElement>(null);
+  const bottomDockRef = React.useRef<HTMLDivElement>(null);
+  const [bottomDockHeight, setBottomDockHeight] = useState<number>(98);
   const continuousPageRefs = React.useRef<(HTMLDivElement | null)[]>([]);
   const isProgrammaticScrollRef = React.useRef<boolean>(false);
   const programmaticScrollTimerRef = React.useRef<number | null>(null);
+  const touchSwipeRef = React.useRef<{
+    x: number;
+    y: number;
+    scrollTop: number;
+    scrollLeft: number;
+    atTop: boolean;
+    atBottom: boolean;
+  } | null>(null);
   const [showMarginGuides, setShowMarginGuides] = useState<boolean>(() =>
     mode === 'word' ? wordState?.showMarginGuides !== false : false
   );
@@ -578,24 +588,29 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     }
   }, [isOpen, mode, wordState]);
 
-  // Observe preview canvas width so mobile & desktop viewports auto-fit without paper clipping
+  // Observe preview canvas width & bottom dock height so mobile & desktop viewports auto-fit without clipping
   useEffect(() => {
     if (!isOpen) return;
     const el = previewCanvasRef.current;
-    if (!el) return;
-    const updateSize = () => {
-      if (el.clientWidth > 0) {
+    const dockEl = bottomDockRef.current;
+    const updateSizes = () => {
+      if (el && el.clientWidth > 0) {
         setCanvasViewportWidth(el.clientWidth);
       }
+      if (dockEl) {
+        const h = Math.ceil(dockEl.getBoundingClientRect().height);
+        if (h > 0) setBottomDockHeight(h);
+      }
     };
-    updateSize();
+    updateSizes();
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(updateSize);
-      ro.observe(el);
+      const ro = new ResizeObserver(updateSizes);
+      if (el) ro.observe(el);
+      if (dockEl) ro.observe(dockEl);
       return () => ro.disconnect();
     }
-    window.addEventListener('resize', updateSize);
-    return () => window.removeEventListener('resize', updateSize);
+    window.addEventListener('resize', updateSizes);
+    return () => window.removeEventListener('resize', updateSizes);
   }, [isOpen, showSettingsSidebar]);
 
   // Unified mathematical calculation of dimensions, scale, margins, and capacity
@@ -748,6 +763,104 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     }
   }, [currentPage, totalPages]);
 
+  // Sync active page indicator (صفحة X من N) with the most visible page in viewport via IntersectionObserver
+  useEffect(() => {
+    if (!isOpen || viewMode !== 'all') return;
+    const rootEl = previewCanvasRef.current;
+    if (!rootEl || typeof IntersectionObserver === 'undefined') return;
+
+    const visibleHeights = new Map<number, number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (isProgrammaticScrollRef.current) return;
+        for (const entry of entries) {
+          const attr = entry.target.getAttribute('data-preview-page');
+          const pNum = attr ? parseInt(attr, 10) : NaN;
+          if (!Number.isFinite(pNum)) continue;
+          visibleHeights.set(pNum, entry.isIntersecting ? entry.intersectionRect.height : 0);
+        }
+        let bestPage = 1;
+        let maxVisibleHeight = -1;
+        visibleHeights.forEach((h, pNum) => {
+          if (h > maxVisibleHeight && h > 0) {
+            maxVisibleHeight = h;
+            bestPage = pNum;
+          }
+        });
+        if (maxVisibleHeight > 0) {
+          setCurrentPage((prev) => (prev !== bestPage ? bestPage : prev));
+        }
+      },
+      {
+        root: rootEl,
+        threshold: [0, 0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1],
+      }
+    );
+
+    for (let i = 0; i < totalPages; i++) {
+      const pageEl = continuousPageRefs.current[i];
+      if (pageEl) observer.observe(pageEl);
+    }
+
+    return () => observer.disconnect();
+  }, [isOpen, viewMode, totalPages, zoom, paperSizeId, orientation, fontsVersion]);
+
+  const scrollToPreviewPage = React.useCallback(
+    (targetPage: number) => {
+      const clamped = Math.max(1, Math.min(totalPages, targetPage));
+      setCurrentPage(clamped);
+      const container = previewCanvasRef.current;
+      if (viewMode === 'all') {
+        const targetEl = continuousPageRefs.current[clamped - 1];
+        if (targetEl && container) {
+          isProgrammaticScrollRef.current = true;
+          if (programmaticScrollTimerRef.current) {
+            window.clearTimeout(programmaticScrollTimerRef.current);
+          }
+          const containerRect = container.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const nextTop = Math.max(0, targetRect.top - containerRect.top + container.scrollTop - 10);
+          container.scrollTo({ top: nextTop, behavior: 'smooth' });
+          programmaticScrollTimerRef.current = window.setTimeout(() => {
+            isProgrammaticScrollRef.current = false;
+            programmaticScrollTimerRef.current = null;
+          }, 550);
+        }
+      } else if (container) {
+        container.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [totalPages, viewMode]
+  );
+
+  // Clear pending programmatic scroll timer on unmount
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollTimerRef.current) {
+        window.clearTimeout(programmaticScrollTimerRef.current);
+        programmaticScrollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Keyboard navigation support (< / > / PageUp / PageDown) synchronized with active page
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft' || e.key === 'PageDown') {
+        e.preventDefault();
+        scrollToPreviewPage(currentPage + 1);
+      } else if (e.key === 'ArrowRight' || e.key === 'PageUp') {
+        e.preventDefault();
+        scrollToPreviewPage(currentPage - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, currentPage, scrollToPreviewPage]);
+
   const effectivePreviewDocState = useMemo<WordDocumentState | undefined>(() => {
     if (!wordState) return undefined;
     return {
@@ -784,26 +897,60 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     [mode, pageBgColor, pageBackground]
   );
 
-  const scrollToPreviewPage = (targetPage: number) => {
-    const clamped = Math.max(1, Math.min(totalPages, targetPage));
-    setCurrentPage(clamped);
-    if (viewMode === 'all') {
-      const targetEl = continuousPageRefs.current[clamped - 1];
-      if (targetEl) {
-        isProgrammaticScrollRef.current = true;
-        if (programmaticScrollTimerRef.current) {
-          window.clearTimeout(programmaticScrollTimerRef.current);
-        }
-        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        programmaticScrollTimerRef.current = window.setTimeout(() => {
-          isProgrammaticScrollRef.current = false;
-        }, 500);
+  const handlePreviewTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (e.touches.length !== 1) {
+      touchSwipeRef.current = null;
+      return;
+    }
+    const container = previewCanvasRef.current;
+    const touch = e.touches[0];
+    const scrollTop = container?.scrollTop ?? 0;
+    const scrollLeft = container?.scrollLeft ?? 0;
+    const clientHeight = container?.clientHeight ?? 0;
+    const scrollHeight = container?.scrollHeight ?? 0;
+    touchSwipeRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      scrollTop,
+      scrollLeft,
+      atTop: scrollTop <= 4,
+      atBottom: scrollTop + clientHeight >= scrollHeight - 8,
+    };
+  };
+
+  const handlePreviewTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = touchSwipeRef.current;
+    touchSwipeRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const container = previewCanvasRef.current;
+    const touch = e.changedTouches[0];
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const movedHorizScroll = container ? Math.abs(container.scrollLeft - start.scrollLeft) : 0;
+
+    // Horizontal swipe navigation (< / >) when not panning wide zoomed content
+    if (Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.45 && movedHorizScroll < 14) {
+      if (dx < 0 && currentPage < totalPages) {
+        scrollToPreviewPage(currentPage + 1);
+      } else if (dx > 0 && currentPage > 1) {
+        scrollToPreviewPage(currentPage - 1);
+      }
+      return;
+    }
+
+    // In single-page mode, swiping/pulling up at bottom edge advances to next page
+    if (viewMode === 'single') {
+      if (start.atBottom && dy < -58 && Math.abs(dy) > Math.abs(dx) * 1.25 && currentPage < totalPages) {
+        scrollToPreviewPage(currentPage + 1);
+      } else if (start.atTop && dy > 58 && Math.abs(dy) > Math.abs(dx) * 1.25 && currentPage > 1) {
+        scrollToPreviewPage(currentPage - 1);
       }
     }
   };
 
   const handlePreviewScroll = () => {
     if (viewMode !== 'all' || isProgrammaticScrollRef.current) return;
+    if (typeof IntersectionObserver !== 'undefined') return;
     const container = previewCanvasRef.current;
     if (!container) return;
 
@@ -1381,186 +1528,24 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   return (
     <div 
-      className={`fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100 select-none animate-in fade-in overflow-hidden ${isFullscreen ? 'p-0' : ''}`}
+      className={`fixed inset-0 h-[100dvh] z-50 flex flex-col bg-slate-950 text-slate-100 select-none animate-in fade-in overflow-hidden ${isFullscreen ? 'p-0' : ''}`}
+      style={{ '--preview-dock-height': `${bottomDockHeight}px` } as React.CSSProperties}
       dir="rtl"
     >
-      {/* الحاوية الرئيسية الموحدة لشريط أدوات المعاينة والطباعة العلوي (سطرين × 5 أعمدة RTL) */}
-      <div className="print-preview-toolbar" dir="rtl">
-        {/* السطر الأول: أزرار العمليات والتصدير */}
-        <div className="grid grid-cols-5 gap-1.5 w-full">
-          <button
-            type="button"
-            id="print-preview-execute-button"
-            onClick={handleExecutePrint}
-            className="toolbar-item-btn btn-cyan cursor-pointer"
-            title="إرسال أمر الطباعة المباشر"
-          >
-            <Printer className="w-3.5 h-3.5 shrink-0" />
-            <span>طباعة</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExecuteExportPdf}
-            disabled={isExporting}
-            className="toolbar-item-btn btn-red cursor-pointer disabled:opacity-50"
-            title="تصدير وحفظ المستند بتنسيق PDF عالي الجودة"
-          >
-            <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {isExporting
-                ? exportProgress
-                  ? `${exportProgress.current}/${exportProgress.total}`
-                  : 'جاري...'
-                : 'حفظ PDF'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSharePdfNow('system')}
-            disabled={isExporting}
-            className="toolbar-item-btn btn-green cursor-pointer disabled:opacity-50"
-            title="مشاركة المستند عبر تطبيقات النظام"
-          >
-            <Share2 className="w-3.5 h-3.5 shrink-0" />
-            <span>مشاركة</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCapturePreviewScreenshot}
-            disabled={isCapturingScreenshot}
-            className="toolbar-item-btn btn-light cursor-pointer disabled:opacity-50"
-            title="التقاط وتصدير الصفحة كصورة عالية الدقة 300 DPI"
-          >
-            <Camera className="w-3.5 h-3.5 shrink-0 text-teal-300" />
-            <span>{isCapturingScreenshot ? 'جاري...' : 'تصدير صورة'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowSettingsSidebar(!showSettingsSidebar)}
-            className={`toolbar-item-btn btn-light cursor-pointer ${showSettingsSidebar ? 'ring-1 ring-blue-400 bg-slate-700' : ''}`}
-            title="إظهار / إخفاء لوحة إعدادات الطباعة والتخطيط"
-          >
-            <Sliders className="w-3.5 h-3.5 shrink-0 text-blue-300" />
-            <span>الإعدادات</span>
-          </button>
-        </div>
-
-        {/* السطر الثاني: أزرار التنقل والعرض */}
-        <div className="grid grid-cols-5 gap-1.5 w-full">
-          {/* 1. أداة التنقل بين الصفحات */}
-          <div className="inline-flex items-center justify-between bg-slate-900/70 border border-white/15 rounded-[7px] px-1 min-h-[36px] text-[11px]">
-            <button
-              type="button"
-              onClick={() => scrollToPreviewPage(currentPage - 1)}
-              disabled={currentPage <= 1}
-              className="p-1 rounded hover:bg-slate-700 disabled:opacity-35 cursor-pointer shrink-0"
-              title="الصفحة السابقة"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-            <span className="font-mono font-bold text-amber-300 truncate text-center px-0.5">
-              {currentPage}/{totalPages}
-            </span>
-            <button
-              type="button"
-              onClick={() => scrollToPreviewPage(currentPage + 1)}
-              disabled={currentPage >= totalPages}
-              className="p-1 rounded hover:bg-slate-700 disabled:opacity-35 cursor-pointer shrink-0"
-              title="الصفحة التالية"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* 2. أداة التحكم بنسبة التكبير والتصغير */}
-          <div className="preview-zoom-controls w-full justify-between min-h-[36px]">
-            <button
-              type="button"
-              className="toolbar-item-btn btn-light shrink-0"
-              onClick={() => {
-                setHasUserAdjustedZoom(true);
-                setZoom((z) => Math.max(z - 10, 25));
-              }}
-              title="تصغير العرض"
-            >
-              -
-            </button>
-            <span
-              className="zoom-percentage-display flex-1 min-w-0 truncate"
-              onClick={() => {
-                setHasUserAdjustedZoom(false);
-                setZoom(fitWidthZoom);
-              }}
-              title="انقر لملاءمة الورقة مع عرض الشاشة"
-            >
-              {Math.round(zoom)}%
-            </span>
-            <button
-              type="button"
-              className="toolbar-item-btn btn-light shrink-0"
-              onClick={() => {
-                setHasUserAdjustedZoom(true);
-                setZoom((z) => Math.min(z + 10, 200));
-              }}
-              title="تكبير العرض"
-            >
-              +
-            </button>
-          </div>
-
-          {/* 3. زر ملاءمة عرض المستند للشاشة */}
-          <button
-            type="button"
-            onClick={() => {
-              setHasUserAdjustedZoom(false);
-              setZoom(fitWidthZoom);
-            }}
-            className="toolbar-item-btn btn-light cursor-pointer"
-            title="ملاءمة تلقائية لعرض الصفحة"
-          >
-            <Maximize2 className="w-3.5 h-3.5 shrink-0 text-sky-300" />
-            <span>ملاءمة</span>
-          </button>
-
-          {/* 4. زر التبديل بين وضع العرض المتصل والفردي */}
-          <button
-            type="button"
-            onClick={() => setViewMode(viewMode === 'single' ? 'all' : 'single')}
-            className={`toolbar-item-btn btn-light cursor-pointer ${viewMode === 'all' ? 'ring-1 ring-blue-400 bg-blue-700' : ''}`}
-            title="التبديل بين العرض المتصل لكل الصفحات أو العرض الفردي"
-          >
-            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-            <span>{viewMode === 'all' ? 'متصل' : 'فردي'}</span>
-          </button>
-
-          {/* 5. زر الإغلاق في أقصى اليسار */}
-          <button
-            type="button"
-            id="print-preview-close-button"
-            onClick={onClose}
-            className="toolbar-item-btn btn-light cursor-pointer hover:bg-rose-900/80 text-rose-200"
-            title="إغلاق نافذة المعاينة"
-          >
-            <X className="w-3.5 h-3.5 shrink-0" />
-            <span>إغلاق</span>
-          </button>
-        </div>
-      </div>
-
-      {/* شريط المعاينة السريع: معلومات الورقة وزر إظهار/إخفاء حدود الطباعة */}
+      {/* شريط المعاينة السريع العلوي: معلومات الورقة ومؤشر الصفحة النشطة وزر إظهار/إخفاء حدود الطباعة */}
       <div
-        className="no-print bg-slate-900/95 border-b border-slate-800 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] shrink-0"
+        className="print-preview-top-bar no-print bg-slate-900/95 border-b border-slate-800 px-3 py-1.5 flex items-center justify-between gap-2 text-[11px] shrink-0"
         dir="rtl"
       >
         <div className="flex items-center gap-2 text-slate-300 truncate min-w-0">
           <span className="font-bold text-slate-200 truncate">
             {paperSizeId} • {isPortrait ? 'عمودي' : 'أفقي'}
           </span>
-          <span className="text-slate-600 hidden sm:inline">|</span>
+          <span className="text-slate-600" aria-hidden="true">·</span>
+          <span className="font-bold text-amber-300 shrink-0">
+            صفحة {currentPage} من {totalPages}
+          </span>
+          <span className="text-slate-600 hidden sm:inline" aria-hidden="true">|</span>
           <span className="text-slate-400 hidden sm:inline">
             الهوامش: {effectiveMargins.top} / {effectiveMargins.right} / {effectiveMargins.bottom} / {effectiveMargins.left} سم
           </span>
@@ -1588,10 +1573,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       </div>
 
       {/* 2. Main Content Split: Settings Sidebar + Realistic WYSIWYG Canvas */}
-      <div className="flex-1 flex overflow-hidden relative">
-        {/* ================= SETTINGS SIDEBAR (Slide-over on mobile, docked on lg+) ================= */}
+      <div className="flex-1 min-h-0 flex overflow-hidden relative">
+        {/* ================= SETTINGS SIDEBAR (Slide-over on mobile above bottom dock, docked on lg+) ================= */}
         {showSettingsSidebar && (
-          <aside className="fixed lg:static inset-y-0 right-0 z-40 w-[86vw] max-w-sm lg:w-96 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 overflow-y-auto p-4 space-y-4 shadow-2xl text-xs">
+          <aside className="fixed lg:static top-0 max-lg:bottom-[var(--preview-dock-height,98px)] lg:inset-y-auto right-0 z-30 w-[86vw] max-w-sm lg:w-96 bg-slate-900 border-l border-slate-800 flex flex-col shrink-0 overflow-y-auto p-4 space-y-4 shadow-2xl text-xs">
             <div className="flex lg:hidden items-center justify-between pb-2 border-b border-slate-800">
               <span className="font-bold text-slate-200 flex items-center gap-1.5">
                 <Sliders className="w-3.5 h-3.5 text-blue-400" />
@@ -2557,7 +2542,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         <main
           ref={previewCanvasRef}
           onScroll={handlePreviewScroll}
-          className="preview-modal-container print-container flex-1 p-3 sm:p-6 md:p-10 relative"
+          onTouchStart={handlePreviewTouchStart}
+          onTouchEnd={handlePreviewTouchEnd}
+          className="preview-modal-container print-container flex-1 min-h-0 overflow-y-auto overflow-x-auto p-3 sm:p-6 md:p-10 relative"
+          style={{
+            scrollPaddingBottom: `${Math.max(24, bottomDockHeight + 16)}px`,
+            paddingBottom: `calc(${Math.max(40, Math.round(bottomDockHeight * 0.4) + 24)}px + env(safe-area-inset-bottom, 0px))`,
+          }}
         >
           {/* VIEW MODE 1: SINGLE PAGE PREVIEW */}
           {viewMode === 'single' ? (
@@ -2565,7 +2556,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               dir="ltr"
               style={{
                 width: '100%',
-                minHeight: `${scaledPaperHeightPx + 40}px`,
+                minHeight: `${scaledPaperHeightPx + 36}px`,
                 display: 'flex',
                 justifyContent: 'center',
                 alignItems: 'flex-start',
@@ -2575,66 +2566,76 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             >
               <div
                 style={{
-                  width: `${unifiedPaperMetrics.widthPx}px`,
-                  minHeight: `${unifiedPaperMetrics.heightPx}px`,
-                  height: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'auto',
-                  transform: `scale(${scaleRatio})`,
-                  transformOrigin: 'top center',
-                  transition: 'transform 0.1s ease-out',
-                  filter: colorMode === 'grayscale' ? 'grayscale(100%)' : 'none',
+                  width: `${scaledPaperWidthPx}px`,
+                  height: mode === 'word' ? `${scaledPaperHeightPx}px` : undefined,
+                  minHeight: `${scaledPaperHeightPx}px`,
+                  position: 'relative',
+                  flexShrink: 0,
                 }}
               >
-                {/* Single Physical Paper Sheet */}
                 <div
-                  id="print-preview-rendered-sheet"
-                  data-preview-sheet="true"
-                  dir={mode === 'word' ? unifiedPaperMetrics.capacity.direction : 'rtl'}
                   style={{
-                    width: `${unifiedPaperMetrics.widthCm}cm`,
-                    minHeight: `${unifiedPaperMetrics.heightCm}cm`,
-                    height: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'auto',
-                    maxHeight: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'none',
-                    boxSizing: 'border-box',
-                    backgroundColor: effectivePreviewSheetBgColor,
-                    padding: 0,
-                    margin: '20px auto',
-                    overflow: mode === 'word' ? 'hidden' : 'visible',
-                    boxShadow: '0 4px 15px rgba(0, 0, 0, 0.3)',
+                    width: `${unifiedPaperMetrics.widthPx}px`,
+                    minHeight: `${unifiedPaperMetrics.heightPx}px`,
+                    height: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'auto',
+                    transform: `scale(${scaleRatio})`,
+                    transformOrigin: 'top left',
+                    transition: 'transform 0.1s ease-out',
+                    filter: colorMode === 'grayscale' ? 'grayscale(100%)' : 'none',
                   }}
-                  className="preview-a4-page text-slate-900 rounded-xs relative flex flex-col justify-start transition-all duration-200"
                 >
-                  {/* Authentic Page Border & Decorative Frame matching WordEditor */}
-                  {mode === 'word' && effectivePreviewDocState && (
-                    <PageBorderDecorator
-                      docState={effectivePreviewDocState}
-                      pageWidthCm={unifiedPaperMetrics.widthCm}
-                      pageHeightCm={unifiedPaperMetrics.heightCm}
-                      totalPages={totalPages}
-                      pageNumber={wordPageNumberMap[currentPage - 1] || currentPage}
-                    />
-                  )}
+                  {/* Single Physical Paper Sheet */}
+                  <div
+                    id="print-preview-rendered-sheet"
+                    data-preview-sheet="true"
+                    dir={mode === 'word' ? unifiedPaperMetrics.capacity.direction : 'rtl'}
+                    style={{
+                      width: `${unifiedPaperMetrics.widthCm}cm`,
+                      minHeight: `${unifiedPaperMetrics.heightCm}cm`,
+                      height: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'auto',
+                      maxHeight: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'none',
+                      boxSizing: 'border-box',
+                      backgroundColor: effectivePreviewSheetBgColor,
+                      padding: 0,
+                      margin: 0,
+                      overflow: mode === 'word' ? 'hidden' : 'visible',
+                      boxShadow: '0 4px 15px rgba(0, 0, 0, 0.3)',
+                    }}
+                    className="preview-a4-page text-slate-900 rounded-xs relative flex flex-col justify-start transition-all duration-200"
+                  >
+                    {/* Authentic Page Border & Decorative Frame matching WordEditor */}
+                    {mode === 'word' && effectivePreviewDocState && (
+                      <PageBorderDecorator
+                        docState={effectivePreviewDocState}
+                        pageWidthCm={unifiedPaperMetrics.widthCm}
+                        pageHeightCm={unifiedPaperMetrics.heightCm}
+                        totalPages={totalPages}
+                        pageNumber={wordPageNumberMap[currentPage - 1] || currentPage}
+                      />
+                    )}
 
-                  {/* Watermark Overlay */}
-                  {wordState?.watermarkText && (
-                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none overflow-hidden z-0">
-                      <span className="text-slate-300/40 text-7xl font-bold -rotate-45 font-serif uppercase tracking-widest whitespace-nowrap">
-                        {wordState.watermarkText}
-                      </span>
-                    </div>
-                  )}
+                    {/* Watermark Overlay */}
+                    {wordState?.watermarkText && (
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none select-none overflow-hidden z-0">
+                        <span className="text-slate-300/40 text-7xl font-bold -rotate-45 font-serif uppercase tracking-widest whitespace-nowrap">
+                          {wordState.watermarkText}
+                        </span>
+                      </div>
+                    )}
 
-                  {/* Optional Dashed Margin Guides (clean rectangle without text label) */}
-                  {showMarginGuides && !isCapturingScreenshot && (
-                    <div
-                      style={{
-                        top: `${effectiveMargins.top}cm`,
-                        bottom: `${effectiveMargins.bottom}cm`,
-                        right: `${effectiveMargins.right}cm`,
-                        left: `${effectiveMargins.left}cm`,
-                      }}
-                      className="absolute pointer-events-none border border-dashed border-indigo-400/50 z-20 no-print"
-                    />
-                  )}
+                    {/* Optional Dashed Margin Guides (clean rectangle without text label) */}
+                    {showMarginGuides && !isCapturingScreenshot && (
+                      <div
+                        data-preview-guide="true"
+                        style={{
+                          top: `${effectiveMargins.top}cm`,
+                          bottom: `${effectiveMargins.bottom}cm`,
+                          right: `${effectiveMargins.right}cm`,
+                          left: `${effectiveMargins.left}cm`,
+                        }}
+                        className="absolute pointer-events-none border border-dashed border-indigo-400/50 z-20 no-print"
+                      />
+                    )}
 
                   {/* Page Header (Word mode only) */}
                   {mode === 'word' && showHeader && (
@@ -2741,11 +2742,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   {mode === 'word' && !showFooter && renderFloatingEdgePageNumber(currentPage - 1, false)}
                 </div>
               </div>
+              </div>
             </div>
           ) : (
             /* VIEW MODE 2: CONTINUOUS VERTICAL MULTI-PAGE VIEW */
             <div
-              className="my-2 sm:my-4 flex flex-col items-center w-full"
+              className="my-2 sm:my-4 flex flex-col items-center gap-5 w-full"
               style={{
                 filter: colorMode === 'grayscale' ? 'grayscale(100%)' : 'none',
               }}
@@ -2761,17 +2763,17 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       continuousPageRefs.current[pIdx] = el;
                     }}
                     data-preview-page={pageNumber}
-                    className="flex flex-col items-center gap-2 cursor-pointer group w-full"
+                    className="flex flex-col items-center gap-2 cursor-pointer group w-full scroll-mt-3"
                     onClick={() => setCurrentPage(pageNumber)}
                     onDoubleClick={() => {
                       setCurrentPage(pageNumber);
                       setViewMode('single');
                     }}
                   >
-                    <div className="flex items-center gap-2 text-xs text-slate-200 font-bold group-hover:text-blue-300 transition no-print">
+                    <div className="preview-page-badge flex items-center gap-2 text-xs text-slate-200 font-bold group-hover:text-blue-300 transition no-print">
                       <span>صفحة {pageNumber} من {totalPages}</span>
                       {isSelected && (
-                        <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px]">الحالية</span>
+                        <span className="text-blue-400 font-bold">· الحالية</span>
                       )}
                     </div>
 
@@ -2779,9 +2781,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       dir="ltr"
                       style={{
                         width: `${scaledPaperWidthPx}px`,
-                        display: 'flex',
-                        justifyContent: 'center',
+                        height: mode === 'word' ? `${scaledPaperHeightPx}px` : undefined,
+                        minHeight: `${scaledPaperHeightPx}px`,
                         position: 'relative',
+                        flexShrink: 0,
                       }}
                     >
                       <div
@@ -2790,8 +2793,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                           minHeight: `${unifiedPaperMetrics.heightPx}px`,
                           height: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'auto',
                           transform: `scale(${scaleRatio})`,
-                          transformOrigin: 'top center',
-                          marginBottom: `${verticalScaleCompMargin}px`,
+                          transformOrigin: 'top left',
+                          marginBottom: mode === 'excel' ? `${verticalScaleCompMargin}px` : '0px',
                           transition: 'transform 0.1s ease-out',
                         }}
                       >
@@ -2835,6 +2838,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
                           {showMarginGuides && !isCapturingScreenshot && (
                             <div
+                              data-preview-guide="true"
                               style={{
                                 top: `${effectiveMargins.top}cm`,
                                 bottom: `${effectiveMargins.bottom}cm`,
@@ -2951,26 +2955,206 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   </div>
                 );
               })}
+              <div className="h-6 sm:h-10 shrink-0 w-full no-print" aria-hidden="true" />
             </div>
           )}
+        </main>
+      </div>
 
-          {/* Unscaled 1:1 Live DOM Export Source for 100% Parity with PDF / Print / Image Export */}
-          <div
-            id="print-preview-export-source"
-            aria-hidden="true"
-            className="no-print"
-            style={{
-              position: 'fixed',
-              left: '0',
-              top: '0',
-              width: `${unifiedPaperMetrics.widthPx}px`,
-              height: 'auto',
-              overflow: 'visible',
-              pointerEvents: 'none',
-              opacity: 0,
-              zIndex: -99999,
-            }}
+      {/* الشريط السفلي الثابت (Sticky/Fixed Bottom Dock) بأزرار العمليات والتنقل والعرض مع دعم المساحة الآمنة للهاتف */}
+      <div
+        ref={bottomDockRef}
+        className="print-preview-toolbar no-print sticky bottom-0 left-0 right-0 z-40 shrink-0"
+        dir="rtl"
+      >
+        {/* السطر الأول: أزرار العمليات والتصدير */}
+        <div className="grid grid-cols-5 gap-1.5 w-full">
+          <button
+            type="button"
+            id="print-preview-execute-button"
+            onClick={handleExecutePrint}
+            className="toolbar-item-btn btn-cyan cursor-pointer"
+            title="إرسال أمر الطباعة المباشر"
           >
+            <Printer className="w-3.5 h-3.5 shrink-0" />
+            <span>طباعة</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExecuteExportPdf}
+            disabled={isExporting}
+            className="toolbar-item-btn btn-red cursor-pointer disabled:opacity-50"
+            title="تصدير وحفظ المستند بتنسيق PDF عالي الجودة"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {isExporting
+                ? exportProgress
+                  ? `${exportProgress.current}/${exportProgress.total}`
+                  : 'جاري...'
+                : 'حفظ PDF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSharePdfNow('system')}
+            disabled={isExporting}
+            className="toolbar-item-btn btn-green cursor-pointer disabled:opacity-50"
+            title="مشاركة المستند عبر تطبيقات النظام"
+          >
+            <Share2 className="w-3.5 h-3.5 shrink-0" />
+            <span>مشاركة</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCapturePreviewScreenshot}
+            disabled={isCapturingScreenshot}
+            className="toolbar-item-btn btn-light cursor-pointer disabled:opacity-50"
+            title="التقاط وتصدير الصفحة كصورة عالية الدقة 300 DPI"
+          >
+            <Camera className="w-3.5 h-3.5 shrink-0 text-teal-300" />
+            <span>{isCapturingScreenshot ? 'جاري...' : 'تصدير صورة'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSettingsSidebar(!showSettingsSidebar)}
+            className={`toolbar-item-btn btn-light cursor-pointer ${showSettingsSidebar ? 'ring-1 ring-blue-400 bg-slate-700' : ''}`}
+            title="إظهار / إخفاء لوحة إعدادات الطباعة والتخطيط"
+          >
+            <Sliders className="w-3.5 h-3.5 shrink-0 text-blue-300" />
+            <span>الإعدادات</span>
+          </button>
+        </div>
+
+        {/* السطر الثاني: أزرار التنقل والعرض */}
+        <div className="grid grid-cols-5 gap-1.5 w-full">
+          {/* 1. أداة التنقل بين الصفحات */}
+          <div className="inline-flex items-center justify-between bg-slate-900/70 border border-white/15 rounded-[7px] px-1 min-h-[36px] text-[11px]">
+            <button
+              type="button"
+              onClick={() => scrollToPreviewPage(currentPage - 1)}
+              disabled={currentPage <= 1}
+              className="p-1 rounded hover:bg-slate-700 disabled:opacity-35 cursor-pointer shrink-0"
+              title="الصفحة السابقة"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono font-bold text-amber-300 truncate text-center px-0.5">
+              {currentPage}/{totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => scrollToPreviewPage(currentPage + 1)}
+              disabled={currentPage >= totalPages}
+              className="p-1 rounded hover:bg-slate-700 disabled:opacity-35 cursor-pointer shrink-0"
+              title="الصفحة التالية"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* 2. أداة التحكم بنسبة التكبير والتصغير */}
+          <div className="preview-zoom-controls w-full justify-between min-h-[36px]">
+            <button
+              type="button"
+              className="toolbar-item-btn btn-light shrink-0"
+              onClick={() => {
+                setHasUserAdjustedZoom(true);
+                setZoom((z) => Math.max(z - 10, 25));
+              }}
+              title="تصغير العرض"
+            >
+              -
+            </button>
+            <span
+              className="zoom-percentage-display flex-1 min-w-0 truncate"
+              onClick={() => {
+                setHasUserAdjustedZoom(false);
+                setZoom(fitWidthZoom);
+              }}
+              title="انقر لملاءمة الورقة مع عرض الشاشة"
+            >
+              {Math.round(zoom)}%
+            </span>
+            <button
+              type="button"
+              className="toolbar-item-btn btn-light shrink-0"
+              onClick={() => {
+                setHasUserAdjustedZoom(true);
+                setZoom((z) => Math.min(z + 10, 200));
+              }}
+              title="تكبير العرض"
+            >
+              +
+            </button>
+          </div>
+
+          {/* 3. زر ملاءمة عرض المستند للشاشة */}
+          <button
+            type="button"
+            onClick={() => {
+              setHasUserAdjustedZoom(false);
+              setZoom(fitWidthZoom);
+            }}
+            className="toolbar-item-btn btn-light cursor-pointer"
+            title="ملاءمة تلقائية لعرض الصفحة"
+          >
+            <Maximize2 className="w-3.5 h-3.5 shrink-0 text-sky-300" />
+            <span>ملاءمة</span>
+          </button>
+
+          {/* 4. زر التبديل بين وضع العرض المتصل والفردي */}
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode = viewMode === 'single' ? 'all' : 'single';
+              setViewMode(nextMode);
+              if (nextMode === 'all') {
+                window.setTimeout(() => scrollToPreviewPage(currentPage), 60);
+              }
+            }}
+            className={`toolbar-item-btn btn-light cursor-pointer ${viewMode === 'all' ? 'ring-1 ring-blue-400 bg-blue-700' : ''}`}
+            title="التبديل بين العرض المتصل لكل الصفحات أو العرض الفردي"
+          >
+            <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+            <span>{viewMode === 'all' ? 'متصل' : 'فردي'}</span>
+          </button>
+
+          {/* 5. زر الإغلاق في أقصى اليسار */}
+          <button
+            type="button"
+            id="print-preview-close-button"
+            onClick={onClose}
+            className="toolbar-item-btn btn-light cursor-pointer hover:bg-rose-900/80 text-rose-200"
+            title="إغلاق نافذة المعاينة"
+          >
+            <X className="w-3.5 h-3.5 shrink-0" />
+            <span>إغلاق</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Unscaled 1:1 Live DOM Export Source for 100% Parity with PDF / Print / Image Export */}
+      <div
+        id="print-preview-export-source"
+        aria-hidden="true"
+        className="no-print"
+        style={{
+          position: 'fixed',
+          left: '0',
+          top: '0',
+          width: `${unifiedPaperMetrics.widthPx}px`,
+          height: 'auto',
+          overflow: 'visible',
+          pointerEvents: 'none',
+          opacity: 0,
+          zIndex: -99999,
+        }}
+      >
             {Array.from({ length: totalPages }).map((_, pIdx) => {
               const pageNum = pIdx + 1;
               return (
@@ -3156,9 +3340,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 </div>
               );
             })}
-          </div>
-        </main>
-      </div>
+        </div>
 
       {/* Screenshot Preview Modal (نافذة معاينة لقطة الشاشة مع أدوات التحميل والطباعة والمشاركة) */}
       <ScreenshotPreviewModal
@@ -3179,9 +3361,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         onSelectFolder={handleSelectSaveDestination}
       />
 
-      {/* Toast notification banner */}
+      {/* Toast notification banner (rendered above bottom dock) */}
       {screenshotToast && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[300] bg-slate-900 border border-teal-500/80 text-white px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-bold animate-in fade-in slide-in-from-bottom-2">
+        <div
+          style={{ bottom: `${bottomDockHeight + 14}px` }}
+          className="fixed left-1/2 -translate-x-1/2 z-[300] bg-slate-900 border border-teal-500/80 text-white px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-bold animate-in fade-in slide-in-from-bottom-2"
+        >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span>{screenshotToast}</span>
         </div>

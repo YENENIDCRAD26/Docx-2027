@@ -97,8 +97,19 @@ export const ArabicTashkeelToolbar: React.FC<ArabicTashkeelToolbarProps> = ({
           <button
             key={idx}
             type="button"
-            onClick={() => addTashkeel(item.char)}
-            className="bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:border-amber-400 px-2 py-0.5 rounded-lg text-sm sm:text-base font-bold text-amber-900 dark:text-amber-200 transition cursor-pointer active:scale-95 shrink-0 shadow-2xs font-serif"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              addTashkeel(item.char);
+            }}
+            onClick={(e) => {
+              if (e.detail !== 0) return;
+              addTashkeel(item.char);
+            }}
+            className="bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:border-amber-400 px-2 py-0.5 rounded-lg text-sm sm:text-base font-bold text-amber-900 dark:text-amber-200 transition cursor-pointer active:scale-95 shrink-0 shadow-2xs font-serif touch-manipulation select-none"
             title={item.label}
           >
             {item.char}
@@ -108,8 +119,19 @@ export const ArabicTashkeelToolbar: React.FC<ArabicTashkeelToolbarProps> = ({
 
       <button
         type="button"
-        onClick={removeAllTashkeel}
-        className="mr-auto flex items-center gap-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/60 px-2 py-1 rounded-lg text-[10.5px] font-bold transition cursor-pointer shrink-0"
+        tabIndex={-1}
+        onMouseDown={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          removeAllTashkeel();
+        }}
+        onClick={(e) => {
+          if (e.detail !== 0) return;
+          removeAllTashkeel();
+        }}
+        className="mr-auto flex items-center gap-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/60 px-2 py-1 rounded-lg text-[10.5px] font-bold transition cursor-pointer shrink-0 touch-manipulation select-none"
         title="تجريد الكلمات من التشكيل (للنص المظلل أو المستند كاملاً)"
       >
         <Eraser className="w-3 h-3 text-rose-600" />

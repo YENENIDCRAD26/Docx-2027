@@ -51,6 +51,13 @@ const KASHIDA_OPTIONS: {
   badge: string;
 }[] = [
   {
+    id: 'auto',
+    label: 'كشيدة تلقائية (ذكية A4)',
+    desc: 'تكيف تلقائي ذكي حسب فراغ السطر الأخير (50% / 70%)',
+    preview: 'بسـم اللـه',
+    badge: 'تلقائي',
+  },
+  {
     id: 'low',
     label: 'كشيدة خفيفة',
     desc: 'مدّ خفيف متوازن للحروف المتصلة',
@@ -82,6 +89,7 @@ const KASHIDA_OPTIONS: {
 
 const KASHIDA_SHORT_LABELS: Record<KashidaLevel, string> = {
   none: 'كشيدة عربي',
+  auto: 'كشيدة: تلقائي',
   low: 'كشيدة: خفيفة',
   medium: 'كشيدة: متوسطة',
   high: 'كشيدة: عريضة',
@@ -231,12 +239,12 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
     captureLocalSelection();
     restoreBestSelection();
 
-    const targetKashida =
+    const targetKashida: KashidaLevel =
       alignment === 'justify'
         ? kashida === 'none'
           ? 'medium'
           : kashida
-        : kashida;
+        : 'none';
 
     applyWordParagraphAlignment(alignment, { kashidaLevel: targetKashida });
     captureLocalSelection();
@@ -342,6 +350,9 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
           <button
             key={btn.id}
             type="button"
+            onPointerDown={() => {
+              captureLocalSelection();
+            }}
             onMouseDown={(e) => {
               e.preventDefault();
               captureLocalSelection();
@@ -476,14 +487,14 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
                   ) : (
                     <>
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>تفعيل الكشيدة الآن (تطويل متوسط)</span>
+                      <span>تفعيل الكشيدة الآن (تلقائي ذكي)</span>
                     </>
                   )}
                 </span>
                 <span className="text-sm font-serif leading-none opacity-85" style={{ letterSpacing: 0 }}>ـــ</span>
               </button>
 
-              {/* مستويات التمديد (خفيفة / متوسطة / عريضة / إزالة نهائية) */}
+              {/* مستويات التمديد (تلقائية / خفيفة / متوسطة / عريضة / إزالة نهائية) */}
               <div className="space-y-1">
                 {KASHIDA_OPTIONS.map((opt) => {
                   const selected = activeKashida === opt.id;
@@ -544,7 +555,7 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
                   onClick={(e) =>
                     handleSelectKashidaLevel(
                       e,
-                      activeKashida === 'none' ? 'medium' : activeKashida,
+                      activeKashida === 'none' ? 'auto' : activeKashida,
                       true
                     )
                   }

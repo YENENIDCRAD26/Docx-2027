@@ -26,6 +26,7 @@ export interface TypingContextInfo {
   isAfterSpace: boolean;
   isAtStart: boolean;
   detectedLang: 'ar' | 'en';
+  isNumericPrefix?: boolean;
 }
 
 export interface DocumentContextCache {
@@ -187,6 +188,7 @@ const ARABIC_COLLOCATIONS: Record<string, string[]> = {
   'مع': ['خالص', 'أطيب', 'فائق', 'وافر', 'جزيل'],
   'خالص': ['التحية', 'الشكر', 'التقدير', 'الود'],
   'أطيب': ['التحيات', 'الأمنيات', 'التمنيات'],
+  'لا': ['يزال', 'يوجد', 'مانع', 'سيما', 'بد', 'يجوز', 'تزال'],
 };
 
 const ARABIC_STARTERS: Array<{ text: string; category: string }> = [
@@ -233,8 +235,9 @@ const ENGLISH_PHRASES = [
 
 const ENGLISH_STARTERS = ['Dear Sir/Madam,', 'Please', 'Subject:', 'In reference to', 'Thank you', 'Best regards,'];
 
-const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+const ARABIC_CHAR_REGEX = /[\u0600-\u0620\u0621-\u065F\u066E-\u06D5\u0750-\u077F\u08A0-\u08FF]/;
 const LATIN_CHAR_REGEX = /[a-zA-Z]/;
+const PURE_NUMBER_OR_AMOUNT_REGEX = /^[0-9\u0660-\u0669\u06F0-\u06F9]+(?:[.,،٬٫:/\-][0-9\u0660-\u0669\u06F0-\u06F9]+)*%?$/;
 
 /**
  * Extract active prefix & preceding word directly before the caret
@@ -249,12 +252,24 @@ export function extractTypingContext(
 
   let prefix = '';
   let beforePrefix = text;
+  let isNumericPrefix = false;
 
   if (!isAfterSpace && text.length > 0) {
-    const prefixMatch = text.match(/([=\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFa-zA-Z0-9_\u064B-\u065F\u0670\u0640]+)$/);
-    if (prefixMatch) {
-      prefix = prefixMatch[1];
+    // Preserve multi-segment numbers/amounts/dates (e.g., 3,360,000 / 45.5 / ١٥٠٬٠٠٠ / 2026/1/4) as a single numeric token
+    const numericAmountMatch = text.match(
+      /(?:^|[\s\u00A0()\[\]{}«»"'=+*/])([0-9\u0660-\u0669\u06F0-\u06F9]+(?:[.,،٬٫:/\-][0-9\u0660-\u0669\u06F0-\u06F9]+)*%?)$/
+    );
+    if (numericAmountMatch) {
+      prefix = numericAmountMatch[1];
       beforePrefix = text.slice(0, text.length - prefix.length);
+      isNumericPrefix = true;
+    } else {
+      const prefixMatch = text.match(/([=\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFa-zA-Z0-9_\u064B-\u065F\u0670\u0640]+)$/);
+      if (prefixMatch) {
+        prefix = prefixMatch[1];
+        beforePrefix = text.slice(0, text.length - prefix.length);
+        isNumericPrefix = !prefix.startsWith('=') && PURE_NUMBER_OR_AMOUNT_REGEX.test(prefix);
+      }
     }
   }
 
@@ -284,6 +299,7 @@ export function extractTypingContext(
     isAfterSpace,
     isAtStart,
     detectedLang,
+    isNumericPrefix,
   };
 }
 
@@ -383,6 +399,7 @@ export function extractDocumentContext(docText: string): DocumentContextCache {
  */
 export function getContextualKeyboardSuggestions(params: {
   textBeforeCaret: string;
+  activeParagraphText?: string;
   preferredLang?: 'ar' | 'en';
   mode?: 'word' | 'excel';
   docContext?: DocumentContextCache;
@@ -390,6 +407,7 @@ export function getContextualKeyboardSuggestions(params: {
 }): TextSuggestion[] {
   const {
     textBeforeCaret,
+    activeParagraphText,
     preferredLang = 'ar',
     mode = 'word',
     docContext,
@@ -397,7 +415,8 @@ export function getContextualKeyboardSuggestions(params: {
   } = params;
 
   const ctx = extractTypingContext(textBeforeCaret, preferredLang);
-  const { prefix, prevWord, isAfterSpace, isAtStart, detectedLang } = ctx;
+  const { prefix, prevWord, isAfterSpace, isAtStart, detectedLang, isNumericPrefix } = ctx;
+  const paragraphCtx = activeParagraphText ? extractDocumentContext(activeParagraphText.slice(0, 1800)) : null;
 
   const results: TextSuggestion[] = [];
   const addedNorm = new Set<string>();
@@ -411,6 +430,34 @@ export function getContextualKeyboardSuggestions(params: {
     addedNorm.add(key);
     results.push(item);
   };
+
+  // -------------------------------------------------------------------------
+  // Case 0: Numeric / amount prefix -> NEVER overwrite numbers/amounts; offer safe insert-next units only
+  // -------------------------------------------------------------------------
+  if (prefix.length > 0 && isNumericPrefix) {
+    if (detectedLang === 'ar') {
+      for (const unit of ['ريال', 'ريال يمني', 'ألف', 'مليون', 'عام', '٪', 'م', 'ساعة']) {
+        pushSuggestion({
+          text: unit,
+          category: 'finance',
+          source: 'context',
+          confidence: 0.9,
+          actionType: 'insert-next',
+        });
+      }
+    } else {
+      for (const unit of ['USD', 'SAR', '%', 'items', 'days']) {
+        pushSuggestion({
+          text: unit,
+          category: 'finance',
+          source: 'context',
+          confidence: 0.9,
+          actionType: 'insert-next',
+        });
+      }
+    }
+    return results;
+  }
 
   // -------------------------------------------------------------------------
   // Case 1: Active word/formula prefix being typed right before the caret
@@ -442,7 +489,36 @@ export function getContextualKeyboardSuggestions(params: {
       const normPrefix = normalizeArabic(prefix);
       const rawStrippedPrefix = prefix.replace(/[\u064B-\u065F\u0670\u0640]/g, '');
 
-      // 1B. Learned words matching Arabic prefix
+      // When user just typed exact 'لا' / 'لأ' / 'لإ' / 'لآ', prioritize next-word collocations that keep 'لا' intact
+      if (/^ل[اأإآ]$/.test(rawStrippedPrefix)) {
+        for (const nextOpt of ARABIC_COLLOCATIONS['لا'] || []) {
+          pushSuggestion({
+            text: nextOpt,
+            category: 'phrase',
+            source: 'context',
+            confidence: 0.96,
+            actionType: 'insert-next',
+          });
+        }
+      }
+
+      // 1B. Active paragraph words matching Arabic prefix (highest contextual relevance)
+      if (paragraphCtx?.words.length) {
+        for (const pWord of paragraphCtx.words) {
+          if (!ARABIC_CHAR_REGEX.test(pWord)) continue;
+          const normP = normalizeArabic(pWord);
+          if (normP.startsWith(normPrefix) && normP !== normPrefix) {
+            pushSuggestion({
+              text: pWord,
+              source: 'context',
+              confidence: 0.985,
+              actionType: 'replace-prefix',
+            });
+          }
+        }
+      }
+
+      // 1C. Learned words matching Arabic prefix
       for (const [word, count] of learnedEntries) {
         if (!ARABIC_CHAR_REGEX.test(word)) continue;
         const normWord = normalizeArabic(word);
@@ -456,7 +532,7 @@ export function getContextualKeyboardSuggestions(params: {
         }
       }
 
-      // 1C. Document words matching Arabic prefix
+      // 1D. Document words matching Arabic prefix
       if (docContext?.words.length) {
         for (const docWord of docContext.words) {
           if (!ARABIC_CHAR_REGEX.test(docWord)) continue;
@@ -644,14 +720,27 @@ export function getContextualKeyboardSuggestions(params: {
     if (isPrevArabic) {
       const normPrev = normalizeArabic(prevWord);
 
-      // 2A. Document bigrams first
+      // 2A. Active paragraph bigrams first
+      const paraNext = paragraphCtx?.bigrams.get(normPrev);
+      if (paraNext?.length) {
+        for (const w of paraNext) {
+          pushSuggestion({
+            text: w,
+            source: 'context',
+            confidence: 0.98,
+            actionType: 'insert-next',
+          });
+        }
+      }
+
+      // 2B. Document bigrams
       const docNext = docContext?.bigrams.get(normPrev);
       if (docNext?.length) {
         for (const w of docNext) {
           pushSuggestion({
             text: w,
             source: 'document',
-            confidence: 0.97,
+            confidence: 0.96,
             actionType: 'insert-next',
           });
         }

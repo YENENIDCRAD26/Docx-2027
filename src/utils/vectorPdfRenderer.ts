@@ -206,17 +206,39 @@ export async function renderDomSheetToVectorPdf(
       onclone: (clonedDoc, clonedEl) => {
         if (clonedEl) {
           clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
-          clonedEl.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote').forEach((blk) => {
+          clonedEl.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, span, strong, b, em, i, u, a, font, mark').forEach((blk) => {
+            if (
+              blk.hasAttribute('data-pdf-list-marker') ||
+              blk.hasAttribute('data-pdf-word-locked') ||
+              blk.hasAttribute('data-pdf-locked-word') ||
+              blk.closest('[data-pdf-word-locked="true"]') ||
+              blk.hasAttribute('data-page-lines-layer') ||
+              blk.hasAttribute('data-page-background-layer')
+            ) {
+              return;
+            }
             const blkDir = (blk.getAttribute('dir') || blk.style.direction || 'rtl').toLowerCase();
             if (blkDir === 'ltr') return;
-            const compAlign = clonedDoc.defaultView?.getComputedStyle(blk)?.textAlign || blk.style.textAlign || '';
-            if (compAlign.toLowerCase() === 'justify' || blk.style.textAlign.toLowerCase() === 'justify') {
-              blk.style.textAlign = 'right';
-              (blk.style as any).textJustify = 'auto';
-              blk.style.textAlignLast = 'right';
+            const compStyle = clonedDoc.defaultView?.getComputedStyle(blk);
+            const compAlign = compStyle?.textAlign || blk.style.textAlign || '';
+            const isBlockTag = /^(P|DIV|LI|H[1-6]|TD|TH|BLOCKQUOTE)$/.test(blk.tagName);
+            const isExplicitlyCentered =
+              blk.getAttribute('data-align-mode') === 'center' ||
+              blk.style.textAlign.toLowerCase() === 'center';
+            if (isExplicitlyCentered || (isBlockTag && compAlign.toLowerCase() === 'center')) {
+              blk.style.setProperty('text-align', 'center', 'important');
+              blk.style.setProperty('text-align-last', 'center', 'important');
+              blk.style.setProperty('text-indent', '0px', 'important');
+            } else if (compAlign.toLowerCase() === 'justify' || blk.style.textAlign.toLowerCase() === 'justify') {
+              blk.style.setProperty('text-align', 'right', 'important');
+              blk.style.setProperty('text-justify', 'auto', 'important');
+              blk.style.setProperty('text-align-last', 'right', 'important');
             }
-            if (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal') {
-              blk.style.wordSpacing = '0px';
+            if ((compStyle?.wordSpacing && compStyle.wordSpacing !== '0px' && compStyle.wordSpacing !== 'normal') || (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal')) {
+              blk.style.setProperty('word-spacing', '0px', 'important');
+            }
+            if ((compStyle?.letterSpacing && compStyle.letterSpacing !== '0px' && compStyle.letterSpacing !== 'normal') || (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal')) {
+              blk.style.setProperty('letter-spacing', '0px', 'important');
             }
           });
           let ancestor = clonedEl.parentElement;
@@ -237,9 +259,13 @@ export async function renderDomSheetToVectorPdf(
         }
         const rtlFixStyle = clonedDoc.createElement('style');
         rtlFixStyle.textContent = `
-          [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
+          [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
+          [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
+          [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
           .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"] {
             letter-spacing: 0px !important;
+            word-spacing: 0px !important;
+            text-justify: auto !important;
             font-variant-ligatures: normal common-ligatures contextual !important;
             font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
           }

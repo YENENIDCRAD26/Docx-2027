@@ -47,6 +47,7 @@ const renderSvgDashedEdge = (
   return (
     <svg
       key={`svg-${edge}`}
+      xmlns="http://www.w3.org/2000/svg"
       style={style}
       width="100%"
       height="100%"
@@ -88,7 +89,7 @@ const renderSvgDashedEdgeHtml = (
       ? `top: 0; bottom: 0; right: 0; width: ${strokePx + 2}px;`
       : `top: 0; bottom: 0; left: 0; width: ${strokePx + 2}px;`;
 
-  return `<svg style="position: absolute; pointer-events: none; ${posCss}" width="100%" height="100%" preserveAspectRatio="none"><line x1="${
+  return `<svg xmlns="http://www.w3.org/2000/svg" style="position: absolute; pointer-events: none; ${posCss}" width="100%" height="100%" preserveAspectRatio="none"><line x1="${
     isHorizontal ? '0' : '50%'
   }" y1="${isHorizontal ? '50%' : '0'}" x2="${isHorizontal ? '100%' : '50%'}" y2="${
     isHorizontal ? '50%' : '100%'

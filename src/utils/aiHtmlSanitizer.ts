@@ -181,7 +181,7 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
       const sizePt = tag === 'h1' ? 16 : tag === 'h2' ? 14 : 12.5;
       const color = tag === 'h1' ? '#0f172a' : tag === 'h2' ? '#1e3a8a' : '#1e293b';
       htmlParts.push(
-        `<${tag} dir="${dirAttr}" style="${dirCss} text-align: ${isBasmalah ? 'center' : isRtl ? 'right' : 'left'}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; font-weight: 700; font-size: ${sizePt}pt; color: ${color}; margin: 10pt 0 5pt;">${cleanHeading}</${tag}>`
+        `<${tag} dir="${dirAttr}"${isBasmalah ? ' data-align-mode="center"' : ''} style="${dirCss} text-align: ${isBasmalah ? 'center; text-align-last: center; text-indent: 0px' : isRtl ? 'right' : 'left'}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; font-weight: 700; font-size: ${sizePt}pt; color: ${color}; margin: 10pt 0 5pt;">${cleanHeading}</${tag}>`
       );
       i++;
       continue;
@@ -191,7 +191,7 @@ export function plainTextToPrintHtml(rawText: string, lineSpacingVal: number = 1
     const escaped = escapeHtml(line);
     const isCenteredClosing = /والله\s+ولي\s+التوفيق/.test(line);
     htmlParts.push(
-      `<p dir="${dirAttr}" style="${dirCss} text-align: ${isCenteredClosing ? 'center' : 'justify'}; text-align-last: ${isRtl ? 'right' : 'left'}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; color: #0f172a; line-height: ${lineSpacingVal}; margin-top: 0pt; margin-bottom: 6pt;">${escaped}</p>`
+      `<p dir="${dirAttr}"${isCenteredClosing ? ' data-align-mode="center"' : ''} style="${dirCss} text-align: ${isCenteredClosing ? 'center; text-align-last: center; text-indent: 0px' : `justify; text-align-last: ${isRtl ? 'right' : 'left'}`}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; color: #0f172a; line-height: ${lineSpacingVal}; margin-top: 0pt; margin-bottom: 6pt;">${escaped}</p>`
     );
     i++;
   }

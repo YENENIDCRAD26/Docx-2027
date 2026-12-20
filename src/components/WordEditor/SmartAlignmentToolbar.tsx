@@ -32,6 +32,7 @@ export const SmartAlignmentToolbar: React.FC<SmartAlignmentToolbarProps> = ({
 
   const kashidaLabels: Record<KashidaLevel, string> = {
     none: 'بدون كشيدة',
+    auto: 'كشيدة تلقائية (ذكية)',
     low: 'كشيدة خفيفة',
     medium: 'كشيدة متوسطة',
     high: 'كشيدة عريضة',
@@ -124,8 +125,8 @@ export const SmartAlignmentToolbar: React.FC<SmartAlignmentToolbarProps> = ({
         </button>
 
         {isKashidaMenuOpen && (
-          <div className="absolute top-full right-0 mt-1 w-40 bg-white rounded-lg shadow-xl border border-slate-200 py-1 z-50 text-right">
-            {(['none', 'low', 'medium', 'high'] as KashidaLevel[]).map((lvl) => (
+          <div className="absolute top-full right-0 mt-1 w-44 bg-white rounded-lg shadow-xl border border-slate-200 py-1 z-50 text-right">
+            {(['none', 'auto', 'low', 'medium', 'high'] as KashidaLevel[]).map((lvl) => (
               <button
                 key={lvl}
                 type="button"
