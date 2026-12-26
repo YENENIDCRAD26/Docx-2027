@@ -154,9 +154,10 @@ export function normalizeEditorListsDirection(
     listEl.style.marginLeft = '0';
     listEl.style.marginRight = '0';
 
+    const minPad = listEl.hasAttribute('data-bullet-char') ? 28 : 24;
     if (listDir === 'rtl') {
       const existingRight = parseFloat(listEl.style.paddingRight || '0') || 0;
-      listEl.style.paddingRight = existingRight >= 24 ? `${existingRight}px` : '24px';
+      listEl.style.paddingRight = existingRight >= minPad ? `${existingRight}px` : `${minPad}px`;
       listEl.style.paddingLeft = '0';
       (listEl.style as any).paddingInlineStart = '';
       (listEl.style as any).paddingInlineEnd = '';
@@ -165,7 +166,7 @@ export function normalizeEditorListsDirection(
       }
     } else {
       const existingLeft = parseFloat(listEl.style.paddingLeft || '0') || 0;
-      listEl.style.paddingLeft = existingLeft >= 24 ? `${existingLeft}px` : '24px';
+      listEl.style.paddingLeft = existingLeft >= minPad ? `${existingLeft}px` : `${minPad}px`;
       listEl.style.paddingRight = '0';
       (listEl.style as any).paddingInlineStart = '';
       (listEl.style as any).paddingInlineEnd = '';
@@ -357,8 +358,18 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
         el.style.pointerEvents = '';
         el.style.touchAction = '';
         el.style.resize = '';
-        el.style.letterSpacing = '';
-        el.style.wordSpacing = '';
+        const hasCustomSpacingAttr = el.hasAttribute('data-custom-spacing');
+        if (!hasCustomSpacingAttr) {
+          if (
+            el.style.letterSpacing !== '0px' &&
+            el.style.getPropertyPriority('letter-spacing') !== 'important'
+          ) {
+            el.style.letterSpacing = '';
+          }
+          if (el.style.getPropertyPriority('word-spacing') !== 'important') {
+            el.style.wordSpacing = '';
+          }
+        }
         if (tag !== 'img') {
           el.style.clip = '';
           el.style.clipPath = '';
@@ -370,7 +381,9 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
           el.style.width = '';
           el.style.minWidth = '';
           el.style.maxWidth = '';
-          el.style.lineHeight = '';
+          if (!hasCustomSpacingAttr && el.style.getPropertyPriority('line-height') !== 'important') {
+            el.style.lineHeight = '';
+          }
           el.style.float = '';
         }
         if (isNewspaperCols) {
@@ -657,6 +670,8 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
         const pStrokePtAttr = pEl.getAttribute('data-stroke-pt');
         if (pStrokePtAttr) np.setAttribute('data-stroke-pt', pStrokePtAttr);
         if (pEl.style.color) np.style.color = pEl.style.color;
+        if (pEl.style.unicodeBidi) np.style.unicodeBidi = pEl.style.unicodeBidi;
+        if (pEl.style.letterSpacing) np.style.letterSpacing = pEl.style.letterSpacing;
         if (pEl.style.marginRight) np.style.marginRight = pEl.style.marginRight;
         if (pEl.style.marginLeft) np.style.marginLeft = pEl.style.marginLeft;
         if (idx === 0 && pEl.style.textIndent) np.style.textIndent = pEl.style.textIndent;
@@ -674,6 +689,12 @@ export function normalizeImportedWordHtml(rawHtml: string): string {
       const explicitDir = inferExplicitDir(blk.textContent, blk.getAttribute('dir'));
       blk.setAttribute('dir', explicitDir);
       blk.style.direction = explicitDir;
+      if (explicitDir === 'rtl') {
+        if (!blk.style.unicodeBidi) blk.style.unicodeBidi = 'plaintext';
+        if (!blk.hasAttribute('data-custom-spacing') && !blk.style.letterSpacing) {
+          blk.style.letterSpacing = '0px';
+        }
+      }
       if (!blk.style.textAlign) {
         blk.style.textAlign = explicitDir === 'rtl' ? 'right' : 'left';
       }

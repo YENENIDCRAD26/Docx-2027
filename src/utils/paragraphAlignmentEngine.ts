@@ -145,6 +145,7 @@ export function applyArabicKashidaToText(
   return tokens
     .map((tok) => {
       if (!tok || /^\s+$/.test(tok) || /^[\u2066\u2068]/.test(tok)) return tok;
+      if (/^[•·▪■●○✓✔◆◇▸▹►◄—–\-*]+$/.test(tok)) return tok;
       if (/[0-9٠-٩]/.test(tok) || INLINE_DATE_RE.test(tok)) return tok;
       const pureArabic = tok.replace(/[^\u0621-\u064A\u064B-\u065F\u0670]/g, '');
       if (pureArabic.length < 4) return tok;
@@ -162,6 +163,16 @@ export function applyArabicKashidaToText(
     .join('');
 }
 
+function isNumberedOrBulletedBlock(block: HTMLElement): boolean {
+  if (block.tagName === 'LI') return true;
+  const raw = (block.textContent || '')
+    .replace(/[\u0640\u200B\u200C\u200D\u200E\u200F\u2066-\u2069\uFEFF]/g, '')
+    .trim();
+  return /^(?:[•·▪■●○✓✔◆◇▸▹►◄—–\-*]+\s*|\(?\s*[\d٠-٩]{1,3}\s*[\)\.\-–—:]\s*|\(?\s*(?:أ|ب|ج|د|هـ|و|ز|ح|ط|ي)\s*[\)\.\-–—:]\s*)/.test(
+    raw
+  );
+}
+
 function applyAdaptiveBlockStylingAndProfile(
   block: HTMLElement,
   level: KashidaLevel,
@@ -169,6 +180,8 @@ function applyAdaptiveBlockStylingAndProfile(
   applyTextTransform: boolean = true
 ): AdaptiveKashidaProfile | null {
   if (!block || block.getAttribute('data-protected') === 'true') return null;
+  const isListItem = block.tagName === 'LI';
+  const isNumberedOrBulleted = isNumberedOrBulletedBlock(block);
 
   if (level === 'none' || isKashidaExcludedBlock(block.textContent || '', block.tagName)) {
     const prevAlign = block.getAttribute('data-prev-align');
@@ -184,6 +197,11 @@ function applyAdaptiveBlockStylingAndProfile(
     block.removeAttribute('data-kashida-auto');
     block.removeAttribute('data-kashida-mode');
     block.removeAttribute('data-kashida-gap-ratio');
+    block.removeAttribute('data-kashida-list-compat');
+    if (isListItem) {
+      block.style.setProperty('display', 'list-item');
+      block.style.setProperty('list-style-position', 'outside');
+    }
     if (applyTextTransform) {
       removeKashidaTatweelFromElement(block);
     }
@@ -195,11 +213,22 @@ function applyAdaptiveBlockStylingAndProfile(
     removeKashidaTatweelFromElement(block);
   }
 
-  // عزل حدود الفقرة لمنع دمج الأسطر أو التداخل
-  block.style.display = 'block';
+  // عزل حدود الفقرة مع الحفاظ الكامل على علامات الترقيم والنقاط لعناصر القوائم <li>
+  if (isListItem) {
+    block.style.setProperty('display', 'list-item');
+    block.style.setProperty('list-style-position', 'outside');
+  } else {
+    block.style.display = 'block';
+  }
   block.style.clear = 'both';
   block.style.unicodeBidi = 'isolate';
   block.setAttribute('data-kashida-isolated', 'true');
+  if (isNumberedOrBulleted) {
+    block.setAttribute('data-kashida-list-compat', 'true');
+    block.style.setProperty('text-indent', '0px');
+  } else {
+    block.removeAttribute('data-kashida-list-compat');
+  }
 
   const curAlign = block.style.textAlign || window.getComputedStyle(block).textAlign || 'right';
   const keepCenter = Boolean(options.preserveAlignment && curAlign === 'center' && !options.forceJustify);
@@ -207,7 +236,7 @@ function applyAdaptiveBlockStylingAndProfile(
     if (!block.hasAttribute('data-prev-align') && curAlign !== 'justify') {
       block.setAttribute('data-prev-align', curAlign);
     }
-    block.style.textAlign = 'justify';
+    block.style.setProperty('text-align', 'justify', 'important');
     if (block.style.direction !== 'ltr') {
       block.style.direction = 'rtl';
     }
@@ -228,7 +257,7 @@ function applyAdaptiveBlockStylingAndProfile(
   block.setAttribute('data-kashida-gap-ratio', gapMeasure.gapRatio.toFixed(3));
 
   if (!keepCenter) {
-    block.style.setProperty('text-justify', 'kashida');
+    block.style.setProperty('text-justify', 'kashida', 'important');
     block.style.setProperty('text-align-last', block.style.direction === 'ltr' ? 'left' : 'right');
     block.style.wordSpacing = profile.wordSpacingCss;
     block.style.letterSpacing = '0px';
@@ -948,14 +977,32 @@ function applyKashidaStyles(
     block.removeAttribute('data-kashida-auto');
     block.removeAttribute('data-kashida-mode');
     block.removeAttribute('data-kashida-gap-ratio');
+    block.removeAttribute('data-kashida-list-compat');
+    if (block.tagName === 'LI') {
+      block.style.setProperty('display', 'list-item');
+      block.style.setProperty('list-style-position', 'outside');
+    }
     return;
   }
 
+  const isListItem = block.tagName === 'LI';
+  const isNumberedOrBulleted = isNumberedOrBulletedBlock(block);
   removeKashidaTatweelFromElement(block);
-  block.style.display = 'block';
+  if (isListItem) {
+    block.style.setProperty('display', 'list-item');
+    block.style.setProperty('list-style-position', 'outside');
+  } else {
+    block.style.display = 'block';
+  }
   block.style.clear = 'both';
   block.style.unicodeBidi = 'isolate';
   block.setAttribute('data-kashida-isolated', 'true');
+  if (isNumberedOrBulleted) {
+    block.setAttribute('data-kashida-list-compat', 'true');
+    block.style.setProperty('text-indent', '0px');
+  } else {
+    block.removeAttribute('data-kashida-list-compat');
+  }
 
   const gapMeasure = measureElementLastLineGapRatio(block);
   const profile = resolveAdaptiveKashidaProfile(
@@ -969,7 +1016,8 @@ function applyKashidaStyles(
   block.setAttribute('data-kashida-auto', 'true');
   block.setAttribute('data-kashida-mode', profile.mode);
   block.setAttribute('data-kashida-gap-ratio', gapMeasure.gapRatio.toFixed(3));
-  block.style.setProperty('text-justify', 'kashida');
+  block.style.setProperty('text-align', 'justify', 'important');
+  block.style.setProperty('text-justify', 'kashida', 'important');
   block.style.setProperty('text-align-last', blkDir === 'ltr' ? 'left' : 'right');
   block.style.wordSpacing = profile.wordSpacingCss;
   block.style.letterSpacing = '0px';

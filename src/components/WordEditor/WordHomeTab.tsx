@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bold,
   Italic,
@@ -27,7 +28,6 @@ import {
   Undo2,
   Redo2,
   Search,
-  Table as TableIcon,
   BookmarkPlus,
   ArrowRightLeft,
   X,
@@ -39,7 +39,13 @@ import {
   Clock,
   SpellCheck,
   BookOpen,
-  Trash2
+  Trash2,
+  SlidersHorizontal,
+  RotateCcw,
+  ArrowUpDown,
+  Hash,
+  AlertTriangle,
+  FileCheck2
 } from 'lucide-react';
 import { WordDocumentState } from '../../types';
 import { 
@@ -350,6 +356,106 @@ interface WordHomeTabProps {
   onToggleFormattingMarks?: () => void;
 }
 
+const STANDARD_TEXT_COLORS: Array<{ hex: string; name: string }> = [
+  // الصف 1: الألوان المحايدة والأساسية
+  { hex: '#000000', name: 'أسود ناصع' },
+  { hex: '#1e293b', name: 'فحمي داكن' },
+  { hex: '#334155', name: 'أردوازي داكن' },
+  { hex: '#475569', name: 'رمادي داكن' },
+  { hex: '#64748b', name: 'رمادي متوسط' },
+  { hex: '#94a3b8', name: 'رمادي فضي' },
+  { hex: '#ffffff', name: 'أبيض ناصع' },
+  // الصف 2: الأزرق والسماوي والبترولي
+  { hex: '#0f172a', name: 'كحلي ليلي' },
+  { hex: '#1e3a8a', name: 'أزرق ملكي داكن' },
+  { hex: '#1d4ed8', name: 'أزرق رسمي' },
+  { hex: '#2563eb', name: 'أزرق قياسي' },
+  { hex: '#0284c7', name: 'أزرق سماوي' },
+  { hex: '#0891b2', name: 'تركوازي داكن' },
+  { hex: '#0d9488', name: 'بترولي' },
+  // الصف 3: الأخضر والزيتوني والذهبي
+  { hex: '#064e3b', name: 'أخضر غابات' },
+  { hex: '#059669', name: 'زمردي' },
+  { hex: '#16a34a', name: 'أخضر قياسي' },
+  { hex: '#65a30d', name: 'أخضر زيتوني' },
+  { hex: '#ca8a04', name: 'ذهبي داكن' },
+  { hex: '#d97706', name: 'عنبري' },
+  { hex: '#f59e0b', name: 'كهرماني' },
+  // الصف 4: البني والبرتقالي والأحمر
+  { hex: '#7c2d12', name: 'بني داكن' },
+  { hex: '#9a3412', name: 'بني محروق' },
+  { hex: '#ea580c', name: 'برتقالي ساطع' },
+  { hex: '#991b1b', name: 'عنابي قاتم' },
+  { hex: '#dc2626', name: 'أحمر قياسي' },
+  { hex: '#e11d48', name: 'قرمزي' },
+  { hex: '#be185d', name: 'توتي داكن' },
+  // الصف 5: البنفسجي والأرجواني والوردي
+  { hex: '#4c1d95', name: 'بنفسجي ملكي' },
+  { hex: '#6d28d9', name: 'بنفسجي داكن' },
+  { hex: '#7c3aed', name: 'بنفسجي قياسي' },
+  { hex: '#9333ea', name: 'أرجواني' },
+  { hex: '#c026d3', name: 'فوشيا' },
+  { hex: '#db2777', name: 'وردي داكن' },
+  { hex: '#3b82f6', name: 'أزرق ساطع' },
+];
+
+const HIGHLIGHT_COLORS: Array<{ name: string; hex: string }> = [
+  { name: 'أصفر فاقع', hex: '#ffff00' },
+  { name: 'أصفر ناعم', hex: '#fef08a' },
+  { name: 'ذهبي فاتح', hex: '#fde047' },
+  { name: 'برتقالي ناعم', hex: '#fed7aa' },
+  { name: 'وردي ناعم', hex: '#fbcfe8' },
+  { name: 'أخضر فاقع', hex: '#00ff00' },
+  { name: 'نعناعي فاتح', hex: '#bbf7d0' },
+  { name: 'زمردي ناعم', hex: '#a7f3d0' },
+  { name: 'بترولي ناعم', hex: '#99f6e4' },
+  { name: 'سماوي فاقع', hex: '#00ffff' },
+  { name: 'أزرق سماوي', hex: '#bfdbfe' },
+  { name: 'أزرق ساطع', hex: '#60a5fa' },
+  { name: 'بنفسجي ناعم', hex: '#ddd6fe' },
+  { name: 'أرجواني فاتح', hex: '#f5d0fe' },
+  { name: 'رمادي فاتح', hex: '#e2e8f0' },
+];
+
+function normalizeCssColorToHex(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === 'transparent' || trimmed === 'inherit' || trimmed === 'initial' || trimmed === 'none') {
+    return trimmed === 'transparent' ? 'transparent' : '';
+  }
+  if (trimmed.startsWith('#')) {
+    if (trimmed.length === 4) {
+      return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+    }
+    if (trimmed.length === 7 || trimmed.length === 9) {
+      return trimmed.slice(0, 7);
+    }
+    return trimmed;
+  }
+  const rgbaMatch = trimmed.match(/^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})(?:\s*[,/]\s*([\d.]+))?\s*\)$/);
+  if (rgbaMatch) {
+    const alpha = rgbaMatch[4] !== undefined ? parseFloat(rgbaMatch[4]) : 1;
+    if (alpha === 0) return 'transparent';
+    const r = Math.max(0, Math.min(255, parseInt(rgbaMatch[1], 10)));
+    const g = Math.max(0, Math.min(255, parseInt(rgbaMatch[2], 10)));
+    const b = Math.max(0, Math.min(255, parseInt(rgbaMatch[3], 10)));
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  }
+  return '';
+}
+
+function isLightSwatchHex(hex: string): boolean {
+  const norm = normalizeCssColorToHex(hex);
+  if (!norm || !norm.startsWith('#') || norm.length < 7) return false;
+  const r = parseInt(norm.slice(1, 3), 16);
+  const g = parseInt(norm.slice(3, 5), 16);
+  const b = parseInt(norm.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.68;
+}
+
+const ALL_FONT_SIZES: number[] = Array.from({ length: 72 - 8 + 1 }, (_, i) => 8 + i);
+
 const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   docState,
   getLatestDocState,
@@ -366,14 +472,12 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   onOpenSaveStyle,
   onAddNewPage,
   onInsertPageBreak,
-  onInsertTable,
   customStyles = [],
   onApplyCustomStyle,
   formatPainterActive,
   onToggleFormatPainter,
   onApplyFormatPainter,
   extraRow2,
-  onOpenWordAi,
   onRemoveManualPageBreaks,
   onToggleFormattingMarks,
 }) => {
@@ -386,27 +490,54 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     | 'textColor'
     | 'highlight'
     | 'tashkeel'
-    | 'lineSpacing'
-    | 'letterSpacing'
-    | 'wordSpacing'
+    | 'spacing'
     | 'firstLineIndent'
     | 'textEffects'
     | 'paragraphShading'
     | 'paragraphBorders'
     | 'stylesGallery'
-    | 'quickTable'
     | 'pasteMenu'
     | 'underlineStyles'
+    | 'bulletStyles'
     | 'numberingStyles'
     | 'extraSpaces'
-    | 'spellCheckDict';
+    | 'spellCheckDict'
+    | 'numeralUnify'
+    | 'orphanCheck';
 
   const [activeDropdown, setActiveDropdown] = useState<ActiveDropdownType>(null);
+  const isPortalDropdown = useCallback(
+    (id: ActiveDropdownType): boolean =>
+      id === 'textColor' ||
+      id === 'highlight' ||
+      id === 'fontSize' ||
+      id === 'fontWeight' ||
+      id === 'textEffects' ||
+      id === 'spacing' ||
+      id === 'bulletStyles' ||
+      id === 'numberingStyles' ||
+      id === 'paragraphShading' ||
+      id === 'paragraphBorders' ||
+      id === 'stylesGallery' ||
+      id === 'numeralUnify' ||
+      id === 'orphanCheck',
+    []
+  );
   const [dropdownCoords, setDropdownCoords] = useState<{ top?: number; bottom?: number; right: number; maxHeight?: number }>({ top: 0, right: 0 });
   const [spaceCleanupStatus, setSpaceCleanupStatus] = useState<string | null>(null);
   const [spaceCleanupScopeHint, setSpaceCleanupScopeHint] = useState<'selection' | 'document'>('document');
   const [userDictWords, setUserDictWords] = useState<string[]>(() => getUserDictionaryWords());
   const [newDictWord, setNewDictWord] = useState<string>('');
+  const [arabicToolScope, setArabicToolScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
+  const [arabicToolToast, setArabicToolToast] = useState<string | null>(null);
+  const [orphanFindings, setOrphanFindings] = useState<Array<{
+    id: string;
+    pageNumber: number;
+    text: string;
+    el: HTMLElement;
+    reason: string;
+  }>>([]);
+  const [orphanCheckedOnce, setOrphanCheckedOnce] = useState(false);
 
   // Tracking current selection formatting for ribbon highlighting
   const [activeDirection, setActiveDirection] = useState<'rtl' | 'ltr'>(docState.direction || 'rtl');
@@ -433,11 +564,58 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   const [isUnorderedListActive, setIsUnorderedListActive] = useState(false);
   const isBulletsActive = isUnorderedListActive;
   const [activeNumberingStyle, setActiveNumberingStyle] = useState<string>('decimal');
-  const [quickTableRows, setQuickTableRows] = useState(3);
-  const [quickTableCols, setQuickTableCols] = useState(3);
+  const [activeBulletChar, setActiveBulletChar] = useState<string>('•');
+  const [recentBullets, setRecentBullets] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('word_recent_bullets_v1') || '[]');
+      if (Array.isArray(saved) && saved.length > 0) {
+        return saved.filter((s) => typeof s === 'string' && s.trim().length > 0).slice(0, 7);
+      }
+    } catch {}
+    return ['▪️', '🔹️', '✔️', '✅️', '■', '●', '•'];
+  });
+  const weightSliderDraggingRef = useRef<boolean>(false);
+  const weightAtomicPreparedRef = useRef<boolean>(false);
+  const weightPendingCommitRef = useRef<{
+    scope: 'selected' | 'paragraph' | 'wholeDoc';
+    weight: string;
+  } | null>(null);
 
   // Text color scopes & recent colors
   const [textColorScope, setTextColorScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('selected');
+  const [paragraphShadingScope, setParagraphShadingScope] = useState<'paragraph' | 'selected' | 'wholeDoc'>('paragraph');
+  const [activeParagraphShading, setActiveParagraphShading] = useState<string>(
+    docState.paragraphBgColor && docState.paragraphBgColor !== 'transparent'
+      ? docState.paragraphBgColor
+      : 'transparent'
+  );
+  const shadingCustomColorRef = useRef<HTMLInputElement | null>(null);
+  const shadingAtomicPreparedRef = useRef<boolean>(false);
+  const [borderScope, setBorderScope] = useState<'inline' | 'paragraph' | 'wholeDoc'>('paragraph');
+  const [borderColor, setBorderColor] = useState<string>('#1e3a8a');
+  const [borderWidth, setBorderWidth] = useState<number>(1.5);
+  const [borderRadius, setBorderRadius] = useState<number>(4);
+  const [inlineBorderPadX, setInlineBorderPadX] = useState<number>(4);
+  const [inlineBorderPadY, setInlineBorderPadY] = useState<number>(1);
+  const [activeBorderType, setActiveBorderType] = useState<string>('none');
+  const borderCustomColorRef = useRef<HTMLInputElement | null>(null);
+  const borderAtomicPreparedRef = useRef<boolean>(false);
+  const [activeCaretTextColor, setActiveCaretTextColor] = useState<string>(docState.textColor || '#000000');
+  const [activeCaretHighlightColor, setActiveCaretHighlightColor] = useState<string>(docState.highlightColor || 'transparent');
+  const [lastPickedHighlightColor, setLastPickedHighlightColor] = useState<string>(
+    docState.highlightColor && docState.highlightColor !== 'transparent' ? docState.highlightColor : '#fef08a'
+  );
+  const customColorInputRef = useRef<HTMLInputElement | null>(null);
+  const colorInputAtomicPreparedRef = useRef<boolean>(false);
+  const activeTriggerElRef = useRef<HTMLElement | null>(null);
+  const portalPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [portalCoords, setPortalCoords] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    maxHeight: number;
+    placement: 'top' | 'bottom';
+  }>({ bottom: 132, left: 8, maxHeight: 360, placement: 'top' });
   const [recentColors, setRecentColors] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('office_recent_colors');
@@ -482,49 +660,80 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     return 'فائق السماكة';
   };
 
-  // Helper: compute weight styles with real font-variation-settings and gentle optical balance that keeps diacritics crisp
+  // Helper: compute weight styles with real font-variation-settings, graduated -webkit-text-stroke (0px..0.55px), and paint-order: stroke fill so even static fonts like Amiri show crisp step differences
   const getWeightStyles = (weight: string) => {
     const norm = normalizeWeightValue(weight);
-    const num = parseInt(norm, 10);
+    const num = parseInt(norm, 10) || 400;
     const variation = `'wght' ${num}`;
-    let stroke = '';
-    if (num <= 450) {
-      stroke = '';
-    } else if (num <= 550) {
-      stroke = '0.08px currentColor';
-    } else if (num <= 650) {
-      stroke = '0.16px currentColor';
-    } else if (num <= 750) {
-      stroke = '0.24px currentColor';
-    } else if (num <= 850) {
-      stroke = '0.34px currentColor';
-    } else {
-      stroke = '0.46px currentColor';
-    }
+    const strokePx =
+      num <= 400
+        ? 0
+        : Math.min(0.55, Math.round(((num - 400) / 500) * 0.55 * 100) / 100);
+    const stroke = strokePx > 0 ? `${strokePx}px currentColor` : '';
+    const paintOrder = strokePx > 0 ? 'stroke fill' : '';
     return {
       fontWeight: norm,
       fontVariationSettings: variation,
       webkitTextStroke: stroke,
+      strokePx,
+      paintOrder,
     };
   };
 
   const applyWeightToElement = (el: HTMLElement, weight: string) => {
     const ws = getWeightStyles(weight);
-    el.style.fontWeight = ws.fontWeight;
-    el.style.fontVariationSettings = ws.fontVariationSettings;
+    el.style.setProperty('font-weight', ws.fontWeight, 'important');
+    el.style.setProperty('font-variation-settings', ws.fontVariationSettings, 'important');
     if (ws.webkitTextStroke) {
-      el.style.webkitTextStroke = ws.webkitTextStroke;
+      el.style.setProperty('-webkit-text-stroke', ws.webkitTextStroke, 'important');
+      el.style.setProperty('paint-order', 'stroke fill', 'important');
     } else {
       el.style.removeProperty('-webkit-text-stroke');
-      el.style.webkitTextStroke = '';
+      el.style.removeProperty('paint-order');
     }
     el.setAttribute('data-font-weight', ws.fontWeight);
   };
 
+  const clearNestedWeightOverrides = (el: HTMLElement) => {
+    if (el.tagName === 'STRONG' || el.tagName === 'B') {
+      el.style.setProperty('font-weight', 'inherit', 'important');
+      el.style.setProperty('font-variation-settings', 'inherit', 'important');
+      el.style.removeProperty('-webkit-text-stroke');
+      el.style.removeProperty('paint-order');
+      el.removeAttribute('data-font-weight');
+      return;
+    }
+    if (
+      el.style &&
+      (el.style.fontWeight ||
+        el.style.fontVariationSettings ||
+        el.style.getPropertyValue('-webkit-text-stroke') ||
+        el.style.getPropertyValue('paint-order') ||
+        el.getAttribute('data-font-weight'))
+    ) {
+      el.style.removeProperty('font-weight');
+      el.style.removeProperty('font-variation-settings');
+      el.style.removeProperty('-webkit-text-stroke');
+      el.style.removeProperty('paint-order');
+      el.removeAttribute('data-font-weight');
+    }
+  };
+
   const [fontScope, setFontScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
   const [fontWeightScope, setFontWeightScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
+  const [spacingScope, setSpacingScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
   const [letterSpacingScope, setLetterSpacingScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
   const [wordSpacingScope, setWordSpacingScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('paragraph');
+  const [showAdvancedSpacingSheet, setShowAdvancedSpacingSheet] = useState<boolean>(false);
+  const isPopoverOpenRef = useRef<boolean>(false);
+  useEffect(() => {
+    isPopoverOpenRef.current = Boolean(activeDropdown || showAdvancedSpacingSheet);
+  }, [activeDropdown, showAdvancedSpacingSheet]);
+  const spacingSliderAtomicPreparedRef = useRef<boolean>(false);
+  const spacingSliderPendingCommitRef = useRef<{
+    docPatch?: Partial<WordDocumentState>;
+    hasDomChange: boolean;
+  } | null>(null);
   const [fontSearchQuery, setFontSearchQuery] = useState<string>('');
   const [recentFonts, setRecentFonts] = useState<RecentFontEntry[]>(() => loadRecentFonts());
   const [activeCaretFontFamily, setActiveCaretFontFamily] = useState<string>(docState.fontFamily || "'Amiri', serif");
@@ -540,6 +749,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     value: docState.wordSpacing ?? 0,
     unit: docState.wordSpacingUnit || ((docState.wordSpacing ?? 0) !== 0 ? 'pt' : 'px'),
   });
+  const [activeCaretLineSpacing, setActiveCaretLineSpacing] = useState<number>(
+    Number.isFinite(Number(docState.lineSpacing)) && Number(docState.lineSpacing) > 0 ? Number(docState.lineSpacing) : 1.15
+  );
+  const [activeCaretParagraphSpacingBefore, setActiveCaretParagraphSpacingBefore] = useState<number>(
+    Number.isFinite(Number(docState.paragraphSpacingBefore)) ? Number(docState.paragraphSpacingBefore) : 0
+  );
+  const [activeCaretParagraphSpacingAfter, setActiveCaretParagraphSpacingAfter] = useState<number>(
+    Number.isFinite(Number(docState.paragraphSpacingAfter)) ? Number(docState.paragraphSpacingAfter) : 6
+  );
   const [lineFitMode, setLineFitMode] = useState<LineFitMode>('fit_stretch_shrink');
   const [lineFitStep, setLineFitStep] = useState<number>(0);
   const [lineFitUseKashida, setLineFitUseKashida] = useState<boolean>(true);
@@ -578,11 +796,28 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   }, [docState.fontSize]);
 
   useEffect(() => {
+    if (weightSliderDraggingRef.current) return;
     const resolvedDocWeight = normalizeWeightValue(
       docState.fontWeight || (docState.isBold ? '700' : '400')
     );
     setActiveCaretFontWeight(resolvedDocWeight);
   }, [docState.fontWeight, docState.isBold]);
+
+  useEffect(() => {
+    if (docState.textColor) {
+      setActiveCaretTextColor(normalizeCssColorToHex(docState.textColor) || docState.textColor);
+    }
+  }, [docState.textColor]);
+
+  useEffect(() => {
+    if (docState.highlightColor) {
+      const norm = normalizeCssColorToHex(docState.highlightColor) || docState.highlightColor;
+      setActiveCaretHighlightColor(norm);
+      if (norm !== 'transparent') {
+        setLastPickedHighlightColor(norm);
+      }
+    }
+  }, [docState.highlightColor]);
 
   useEffect(() => {
     setActiveCaretLetterSpacing({
@@ -597,6 +832,24 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       docState.wordSpacingUnit || (rawWs !== 0 ? 'pt' : 'px');
     setActiveCaretWordSpacing({ value: rawWs, unit: unitWs });
   }, [docState.wordSpacing, docState.wordSpacingUnit]);
+
+  useEffect(() => {
+    if (Number.isFinite(Number(docState.lineSpacing)) && Number(docState.lineSpacing) > 0) {
+      setActiveCaretLineSpacing(Number(docState.lineSpacing));
+    }
+  }, [docState.lineSpacing]);
+
+  useEffect(() => {
+    if (Number.isFinite(Number(docState.paragraphSpacingBefore))) {
+      setActiveCaretParagraphSpacingBefore(Number(docState.paragraphSpacingBefore));
+    }
+  }, [docState.paragraphSpacingBefore]);
+
+  useEffect(() => {
+    if (Number.isFinite(Number(docState.paragraphSpacingAfter))) {
+      setActiveCaretParagraphSpacingAfter(Number(docState.paragraphSpacingAfter));
+    }
+  }, [docState.paragraphSpacingAfter]);
 
   const findFontCatalogEntry = (familyValue: string, weightHint?: string) => {
     const targetKey = buildRecentFontKey(familyValue, weightHint);
@@ -800,7 +1053,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       const range = sel.getRangeAt(0);
       if (!isInsideEditor(range.commonAncestorContainer)) return;
 
-      savedSelectionRef.current = range.cloneRange();
+      // Never wipe a preserved non-collapsed selection when a toolbar popover/sheet is open
+      const hasPreservedSelection = Boolean(
+        savedSelectionRef.current &&
+          !savedSelectionRef.current.collapsed &&
+          savedSelectionRef.current.commonAncestorContainer.isConnected
+      );
+      if (!range.collapsed || !(isPopoverOpenRef.current && hasPreservedSelection)) {
+        savedSelectionRef.current = range.cloneRange();
+      }
 
       // Skip expensive style/DOM probes if collapsed caret stayed inside the exact same node during continuous typing
       const prevInspect = lastInspectKeyRef.current;
@@ -831,6 +1092,16 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         const customType = olEl.getAttribute('data-numbering-style') || olEl.style.listStyleType || 'decimal';
         setActiveNumberingStyle((prev) => (prev === customType ? prev : customType));
       }
+      if (ulEl) {
+        const customBullet =
+          ulEl.getAttribute('data-bullet-char') ||
+          (ulEl.style.listStyleType === 'square'
+            ? '■'
+            : ulEl.style.listStyleType === 'circle'
+            ? '○'
+            : '•');
+        setActiveBulletChar((prev) => (prev === customBullet ? prev : customBullet));
+      }
 
       const activeState = getActiveParagraphAlignment();
       setActiveAlign((prev) => (prev === activeState.alignment ? prev : activeState.alignment));
@@ -859,7 +1130,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         }
 
         const resolvedWeight = inlineWeight || caretStyle?.fontWeight;
-        if (resolvedWeight) {
+        if (resolvedWeight && !weightSliderDraggingRef.current) {
           const normWeight = normalizeWeightValue(resolvedWeight);
           setActiveCaretFontWeight((prev) => (prev === normWeight ? prev : normWeight));
         }
@@ -880,6 +1151,34 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           if (dir === 'rtl' || dir === 'ltr') {
             setActiveDirection((prev) => (prev === dir ? prev : dir));
           }
+          const rawBlockBg = (block.style?.backgroundColor || '').trim().toLowerCase();
+          const normalizedBlockBg =
+            !rawBlockBg || rawBlockBg === 'transparent' || rawBlockBg === 'rgba(0, 0, 0, 0)' || rawBlockBg === 'rgba(0,0,0,0)'
+              ? 'transparent'
+              : (normalizeCssColorToHex(rawBlockBg) || rawBlockBg);
+          setActiveParagraphShading((prev) => (prev === normalizedBlockBg ? prev : normalizedBlockBg));
+          const inlineBorderEl = caretEl.closest('span[data-inline-border="true"]') as HTMLElement | null;
+          if (inlineBorderEl) {
+            const bt = inlineBorderEl.getAttribute('data-border-type') || 'box';
+            setActiveBorderType((prev) => (prev === bt ? prev : bt));
+          } else {
+            const bt =
+              block.getAttribute('data-border-type') ||
+              (block.style?.border && block.style.border !== 'none'
+                ? 'box'
+                : block.style?.borderRight && block.style.borderRight !== 'none'
+                ? 'right'
+                : block.style?.borderBottom?.includes('double')
+                ? 'double_bottom'
+                : block.style?.borderBottom && block.style.borderBottom !== 'none'
+                ? 'bottom'
+                : block.style?.borderTop && block.style.borderTop !== 'none'
+                ? 'top'
+                : block.style?.borderLeft && block.style.borderLeft !== 'none'
+                ? 'left'
+                : 'none');
+            setActiveBorderType((prev) => (prev === bt ? prev : bt));
+          }
         }
 
         // Sync inline letterSpacing & wordSpacing if explicitly styled on caret element or block
@@ -891,24 +1190,71 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           if (!Number.isFinite(num)) return null;
           return { value: num, unit: m[2].toLowerCase() as 'px' | 'em' | 'pt' };
         };
-        const inlineLetterSp = parseCssSpacing(caretEl.style?.letterSpacing || block?.style?.letterSpacing);
-        if (inlineLetterSp) {
-          setActiveCaretLetterSpacing({
-            value: inlineLetterSp.value,
-            unit: inlineLetterSp.unit === 'em' ? 'em' : 'px',
-          });
-        }
-        const inlineWordSp = parseCssSpacing(caretEl.style?.wordSpacing || block?.style?.wordSpacing);
-        if (inlineWordSp) {
-          setActiveCaretWordSpacing(inlineWordSp);
+        if (!spacingSliderAtomicPreparedRef.current) {
+          const customSpacingEl = caretEl.closest('span[data-custom-spacing="true"]') as HTMLElement | null;
+          const inlineLetterSp = parseCssSpacing(
+            customSpacingEl?.style?.letterSpacing || caretEl.style?.letterSpacing || block?.style?.letterSpacing
+          );
+          if (inlineLetterSp) {
+            setActiveCaretLetterSpacing({
+              value: inlineLetterSp.value,
+              unit: inlineLetterSp.unit === 'em' ? 'em' : 'px',
+            });
+          }
+          const inlineWordSp = parseCssSpacing(
+            customSpacingEl?.style?.wordSpacing || caretEl.style?.wordSpacing || block?.style?.wordSpacing
+          );
+          if (inlineWordSp) {
+            setActiveCaretWordSpacing(inlineWordSp);
+          }
+          const inlineLineHeight = block?.style?.lineHeight;
+          if (inlineLineHeight && inlineLineHeight !== 'normal') {
+            const lhNum = parseFloat(inlineLineHeight);
+            if (Number.isFinite(lhNum) && lhNum >= 0.8 && lhNum <= 4) {
+              setActiveCaretLineSpacing(Math.round(lhNum * 100) / 100);
+            }
+          }
+          const inlineMb = parseCssSpacing(block?.style?.marginBottom);
+          if (inlineMb) {
+            const mbPt = inlineMb.unit === 'px' ? Math.round(inlineMb.value * 0.75 * 10) / 10 : inlineMb.value;
+            if (Number.isFinite(mbPt) && mbPt >= 0 && mbPt <= 60) {
+              setActiveCaretParagraphSpacingAfter(Math.round(mbPt * 10) / 10);
+            }
+          }
+          const inlineMt = parseCssSpacing(block?.style?.marginTop);
+          if (inlineMt) {
+            const mtPt = inlineMt.unit === 'px' ? Math.round(inlineMt.value * 0.75 * 10) / 10 : inlineMt.value;
+            if (Number.isFinite(mtPt) && mtPt >= 0 && mtPt <= 60) {
+              setActiveCaretParagraphSpacingBefore(Math.round(mtPt * 10) / 10);
+            }
+          }
         }
         const fitState = getActiveBlockLineFitState();
         setLineFitMode((prev) => (prev === fitState.mode ? prev : fitState.mode));
         setLineFitStep((prev) => (prev === fitState.stepLevel ? prev : fitState.stepLevel));
+
+        // Sync active text color & highlight color at caret / selection
+        const resolvedColorHex = normalizeCssColorToHex(caretEl.style?.color || caretStyle?.color);
+        if (resolvedColorHex && resolvedColorHex !== 'transparent') {
+          setActiveCaretTextColor((prev) => (prev === resolvedColorHex ? prev : resolvedColorHex));
+        }
+        const markEl = caretEl.closest('mark') as HTMLElement | null;
+        const rawHighlightBg = markEl?.style?.backgroundColor || caretEl.style?.backgroundColor || caretStyle?.backgroundColor || '';
+        const resolvedHighlightHex = normalizeCssColorToHex(rawHighlightBg);
+        const nextHighlight = !resolvedHighlightHex || resolvedHighlightHex === 'transparent' ? 'transparent' : resolvedHighlightHex;
+        setActiveCaretHighlightColor((prev) => (prev === nextHighlight ? prev : nextHighlight));
       }
     };
 
     const scheduleDeferredInspect = () => {
+      // Save non-collapsed selections immediately so fast toolbar taps always catch highlighted text
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        const liveRange = sel.getRangeAt(0);
+        if (isInsideEditor(liveRange.commonAncestorContainer)) {
+          savedSelectionRef.current = liveRange.cloneRange();
+        }
+      }
       if (selectionTimerRef.current) clearTimeout(selectionTimerRef.current);
       selectionTimerRef.current = setTimeout(() => {
         selectionTimerRef.current = null;
@@ -917,7 +1263,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           selectionRafRef.current = null;
           inspectSelectionNow();
         });
-      }, 90);
+      }, 140);
     };
 
     const handleMouseUpInspect = () => {
@@ -1055,12 +1401,135 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     setActiveDropdown(null);
   };
 
-  // Close dropdown on outside click without blocking user clicks
+  // Smart 4-edge viewport collision computation for Portal popovers (textColor / highlight)
+  const computePortalPopoverCoords = useCallback(
+    (
+      triggerEl: HTMLElement,
+      menuId: ActiveDropdownType,
+      measuredWidth?: number,
+      measuredHeight?: number
+    ) => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const margin = 8;
+      const gap = 6;
+      const triggerRect = triggerEl.getBoundingClientRect();
+
+      let estWidth = 280;
+      let estHeight = 260;
+
+      if (measuredWidth && measuredWidth > 0 && measuredHeight && measuredHeight > 0) {
+        estWidth = measuredWidth;
+        estHeight = measuredHeight;
+      } else if (menuId === 'textColor') {
+        estWidth = Math.min(308, vw - margin * 2);
+        estHeight = 360;
+      } else if (menuId === 'highlight') {
+        estWidth = Math.min(276, vw - margin * 2);
+        estHeight = 235;
+      } else if (menuId === 'fontSize') {
+        estWidth = Math.min(300, vw - margin * 2);
+        estHeight = 380;
+      } else if (menuId === 'fontWeight') {
+        estWidth = Math.min(324, vw - margin * 2);
+        estHeight = 410;
+      } else if (menuId === 'textEffects') {
+        estWidth = Math.min(280, vw - margin * 2);
+        estHeight = 280;
+      } else if (menuId === 'spacing') {
+        estWidth = Math.min(324, vw - margin * 2);
+        estHeight = 450;
+      } else if (menuId === 'bulletStyles') {
+        estWidth = Math.min(316, vw - margin * 2);
+        estHeight = 360;
+      } else if (menuId === 'numberingStyles') {
+        estWidth = Math.min(308, vw - margin * 2);
+        estHeight = 380;
+      } else if (menuId === 'paragraphShading') {
+        estWidth = Math.min(296, vw - margin * 2);
+        estHeight = 330;
+      } else if (menuId === 'paragraphBorders') {
+        estWidth = Math.min(316, vw - margin * 2);
+        estHeight = 430;
+      } else if (menuId === 'stylesGallery') {
+        estWidth = Math.min(264, vw - margin * 2);
+        estHeight = 380;
+      } else if (menuId === 'numeralUnify') {
+        estWidth = Math.min(280, vw - margin * 2);
+        estHeight = 220;
+      } else if (menuId === 'orphanCheck') {
+        estWidth = Math.min(328, vw - margin * 2);
+        estHeight = 340;
+      }
+
+      const effectiveWidth = Math.min(estWidth, Math.max(180, vw - margin * 2));
+
+      // Horizontal RTL alignment with strict left & right viewport clamping
+      const minLeft = margin;
+      const maxLeft = Math.max(margin, vw - effectiveWidth - margin);
+      const rightAlignedLeft = triggerRect.right - effectiveWidth;
+      const rawLeft =
+        rightAlignedLeft >= minLeft
+          ? rightAlignedLeft
+          : triggerRect.left >= minLeft
+          ? triggerRect.left
+          : minLeft;
+      const left = Math.min(maxLeft, Math.max(minLeft, Math.round(rawLeft)));
+
+      // Vertical placement: respect bottom ribbon container (including its tab strip) & status bar
+      const ribbonRoot = triggerEl.closest('[data-bottom-ribbon-root="true"]') as HTMLElement | null;
+      const statusBarEl = document.querySelector('[data-bottom-status-bar="true"], .bottom-status-bar, .bottom-ribbon-container') as HTMLElement | null;
+      const statusBarTop = statusBarEl ? Math.min(vh, statusBarEl.getBoundingClientRect().top) : vh;
+
+      if (ribbonRoot) {
+        const ribbonRect = ribbonRoot.getBoundingClientRect();
+        const ribbonTop = ribbonRect.top;
+        const spaceAboveRibbon = ribbonTop - margin - gap;
+        const spaceBelowTrigger = statusBarTop - triggerRect.bottom - gap - margin;
+
+        if (spaceAboveRibbon >= Math.min(estHeight, 170) || spaceAboveRibbon >= spaceBelowTrigger) {
+          const maxHeight = Math.max(150, Math.floor(spaceAboveRibbon));
+          const bottom = Math.max(margin, Math.round(vh - ribbonTop + gap));
+          return { bottom, left, maxHeight, placement: 'top' as const };
+        }
+        const top = Math.max(margin, Math.round(triggerRect.bottom + gap));
+        const maxHeight = Math.max(140, Math.floor(statusBarTop - top - margin));
+        return { top, left, maxHeight, placement: 'bottom' as const };
+      }
+
+      const spaceAbove = triggerRect.top - margin - gap;
+      const spaceBelow = vh - triggerRect.bottom - margin - gap;
+      if (spaceBelow >= estHeight || (spaceBelow >= spaceAbove && spaceAbove < estHeight)) {
+        const top = Math.max(margin, Math.round(triggerRect.bottom + gap));
+        const maxHeight = Math.max(140, Math.floor(vh - top - margin));
+        return { top, left, maxHeight, placement: 'bottom' as const };
+      }
+      const bottom = Math.max(margin, Math.round(vh - triggerRect.top + gap));
+      const maxHeight = Math.max(150, Math.floor(spaceAbove));
+      return { bottom, left, maxHeight, placement: 'top' as const };
+    },
+    []
+  );
+
+  // Measure mounted Portal popover immediately so collision bounds use exact real DOM dimensions
+  useLayoutEffect(() => {
+    if (!isPortalDropdown(activeDropdown)) return;
+    colorInputAtomicPreparedRef.current = false;
+    const triggerEl = activeTriggerElRef.current;
+    const popEl = portalPopoverRef.current;
+    if (!triggerEl || !popEl) return;
+    const popRect = popEl.getBoundingClientRect();
+    if (popRect.width > 0 || popRect.height > 0) {
+      setPortalCoords(computePortalPopoverCoords(triggerEl, activeDropdown, popRect.width, popRect.height));
+    }
+  }, [activeDropdown, computePortalPopoverCoords, isPortalDropdown]);
+
+  // Close dropdown on outside click, Escape, scroll (outside popover), and re-clamp on resize
   useEffect(() => {
     if (!activeDropdown) return;
     const handlePointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.closest('.home-ribbon-popover, .home-ribbon-trigger')) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.home-ribbon-popover, .home-ribbon-trigger')) {
         return;
       }
       setActiveDropdown(null);
@@ -1068,9 +1537,48 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         handleFontHoverEnd();
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveDropdown(null);
+      }
+    };
+    const handleScrollClose = (e: Event) => {
+      if (!isPortalDropdown(activeDropdown)) return;
+      const target = e.target as Node | null;
+      if (target && portalPopoverRef.current && portalPopoverRef.current.contains(target)) {
+        return;
+      }
+      setActiveDropdown(null);
+    };
+    const handleResizeRecompute = () => {
+      if (!isPortalDropdown(activeDropdown)) return;
+      const triggerEl = activeTriggerElRef.current;
+      const popEl = portalPopoverRef.current;
+      if (!triggerEl) return;
+      const popRect = popEl?.getBoundingClientRect();
+      setPortalCoords(
+        computePortalPopoverCoords(
+          triggerEl,
+          activeDropdown,
+          popRect?.width,
+          popRect?.height
+        )
+      );
+    };
+
     document.addEventListener('pointerdown', handlePointerDown);
-    return () => document.removeEventListener('pointerdown', handlePointerDown);
-  }, [activeDropdown, hoveredFont]);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScrollClose, { capture: true, passive: true });
+    window.addEventListener('resize', handleResizeRecompute);
+    window.visualViewport?.addEventListener('resize', handleResizeRecompute);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScrollClose, { capture: true });
+      window.removeEventListener('resize', handleResizeRecompute);
+      window.visualViewport?.removeEventListener('resize', handleResizeRecompute);
+    };
+  }, [activeDropdown, hoveredFont, computePortalPopoverCoords, isPortalDropdown]);
 
   // Open / Toggle dropdown with calculated fixed coordinates
   const toggleDropdown = (id: ActiveDropdownType, e: React.MouseEvent<HTMLElement>) => {
@@ -1083,6 +1591,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       return;
     }
 
+    const triggerEl = e.currentTarget as HTMLElement;
+    activeTriggerElRef.current = triggerEl;
+
     if (id === 'extraSpaces') {
       setSpaceCleanupScopeHint(hasActiveWordTextSelection() ? 'selection' : 'document');
     }
@@ -1092,8 +1603,10 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       id === 'fontFamily' ||
       id === 'fontWeight' ||
       id === 'fontSize' ||
-      id === 'letterSpacing' ||
-      id === 'wordSpacing'
+      id === 'spacing' ||
+      id === 'textColor' ||
+      id === 'paragraphShading' ||
+      id === 'paragraphBorders'
     ) {
       const allSel = isAllDocSelected();
       const sel = window.getSelection();
@@ -1105,14 +1618,36 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         setFontWeightScope(detected);
       } else if (id === 'fontSize') {
         setFontSizeScope(detected);
-      } else if (id === 'letterSpacing') {
+      } else if (id === 'spacing') {
+        setSpacingScope(detected);
         setLetterSpacingScope(detected);
-      } else if (id === 'wordSpacing') {
         setWordSpacingScope(detected);
+        spacingSliderAtomicPreparedRef.current = false;
+      } else if (id === 'textColor') {
+        setTextColorScope(detected);
+      } else if (id === 'paragraphShading') {
+        setParagraphShadingScope(detected);
+        shadingAtomicPreparedRef.current = false;
+      } else if (id === 'paragraphBorders') {
+        const anchorNode = sel?.anchorNode || savedSelectionRef.current?.startContainer || null;
+        const anchorEl = anchorNode ? (anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement) : null;
+        const insideInlineBorder = Boolean(anchorEl?.closest('span[data-inline-border="true"]'));
+        setBorderScope(allSel ? 'wholeDoc' : (hasSel || insideInlineBorder ? 'inline' : 'paragraph'));
+        borderAtomicPreparedRef.current = false;
       }
     }
+    if (id === 'numeralUnify') {
+      const allSel = isAllDocSelected();
+      const sel = window.getSelection();
+      const hasSel = (sel && sel.rangeCount > 0 && !sel.isCollapsed) || (savedSelectionRef.current && !savedSelectionRef.current.collapsed);
+      setArabicToolScope(allSel ? 'wholeDoc' : (hasSel ? 'selected' : 'paragraph'));
+    }
 
-    const rect = e.currentTarget.getBoundingClientRect();
+    if (isPortalDropdown(id)) {
+      setPortalCoords(computePortalPopoverCoords(triggerEl, id));
+    }
+
+    const rect = triggerEl.getBoundingClientRect();
     const openUpward = rect.top > window.innerHeight * 0.55;
     let right = window.innerWidth - rect.right;
     if (right + 250 > window.innerWidth) {
@@ -1222,12 +1757,66 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     }
   };
 
-  // دالة لإدراج أو تبديل التنقيط في السطر الحالي أو النص المحدد
-  const handleToggleBullets = () => {
+  const BULLET_STYLE_GROUPS: Array<{ title: string; items: Array<{ char: string; label: string }> }> = [
+    {
+      title: 'رموز ملونة وعلامات تأكيد',
+      items: [
+        { char: '▪️', label: 'مربع أسود صغير' },
+        { char: '▫️', label: 'مربع أبيض صغير' },
+        { char: '🔹️', label: 'معين أزرق صغير' },
+        { char: '🔸️', label: 'معين برتقالي صغير' },
+        { char: '✔️', label: 'علامة صح سميكة' },
+        { char: '☑️', label: 'مربع اختيار ملون' },
+        { char: '✅️', label: 'علامة صح خضراء' },
+      ],
+    },
+    {
+      title: 'أشكال هندسية',
+      items: [
+        { char: '■', label: 'مربع مصمت' },
+        { char: '□', label: 'مربع مفرغ' },
+        { char: '◆', label: 'معين مصمت' },
+        { char: '◇', label: 'معين مفرغ' },
+        { char: '●', label: 'دائرة مصمتة' },
+        { char: '○', label: 'دائرة مفرغة' },
+        { char: '•', label: 'نقطة قياسية' },
+      ],
+    },
+    {
+      title: 'علامات ونجوم',
+      items: [
+        { char: '▪', label: 'مربع مصغر' },
+        { char: '▫', label: 'مربع مصغر مفرغ' },
+        { char: '☑', label: 'مربع صح' },
+        { char: '☆', label: 'نجمة مفرغة' },
+        { char: '★', label: 'نجمة مصمتة' },
+        { char: '✓', label: 'علامة صح' },
+        { char: '✗', label: 'علامة خطأ' },
+      ],
+    },
+  ];
+
+  const getFallbackListStyleType = (bulletChar: string): string => {
+    if (bulletChar === '■' || bulletChar === '▪' || bulletChar === '▪️' || bulletChar === '□' || bulletChar === '▫' || bulletChar === '▫️' || bulletChar === '☑' || bulletChar === '☑️') {
+      return 'square';
+    }
+    if (bulletChar === '○' || bulletChar === '◇') {
+      return 'circle';
+    }
+    return 'disc';
+  };
+
+  const applyBulletMetaToUl = (ul: HTMLUListElement, bulletChar: string, editorElement: HTMLElement) => {
+    ul.setAttribute('data-bullet-char', bulletChar);
+    ul.style.setProperty('--bullet-char', JSON.stringify(bulletChar));
+    ul.style.listStyleType = getFallbackListStyleType(bulletChar);
+    normalizeEditorListsDirection(editorElement, docState.direction || 'rtl', { targetElement: ul });
+  };
+
+  const resolveActiveEditorForList = (): { editorElement: HTMLElement; selection: Selection; range: Range } | null => {
     restoreSelection();
     let selection = window.getSelection();
 
-    // في حال لم يكن هناك تحديد نشط مسبقاً، نضع المؤشر داخل حاوية المحرر تلقائياً
     if (!selection || selection.rangeCount === 0) {
       const fallbackEditor =
         (document.querySelector('.editor-content[contenteditable="true"]') as HTMLElement | null) ||
@@ -1244,18 +1833,16 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     }
 
     selection = window.getSelection();
-    if (!selection || selection.rangeCount === 0) return;
+    if (!selection || selection.rangeCount === 0) return null;
 
     const range = selection.getRangeAt(0);
     const container = range.commonAncestorContainer;
-
-    // التأكد من أن التحديد داخل حاوية المحرر
     const editorElement =
       container.nodeType === 1
         ? ((container as HTMLElement).closest('.editor-content, [data-doc-editor="true"]') as HTMLElement | null)
         : (container.parentElement?.closest('.editor-content, [data-doc-editor="true"]') as HTMLElement | null);
 
-    if (!editorElement) return;
+    if (!editorElement) return null;
 
     if (document.activeElement !== editorElement) {
       editorElement.focus({ preventScroll: true });
@@ -1263,17 +1850,34 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       selection.addRange(range);
     }
 
+    return { editorElement, selection, range };
+  };
+
+  // دالة لإدراج أو تبديل التنقيط في السطر الحالي أو النص المحدد
+  const handleToggleBullets = () => {
+    const resolved = resolveActiveEditorForList();
+    if (!resolved) return;
+    const { editorElement } = resolved;
+
     try {
+      const prevSel = window.getSelection();
+      const prevAnchor = prevSel?.anchorNode;
+      const prevEl = prevAnchor?.nodeType === 1 ? (prevAnchor as HTMLElement) : prevAnchor?.parentElement;
+      const wasInUl = Boolean(prevEl?.closest('ul') && editorElement.contains(prevEl.closest('ul')!));
+
       document.execCommand('insertUnorderedList', false, undefined);
       const updatedSel = window.getSelection();
       const anchorNode = updatedSel?.anchorNode;
       const anchorEl = anchorNode?.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode?.parentElement;
-      const ul = anchorEl?.closest('ul');
+      const ul = anchorEl?.closest('ul') as HTMLUListElement | null;
       if (ul && editorElement.contains(ul)) {
-        ul.style.listStyleType = 'disc';
+        const chosen = activeBulletChar || '•';
+        applyBulletMetaToUl(ul, chosen, editorElement);
+        setIsUnorderedListActive(true);
+        setIsOrderedListActive(false);
+      } else {
+        setIsUnorderedListActive(wasInUl ? false : Boolean(document.queryCommandState('insertUnorderedList')));
       }
-      normalizeEditorListsDirection(editorElement, docState.direction || 'rtl', { targetElement: anchorEl || null });
-      setIsUnorderedListActive(Boolean(ul && editorElement.contains(ul)) || document.queryCommandState('insertUnorderedList'));
     } catch (err) {
       console.warn('Toggle bullets notice:', err);
     }
@@ -1281,6 +1885,63 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     saveCurrentSelection();
     onUpdateDoc({ contentHtml: getFullDocHtml() });
     editorElement.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
+  const applyBulletStyle = (bulletChar: string) => {
+    const resolved = resolveActiveEditorForList();
+    if (!resolved) {
+      setActiveDropdown(null);
+      return;
+    }
+    const { editorElement } = resolved;
+
+    try {
+      const sel = window.getSelection();
+      const anchorNode = sel?.anchorNode;
+      const anchorEl = anchorNode?.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode?.parentElement;
+      const existingUl = anchorEl?.closest('ul') as HTMLUListElement | null;
+
+      if (bulletChar === 'none') {
+        if (existingUl && editorElement.contains(existingUl)) {
+          existingUl.removeAttribute('data-bullet-char');
+          existingUl.style.removeProperty('--bullet-char');
+          document.execCommand('insertUnorderedList', false, undefined);
+        } else if (document.queryCommandState('insertUnorderedList')) {
+          document.execCommand('insertUnorderedList', false, undefined);
+        }
+        setIsUnorderedListActive(false);
+      } else {
+        if (existingUl && editorElement.contains(existingUl)) {
+          applyBulletMetaToUl(existingUl, bulletChar, editorElement);
+        } else {
+          document.execCommand('insertUnorderedList', false, undefined);
+          const updatedSel = window.getSelection();
+          const newAnchor = updatedSel?.anchorNode;
+          const newEl = newAnchor?.nodeType === 1 ? (newAnchor as HTMLElement) : newAnchor?.parentElement;
+          const ul = newEl?.closest('ul') as HTMLUListElement | null;
+          if (ul && editorElement.contains(ul)) {
+            applyBulletMetaToUl(ul, bulletChar, editorElement);
+          }
+        }
+        setActiveBulletChar(bulletChar);
+        setIsUnorderedListActive(true);
+        setIsOrderedListActive(false);
+        setRecentBullets((prev) => {
+          const next = [bulletChar, ...prev.filter((b) => b !== bulletChar)].slice(0, 7);
+          try {
+            localStorage.setItem('word_recent_bullets_v1', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
+    } catch (err) {
+      console.warn('Bullet style notice:', err);
+    }
+
+    saveCurrentSelection();
+    onUpdateDoc({ contentHtml: getFullDocHtml() });
+    editorElement.dispatchEvent(new Event('input', { bubbles: true }));
+    setActiveDropdown(null);
   };
 
   // Apply custom paragraph numbering styles (decimal, arabic-indic, abjad, roman, alpha, legal-ordinal, restart, none)
@@ -1399,6 +2060,35 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     setActiveDropdown(null);
   };
 
+  // Helper: climb from any DOM node to the nearest real paragraph/block container inside the editor
+  const findBlockContainer = (node: Node | null): HTMLElement | null => {
+    let curr: Node | null = node;
+    const BLOCK_TAGS = new Set([
+      'P',
+      'H1',
+      'H2',
+      'H3',
+      'H4',
+      'H5',
+      'H6',
+      'DIV',
+      'LI',
+      'TD',
+      'TH',
+      'BLOCKQUOTE',
+    ]);
+    while (curr && !(curr instanceof HTMLElement && curr.hasAttribute('data-doc-editor'))) {
+      if (curr.nodeType === 1) {
+        const el = curr as HTMLElement;
+        if (BLOCK_TAGS.has(el.tagName)) {
+          return el;
+        }
+      }
+      curr = curr.parentNode;
+    }
+    return null;
+  };
+
   // Helper: collect all paragraph/block elements intersecting a range or containing caret
   const getIntersectingBlocks = (
     range: Range | null,
@@ -1422,22 +2112,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         });
       }
       if (blocks.length === 0) {
-        let node: Node | null = range.startContainer;
-        while (node && !(node instanceof HTMLElement && node.hasAttribute('data-doc-editor'))) {
-          if (
-            node.nodeType === 1 &&
-            ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV', 'LI', 'TD', 'TH', 'BLOCKQUOTE'].includes(
-              (node as HTMLElement).tagName
-            )
-          ) {
-            const el = node as HTMLElement;
-            if (!seen.has(el)) {
-              seen.add(el);
-              blocks.push(el);
-            }
-            break;
-          }
-          node = node.parentNode;
+        const startBlock = findBlockContainer(range.startContainer);
+        if (startBlock && !seen.has(startBlock)) {
+          seen.add(startBlock);
+          blocks.push(startBlock);
+        }
+        const endBlock = !range.collapsed ? findBlockContainer(range.endContainer) : null;
+        if (endBlock && !seen.has(endBlock)) {
+          seen.add(endBlock);
+          blocks.push(endBlock);
         }
       }
     }
@@ -1486,17 +2169,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         } else if (prop === 'wordSpacing') {
           child.style.wordSpacing = '';
         } else {
-          if (child.tagName === 'STRONG' || child.tagName === 'B') {
-            child.style.fontWeight = 'inherit';
-            child.style.fontVariationSettings = 'inherit';
-          }
-          if (child.style) {
-            child.style.fontWeight = '';
-            child.style.fontVariationSettings = '';
-            child.style.removeProperty('-webkit-text-stroke');
-            child.style.webkitTextStroke = '';
-            child.removeAttribute('data-font-weight');
-          }
+          clearNestedWeightOverrides(child);
         }
       });
 
@@ -1576,9 +2249,12 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         prop === 'letterSpacing' && isArabicTextPresent(targetText.nodeValue || '') ? '0px' : value;
 
       const parent = targetText.parentElement;
-      if (parent && (parent.tagName === 'STRONG' || parent.tagName === 'B')) {
-        parent.style.fontWeight = 'inherit';
-        parent.style.fontVariationSettings = 'inherit';
+      if (prop === 'fontWeight' && parent && (parent.tagName === 'STRONG' || parent.tagName === 'B')) {
+        parent.style.setProperty('font-weight', 'inherit', 'important');
+        parent.style.setProperty('font-variation-settings', 'inherit', 'important');
+        parent.style.removeProperty('-webkit-text-stroke');
+        parent.style.removeProperty('paint-order');
+        parent.removeAttribute('data-font-weight');
       }
 
       if (
@@ -1756,20 +2432,47 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     dispatchReflow();
   };
 
-  // Apply Font Weight / Thickness smoothly to selection, active paragraph(s), or whole document
-  const applyFontWeight = (
+  // Apply REAL Font Weight / Thickness directly to DOM (font-weight !important, graduated -webkit-text-stroke 0..0.55px, paint-order: stroke fill)
+  const applyRealFontWeight = (
     weightValue: string,
-    explicitScope?: 'selected' | 'paragraph' | 'wholeDoc'
+    explicitScope?: 'selected' | 'paragraph' | 'wholeDoc',
+    options?: { skipHistorySnapshot?: boolean; isDragging?: boolean }
   ) => {
+    const isDragging = Boolean(options?.isDragging);
+    const skipHistorySnapshot = Boolean(options?.skipHistorySnapshot);
+
+    if (!skipHistorySnapshot && !weightAtomicPreparedRef.current) {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+      if (isDragging) {
+        weightAtomicPreparedRef.current = true;
+      }
+    }
+
     const normalizedWeight = normalizeWeightValue(weightValue);
     const allSelected = isAllDocSelected();
     let scope = explicitScope || (allSelected ? 'wholeDoc' : fontWeightScope);
-    restoreSelection();
+
+    // Restore savedRange safely without stealing focus from range/number input while dragging
     const sel = window.getSelection();
-    const effectiveRange =
-      sel && sel.rangeCount > 0
-        ? sel.getRangeAt(0)
-        : savedSelectionRef.current || null;
+    const savedValid =
+      savedSelectionRef.current && savedSelectionRef.current.commonAncestorContainer.isConnected
+        ? savedSelectionRef.current
+        : null;
+    if (!isDragging) {
+      restoreSelection();
+    } else if (savedValid && sel) {
+      try {
+        sel.removeAllRanges();
+        sel.addRange(savedValid);
+      } catch {}
+    }
+
+    const liveSel = window.getSelection();
+    const liveRange =
+      liveSel && liveSel.rangeCount > 0 && isInsideEditor(liveSel.getRangeAt(0).commonAncestorContainer)
+        ? liveSel.getRangeAt(0)
+        : null;
+    const effectiveRange = savedValid || liveRange || null;
     const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
 
     if (!explicitScope && allSelected) {
@@ -1783,43 +2486,25 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     if (scope === 'wholeDoc') {
       allEditors.forEach((ed) => {
         applyWeightToElement(ed, normalizedWeight);
-        ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, strong, b').forEach((el) => {
-          if (el.tagName === 'STRONG' || el.tagName === 'B') {
-            el.style.fontWeight = 'inherit';
-            el.style.fontVariationSettings = 'inherit';
-          }
-          if (el.style && (el.style.fontWeight || el.getAttribute('data-font-weight'))) {
-            el.style.fontWeight = '';
-            el.style.fontVariationSettings = '';
-            el.style.removeProperty('-webkit-text-stroke');
-            el.style.webkitTextStroke = '';
-            el.removeAttribute('data-font-weight');
-          }
+        ed.querySelectorAll<HTMLElement>('p, h1, h2, h3, h4, h5, h6, li, blockquote, td, th').forEach((blk) => {
+          applyWeightToElement(blk, normalizedWeight);
+        });
+        ed.querySelectorAll<HTMLElement>('span, div, strong, b, em, i, u, font').forEach((el) => {
+          if (el.hasAttribute('data-word-shape') || el.hasAttribute('data-word-image-wrapper')) return;
+          clearNestedWeightOverrides(el);
         });
       });
-      setActiveCaretFontWeight(normalizedWeight);
-      onUpdateDoc({
-        fontWeight: normalizedWeight,
-        isBold: Number(normalizedWeight) >= 600,
-        contentHtml: getFullDocHtml(),
-      });
     } else if (scope === 'paragraph') {
-      const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+      let targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+      if (targetBlocks.length === 0) {
+        const nearestStart = findBlockContainer(effectiveRange?.startContainer ?? null);
+        if (nearestStart) targetBlocks = [nearestStart];
+      }
       if (targetBlocks.length > 0) {
         targetBlocks.forEach((block) => {
           applyWeightToElement(block, normalizedWeight);
-          block.querySelectorAll<HTMLElement>('span, strong, b').forEach((child) => {
-            if (child.tagName === 'STRONG' || child.tagName === 'B') {
-              child.style.fontWeight = 'inherit';
-              child.style.fontVariationSettings = 'inherit';
-            }
-            if (child.style && (child.style.fontWeight || child.getAttribute('data-font-weight'))) {
-              child.style.fontWeight = '';
-              child.style.fontVariationSettings = '';
-              child.style.removeProperty('-webkit-text-stroke');
-              child.style.webkitTextStroke = '';
-              child.removeAttribute('data-font-weight');
-            }
+          block.querySelectorAll<HTMLElement>('span, strong, b, em, i, u, font').forEach((child) => {
+            clearNestedWeightOverrides(child);
           });
         });
       } else {
@@ -1828,16 +2513,17 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
           document.getElementById('word-body-editable');
         if (activeEd) {
-          const firstBlock = activeEd.querySelector('p, div, h1, h2, h3, li');
-          if (firstBlock) {
-            applyWeightToElement(firstBlock as HTMLElement, normalizedWeight);
+          const allBlocks = activeEd.querySelectorAll<HTMLElement>('p, div, h1, h2, h3, h4, h5, h6, li');
+          if (allBlocks.length > 0) {
+            applyWeightToElement(allBlocks[0], normalizedWeight);
+            allBlocks[0].querySelectorAll<HTMLElement>('span, strong, b, em, i, u, font').forEach((child) => {
+              clearNestedWeightOverrides(child);
+            });
           } else {
             applyWeightToElement(activeEd, normalizedWeight);
           }
         }
       }
-      setActiveCaretFontWeight(normalizedWeight);
-      onUpdateDoc({ contentHtml: getFullDocHtml() });
     } else if (hasSelection && effectiveRange) {
       try {
         applyInlineStyleToRange(effectiveRange, 'fontWeight', normalizedWeight);
@@ -1847,17 +2533,67 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           document.execCommand('bold', false);
         } catch {}
       }
-      setActiveCaretFontWeight(normalizedWeight);
-      onUpdateDoc({ contentHtml: getFullDocHtml() });
     }
+
+    setActiveCaretFontWeight(normalizedWeight);
+    weightPendingCommitRef.current = { scope, weight: normalizedWeight };
+
+    // Always sync linked document flow immediately so editor, preview, print, and PDF reflect live thickness
+    dispatchReflow();
+
+    if (!isDragging) {
+      const pendingScope = scope;
+      weightPendingCommitRef.current = null;
+      weightAtomicPreparedRef.current = false;
+
+      onUpdateDoc({
+        ...(pendingScope === 'wholeDoc'
+          ? { fontWeight: normalizedWeight, isBold: Number(normalizedWeight) >= 600 }
+          : {}),
+        contentHtml: getFullDocHtml(),
+      });
+
+      const activeEditor =
+        (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+        (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+        document.getElementById('word-body-editable');
+      if (activeEditor) {
+        if (savedSelectionRef.current && sel && savedSelectionRef.current.commonAncestorContainer.isConnected) {
+          try {
+            sel.removeAllRanges();
+            sel.addRange(savedSelectionRef.current);
+          } catch {}
+        }
+        activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      dispatchReflow();
+    }
+  };
+
+  const commitPendingWeightDrag = () => {
+    weightSliderDraggingRef.current = false;
+    const pending = weightPendingCommitRef.current;
+    if (!pending) {
+      weightAtomicPreparedRef.current = false;
+      return;
+    }
+    weightPendingCommitRef.current = null;
+    weightAtomicPreparedRef.current = false;
+
+    onUpdateDoc({
+      ...(pending.scope === 'wholeDoc'
+        ? { fontWeight: pending.weight, isBold: Number(pending.weight) >= 600 }
+        : {}),
+      contentHtml: getFullDocHtml(),
+    });
 
     const activeEditor =
       (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
       (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
       document.getElementById('word-body-editable');
     if (activeEditor) {
-      activeEditor.focus({ preventScroll: true });
-      if (savedSelectionRef.current && sel) {
+      const sel = window.getSelection();
+      if (savedSelectionRef.current && sel && savedSelectionRef.current.commonAncestorContainer.isConnected) {
         try {
           sel.removeAllRanges();
           sel.addRange(savedSelectionRef.current);
@@ -1868,6 +2604,18 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     dispatchReflow();
   };
 
+  // Alias for backwards compatibility with any internal calls
+  const applyFontWeight = (
+    weightValue: string,
+    explicitScope?: 'selected' | 'paragraph' | 'wholeDoc',
+    skipHistorySnapshot: boolean = false
+  ) => {
+    applyRealFontWeight(weightValue, explicitScope, {
+      skipHistorySnapshot,
+      isDragging: skipHistorySnapshot,
+    });
+  };
+
   const handleBoldToggle = () => {
     restoreSelection();
     const sel = window.getSelection();
@@ -1876,14 +2624,20 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
     const currentlyBold = Number(normalizeWeightValue(activeCaretFontWeight)) >= 600;
     const targetScope = (fontWeightScope === 'wholeDoc' || isAllDocSelected()) ? 'wholeDoc' : (hasSelection ? 'selected' : 'paragraph');
-    applyFontWeight(currentlyBold ? '400' : '700', targetScope);
+    applyRealFontWeight(currentlyBold ? '400' : '700', targetScope);
   };
 
   const stepFontWeight = (delta: 1 | -1) => {
-    restoreSelection();
     const sel = window.getSelection();
-    const effectiveRange =
-      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const savedValid =
+      savedSelectionRef.current && savedSelectionRef.current.commonAncestorContainer.isConnected
+        ? savedSelectionRef.current
+        : null;
+    const liveRange =
+      sel && sel.rangeCount > 0 && isInsideEditor(sel.getRangeAt(0).commonAncestorContainer)
+        ? sel.getRangeAt(0)
+        : null;
+    const effectiveRange = savedValid || liveRange;
     const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
 
     const weights = FONT_WEIGHT_OPTIONS.map((w) => w.value);
@@ -1898,8 +2652,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     );
     const nextIdx = Math.max(0, Math.min(weights.length - 1, nearestIdx + delta));
 
-    const targetScope = (fontWeightScope === 'wholeDoc' || isAllDocSelected()) ? 'wholeDoc' : (hasSelection ? 'selected' : 'paragraph');
-    applyFontWeight(weights[nextIdx], targetScope);
+    const targetScope: 'selected' | 'paragraph' | 'wholeDoc' =
+      isAllDocSelected() || fontWeightScope === 'wholeDoc'
+        ? 'wholeDoc'
+        : fontWeightScope === 'paragraph'
+        ? 'paragraph'
+        : hasSelection
+        ? 'selected'
+        : 'paragraph';
+    applyRealFontWeight(weights[nextIdx], targetScope);
   };
 
   // Apply Letter Spacing (تباعد الأحرف) or Word Spacing (تباعد الكلمات) to selection, paragraph, or whole document
@@ -2060,6 +2821,507 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
     }
     dispatchReflow();
+  };
+
+  // Atomic live preview + commit helpers for the unified Spacing dropdown & Advanced Bottom Panel
+  const prepareSpacingAtomicOnce = () => {
+    if (!spacingSliderAtomicPreparedRef.current) {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+      spacingSliderAtomicPreparedRef.current = true;
+    }
+  };
+
+  // Targeted inline spacing wrapper: reuses existing <span data-custom-spacing="true"> on the same selection to avoid tag stacking
+  const applyTargetedSpacing = (
+    kind: 'letterSpacing' | 'wordSpacing',
+    cssVal: string,
+    rawRange: Range
+  ): { applied: boolean; spans: HTMLElement[] } => {
+    const sel = window.getSelection();
+    const cssProp = kind === 'letterSpacing' ? 'letter-spacing' : 'word-spacing';
+
+    const setSpacingOnSpan = (span: HTMLElement) => {
+      span.setAttribute('data-custom-spacing', 'true');
+      span.setAttribute('data-inline-styled', 'true');
+      span.style.setProperty(cssProp, cssVal, 'important');
+    };
+
+    const flattenNestedSpacingProp = (root: ParentNode) => {
+      root
+        .querySelectorAll<HTMLElement>('span[data-custom-spacing="true"], span[data-inline-styled="true"]')
+        .forEach((child) => {
+          if (child.style) {
+            child.style.removeProperty(cssProp);
+          }
+          if (
+            child.getAttribute('data-custom-spacing') === 'true' &&
+            !child.style.getPropertyValue('letter-spacing') &&
+            !child.style.getPropertyValue('word-spacing') &&
+            !child.style.getPropertyValue('line-height') &&
+            !child.style.getPropertyValue('margin-bottom') &&
+            !child.style.getPropertyValue('margin-top')
+          ) {
+            child.removeAttribute('data-custom-spacing');
+          }
+        });
+    };
+
+    const pinSelectionToElements = (spans: HTMLElement[]) => {
+      if (spans.length === 0) return;
+      const newRange = document.createRange();
+      if (spans.length === 1) {
+        newRange.selectNodeContents(spans[0]);
+      } else {
+        newRange.setStartBefore(spans[0]);
+        newRange.setEndAfter(spans[spans.length - 1]);
+      }
+      savedSelectionRef.current = newRange.cloneRange();
+      if (sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(newRange);
+        } catch {}
+      }
+    };
+
+    // 1. Check if selection is inside an existing <span data-custom-spacing="true"> — reuse directly without wrapping again
+    const anchorEl =
+      rawRange.commonAncestorContainer.nodeType === 1
+        ? (rawRange.commonAncestorContainer as HTMLElement)
+        : rawRange.commonAncestorContainer.parentElement;
+    const existingSpan = anchorEl?.closest('span[data-custom-spacing="true"]') as HTMLElement | null;
+
+    if (
+      existingSpan &&
+      isInsideEditor(existingSpan) &&
+      existingSpan.contains(rawRange.startContainer) &&
+      existingSpan.contains(rawRange.endContainer)
+    ) {
+      const selectedNorm = rawRange.toString().replace(/\u200B|\uFEFF/g, '').trim();
+      const spanNorm = (existingSpan.textContent || '').replace(/\u200B|\uFEFF/g, '').trim();
+      if (!selectedNorm || selectedNorm === spanNorm) {
+        setSpacingOnSpan(existingSpan);
+        flattenNestedSpacingProp(existingSpan);
+        pinSelectionToElements([existingSpan]);
+        return { applied: true, spans: [existingSpan] };
+      }
+    }
+
+    // 2. Single-block selection: try surroundContents first, then cleanly fallback to extractContents + insertNode
+    const effectiveRange =
+      !rawRange.collapsed ? snapRangeToWholeWordBoundaries(rawRange) : rawRange.cloneRange();
+    if (effectiveRange.collapsed) {
+      return { applied: false, spans: [] };
+    }
+
+    const fragmentCheck = effectiveRange.cloneContents();
+    const hasBlockNodes = Boolean(
+      fragmentCheck.querySelector('p, h1, h2, h3, h4, h5, h6, div, li, td, th, blockquote, table')
+    );
+
+    if (!hasBlockNodes) {
+      const span = document.createElement('span');
+      setSpacingOnSpan(span);
+      let wrappedViaSurround = false;
+      try {
+        effectiveRange.surroundContents(span);
+        wrappedViaSurround = true;
+      } catch {
+        // Range partially crosses an inline element boundary — fallback to extractContents / insertNode
+        const extracted = effectiveRange.extractContents();
+        flattenNestedSpacingProp(extracted);
+        span.appendChild(extracted);
+        effectiveRange.insertNode(span);
+      }
+      if (wrappedViaSurround) {
+        flattenNestedSpacingProp(span);
+      }
+      pinSelectionToElements([span]);
+      return { applied: true, spans: [span] };
+    }
+
+    // 3. Multi-block selection: wrap/reuse text nodes per block while keeping surrounding text outside selection untouched
+    const textNodes: Text[] = [];
+    const walker = document.createTreeWalker(
+      effectiveRange.commonAncestorContainer,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode: (n) => {
+          if (!n.nodeValue || !n.nodeValue.length) return NodeFilter.FILTER_SKIP;
+          try {
+            return effectiveRange.intersectsNode(n)
+              ? NodeFilter.FILTER_ACCEPT
+              : NodeFilter.FILTER_SKIP;
+          } catch {
+            return NodeFilter.FILTER_SKIP;
+          }
+        },
+      }
+    );
+    let current = walker.nextNode() as Text | null;
+    while (current) {
+      textNodes.push(current);
+      current = walker.nextNode() as Text | null;
+    }
+
+    const touchedSpans: HTMLElement[] = [];
+    const origStartContainer = effectiveRange.startContainer;
+    const origStartOffset = effectiveRange.startOffset;
+    const origEndContainer = effectiveRange.endContainer;
+    const origEndOffset = effectiveRange.endOffset;
+
+    textNodes.forEach((textNode) => {
+      const len = textNode.nodeValue?.length || 0;
+      if (len === 0) return;
+      const startOff = textNode === origStartContainer ? origStartOffset : 0;
+      const endOff = textNode === origEndContainer ? origEndOffset : len;
+      if (endOff <= startOff) return;
+
+      let targetText = textNode;
+      if (endOff < targetText.length) {
+        targetText.splitText(endOff);
+      }
+      if (startOff > 0) {
+        targetText = targetText.splitText(startOff);
+      }
+      if (!targetText.nodeValue) return;
+
+      const parent = targetText.parentElement;
+      if (
+        parent &&
+        parent.tagName === 'SPAN' &&
+        parent.childNodes.length === 1 &&
+        parent.getAttribute('data-custom-spacing') === 'true'
+      ) {
+        setSpacingOnSpan(parent);
+        touchedSpans.push(parent);
+      } else {
+        const span = document.createElement('span');
+        setSpacingOnSpan(span);
+        targetText.parentNode?.insertBefore(span, targetText);
+        span.appendChild(targetText);
+        touchedSpans.push(span);
+      }
+    });
+
+    pinSelectionToElements(touchedSpans);
+    return { applied: touchedSpans.length > 0, spans: touchedSpans };
+  };
+
+  const applyUnifiedSpacing = (
+    kind: 'letterSpacing' | 'wordSpacing' | 'lineSpacing' | 'paragraphAfter' | 'paragraphBefore',
+    rawValue: number,
+    options?: {
+      unit?: 'px' | 'em' | 'pt';
+      scope?: 'selected' | 'paragraph' | 'wholeDoc';
+      commit?: boolean;
+    }
+  ) => {
+    const commit = options?.commit ?? true;
+    const allSelected = isAllDocSelected();
+    let scope: 'selected' | 'paragraph' | 'wholeDoc' =
+      options?.scope || (allSelected ? 'wholeDoc' : spacingScope);
+
+    // Recover saved selection safely without stealing focus from range/number input while dragging
+    const savedValid =
+      savedSelectionRef.current && savedSelectionRef.current.commonAncestorContainer.isConnected
+        ? savedSelectionRef.current
+        : null;
+    const liveSel = window.getSelection();
+    const liveRange =
+      liveSel && liveSel.rangeCount > 0 && isInsideEditor(liveSel.getRangeAt(0).commonAncestorContainer)
+        ? liveSel.getRangeAt(0)
+        : null;
+    const effectiveRange = savedValid || liveRange || null;
+    const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
+
+    if (!options?.scope && allSelected) {
+      scope = 'wholeDoc';
+    }
+
+    prepareSpacingAtomicOnce();
+
+    if (scope === 'selected' && !hasSelection) {
+      scope = 'paragraph';
+    }
+
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+    let docPatch: Partial<WordDocumentState> = {};
+
+    const resolveTargetBlocksForRange = (): HTMLElement[] => {
+      const blocks = getIntersectingBlocks(effectiveRange, allEditors);
+      if (blocks.length > 0) return blocks;
+      const fallbackStart = findBlockContainer(effectiveRange?.startContainer ?? null);
+      if (fallbackStart) return [fallbackStart];
+      const fallbackEnd = findBlockContainer(effectiveRange?.endContainer ?? null);
+      if (fallbackEnd) return [fallbackEnd];
+      const firstEditor = allEditors[0];
+      if (firstEditor) {
+        const firstBlock = firstEditor.querySelector<HTMLElement>('p, h1, h2, h3, h4, h5, h6, li, blockquote');
+        if (firstBlock) return [firstBlock];
+      }
+      return [];
+    };
+
+    if (kind === 'letterSpacing') {
+      const unit: 'px' | 'em' = options?.unit === 'em' ? 'em' : 'px';
+      const cleanVal = Math.round(Math.max(-2, Math.min(20, rawValue)) * 100) / 100;
+      const cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
+
+      if (scope === 'wholeDoc') {
+        allEditors.forEach((ed) => {
+          ed.setAttribute('data-custom-spacing', 'true');
+          ed.style.setProperty('letter-spacing', cssVal, 'important');
+          ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
+            if (!el.style) return;
+            if (el.style.letterSpacing) el.style.removeProperty('letter-spacing');
+          });
+        });
+        setActiveCaretLetterSpacing({ value: cleanVal, unit });
+        docPatch = { letterSpacing: cleanVal, letterSpacingUnit: unit };
+      } else if (scope === 'paragraph') {
+        const targetBlocks = resolveTargetBlocksForRange();
+        if (targetBlocks.length > 0) {
+          targetBlocks.forEach((blk) => {
+            blk.setAttribute('data-custom-spacing', 'true');
+            blk.style.setProperty('letter-spacing', cssVal, 'important');
+            blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+              if (child.style && child.style.letterSpacing) child.style.removeProperty('letter-spacing');
+            });
+          });
+        } else {
+          allEditors.forEach((ed) => {
+            ed.setAttribute('data-custom-spacing', 'true');
+            ed.style.setProperty('letter-spacing', cssVal, 'important');
+          });
+        }
+        setActiveCaretLetterSpacing({ value: cleanVal, unit });
+      } else if (hasSelection && effectiveRange) {
+        applyTargetedSpacing('letterSpacing', cssVal, effectiveRange);
+        setActiveCaretLetterSpacing({ value: cleanVal, unit });
+      }
+    } else if (kind === 'wordSpacing') {
+      const unit: 'px' | 'em' | 'pt' = options?.unit || activeCaretWordSpacing.unit || 'px';
+      const cleanVal = Math.round(Math.max(-4, Math.min(40, rawValue)) * 100) / 100;
+      const cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
+
+      if (scope === 'wholeDoc') {
+        allEditors.forEach((ed) => {
+          ed.setAttribute('data-custom-spacing', 'true');
+          ed.style.setProperty('word-spacing', cssVal, 'important');
+          ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
+            if (el.style && el.style.wordSpacing) el.style.removeProperty('word-spacing');
+          });
+        });
+        setActiveCaretWordSpacing({ value: cleanVal, unit });
+        docPatch = { wordSpacing: cleanVal, wordSpacingUnit: unit };
+      } else if (scope === 'paragraph') {
+        const targetBlocks = resolveTargetBlocksForRange();
+        if (targetBlocks.length > 0) {
+          targetBlocks.forEach((blk) => {
+            blk.setAttribute('data-custom-spacing', 'true');
+            blk.style.setProperty('word-spacing', cssVal, 'important');
+            blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+              if (child.style && child.style.wordSpacing) child.style.removeProperty('word-spacing');
+            });
+          });
+        } else {
+          allEditors.forEach((ed) => {
+            ed.setAttribute('data-custom-spacing', 'true');
+            ed.style.setProperty('word-spacing', cssVal, 'important');
+          });
+        }
+        setActiveCaretWordSpacing({ value: cleanVal, unit });
+      } else if (hasSelection && effectiveRange) {
+        applyTargetedSpacing('wordSpacing', cssVal, effectiveRange);
+        setActiveCaretWordSpacing({ value: cleanVal, unit });
+      }
+    } else if (kind === 'lineSpacing') {
+      const cleanVal = Math.round(Math.max(0.9, Math.min(3.5, rawValue)) * 100) / 100;
+      setActiveCaretLineSpacing(cleanVal);
+
+      if (scope === 'wholeDoc') {
+        allEditors.forEach((ed) => {
+          ed.setAttribute('data-custom-spacing', 'true');
+          ed.style.setProperty('line-height', `${cleanVal}`, 'important');
+          ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th').forEach((el) => {
+            if (el.style && el.style.lineHeight) {
+              el.style.removeProperty('line-height');
+            }
+          });
+        });
+        docPatch = { lineSpacing: cleanVal };
+      } else {
+        // Works for both 'selected' and 'paragraph': apply to nearest real block container(s) via findBlockContainer / getIntersectingBlocks
+        const targetBlocks = resolveTargetBlocksForRange();
+        if (targetBlocks.length > 0) {
+          targetBlocks.forEach((blk) => {
+            blk.setAttribute('data-custom-spacing', 'true');
+            blk.style.setProperty('line-height', `${cleanVal}`, 'important');
+            blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+              if (child.style && child.style.lineHeight) child.style.removeProperty('line-height');
+            });
+          });
+        } else {
+          allEditors.forEach((ed) => {
+            ed.setAttribute('data-custom-spacing', 'true');
+            ed.style.setProperty('line-height', `${cleanVal}`, 'important');
+          });
+          docPatch = { lineSpacing: cleanVal };
+        }
+      }
+    } else if (kind === 'paragraphAfter' || kind === 'paragraphBefore') {
+      const cleanVal = Math.round(Math.max(0, Math.min(48, rawValue)) * 10) / 10;
+      const cssProp = kind === 'paragraphAfter' ? 'margin-bottom' : 'margin-top';
+      if (kind === 'paragraphAfter') {
+        setActiveCaretParagraphSpacingAfter(cleanVal);
+      } else {
+        setActiveCaretParagraphSpacingBefore(cleanVal);
+      }
+
+      if (scope === 'wholeDoc') {
+        allEditors.forEach((ed) => {
+          ed.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6').forEach((el) => {
+            if (el.style && el.style.getPropertyValue(cssProp)) {
+              el.style.removeProperty(cssProp);
+            }
+          });
+        });
+        docPatch =
+          kind === 'paragraphAfter'
+            ? { paragraphSpacingAfter: cleanVal }
+            : { paragraphSpacingBefore: cleanVal };
+      } else {
+        // Works for both 'selected' and 'paragraph': apply margin-bottom / margin-top to nearest real block container(s)
+        const targetBlocks = resolveTargetBlocksForRange();
+        if (targetBlocks.length > 0) {
+          targetBlocks.forEach((blk) => {
+            blk.setAttribute('data-custom-spacing', 'true');
+            blk.style.setProperty(cssProp, `${cleanVal}pt`, 'important');
+          });
+        } else {
+          docPatch =
+            kind === 'paragraphAfter'
+              ? { paragraphSpacingAfter: cleanVal }
+              : { paragraphSpacingBefore: cleanVal };
+        }
+      }
+    }
+
+    spacingSliderPendingCommitRef.current = {
+      docPatch: { ...(spacingSliderPendingCommitRef.current?.docPatch || {}), ...docPatch },
+      hasDomChange: true,
+    };
+
+    // Always call syncLinkedDocumentFlow (via dispatchReflow) immediately on every slider/input edit
+    dispatchReflow();
+
+    if (commit) {
+      const pendingPatch = spacingSliderPendingCommitRef.current?.docPatch || {};
+      spacingSliderPendingCommitRef.current = null;
+      spacingSliderAtomicPreparedRef.current = false;
+
+      const activeEditor =
+        (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+        (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+        document.getElementById('word-body-editable');
+      if (activeEditor) {
+        activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      saveCurrentSelection();
+      onUpdateDoc({ ...pendingPatch, contentHtml: getFullDocHtml() });
+    }
+  };
+
+  const commitPendingSpacingDrag = () => {
+    const pending = spacingSliderPendingCommitRef.current;
+    if (!pending?.hasDomChange) {
+      spacingSliderAtomicPreparedRef.current = false;
+      return;
+    }
+    const patch = pending.docPatch || {};
+    spacingSliderPendingCommitRef.current = null;
+    spacingSliderAtomicPreparedRef.current = false;
+
+    const activeEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+      document.getElementById('word-body-editable');
+    if (activeEditor) {
+      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    saveCurrentSelection();
+    onUpdateDoc({ ...patch, contentHtml: getFullDocHtml() });
+    dispatchReflow();
+  };
+
+  const handleResetAllSpacing = (explicitScope?: 'selected' | 'paragraph' | 'wholeDoc') => {
+    const allSelected = isAllDocSelected();
+    const targetScope: 'selected' | 'paragraph' | 'wholeDoc' =
+      explicitScope || (allSelected ? 'wholeDoc' : spacingScope);
+
+    restoreSelection();
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    spacingSliderAtomicPreparedRef.current = false;
+    spacingSliderPendingCommitRef.current = null;
+
+    const sel = window.getSelection();
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+
+    setActiveCaretLetterSpacing({ value: 0, unit: 'px' });
+    setActiveCaretWordSpacing({ value: 0, unit: 'px' });
+    setActiveCaretLineSpacing(1.15);
+    setActiveCaretParagraphSpacingBefore(0);
+    setActiveCaretParagraphSpacingAfter(6);
+
+    if (targetScope === 'wholeDoc') {
+      allEditors.forEach((ed) => {
+        ed.style.letterSpacing = '0px';
+        ed.style.wordSpacing = '0px';
+        ed.style.setProperty('line-height', '1.15', 'important');
+        ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, font, strong, b, em, i, u').forEach((el) => {
+          if (!el.style) return;
+          if (el.style.letterSpacing) el.style.removeProperty('letter-spacing');
+          if (el.style.wordSpacing) el.style.removeProperty('word-spacing');
+          if (el.style.lineHeight) el.style.removeProperty('line-height');
+          if (el.style.getPropertyValue('margin-top')) el.style.removeProperty('margin-top');
+          if (el.style.getPropertyValue('margin-bottom')) el.style.removeProperty('margin-bottom');
+        });
+      });
+      onUpdateDoc({
+        letterSpacing: 0,
+        letterSpacingUnit: 'px',
+        wordSpacing: 0,
+        wordSpacingUnit: 'px',
+        lineSpacing: 1.15,
+        paragraphSpacingBefore: 0,
+        paragraphSpacingAfter: 6,
+        contentHtml: getFullDocHtml(),
+      });
+    } else {
+      const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+      targetBlocks.forEach((blk) => {
+        blk.style.letterSpacing = '0px';
+        blk.style.wordSpacing = '0px';
+        blk.style.setProperty('line-height', '1.15', 'important');
+        blk.style.setProperty('margin-top', '0pt', 'important');
+        blk.style.setProperty('margin-bottom', '6pt', 'important');
+        blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+          if (!child.style) return;
+          if (child.style.letterSpacing) child.style.removeProperty('letter-spacing');
+          if (child.style.wordSpacing) child.style.removeProperty('word-spacing');
+          if (child.style.lineHeight) child.style.removeProperty('line-height');
+        });
+      });
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+    }
+
+    saveCurrentSelection();
+    dispatchReflow();
+    setLineFitFeedback('تمت إعادة ضبط التباعد للقيم القياسية.');
+    setTimeout(() => setLineFitFeedback(null), 2200);
   };
 
   // تطبيق ميزة «احتواء ضمن الأسطر / السطر المحدد» المرتبطة بحدود A4 (210×297mm)
@@ -2294,7 +3556,14 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   const [fontSizeScope, setFontSizeScope] = useState<'selected' | 'paragraph' | 'wholeDoc'>('selected');
 
   // Apply Font Size cleanly according to scope: selected / paragraph / whole document
-  const applyFontSize = (size: number, explicitScope?: 'selected' | 'paragraph' | 'wholeDoc') => {
+  const applyFontSize = (
+    size: number,
+    explicitScope?: 'selected' | 'paragraph' | 'wholeDoc',
+    closePopover = false
+  ) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
     const allSelected = isAllDocSelected();
     let scope = explicitScope || (allSelected ? 'wholeDoc' : fontSizeScope);
     restoreSelection();
@@ -2388,7 +3657,16 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
     }
     dispatchReflow();
-    setActiveDropdown(null);
+    if (closePopover) {
+      setActiveDropdown(null);
+    }
+  };
+
+  const stepFontSize = (delta: number) => {
+    const current = activeCaretFontSize || docState.fontSize || 14;
+    const next = Math.max(8, Math.min(72, current + delta));
+    const targetScope = (fontSizeScope === 'wholeDoc' || isAllDocSelected()) ? 'wholeDoc' : (hasActiveWordTextSelection() ? 'selected' : 'paragraph');
+    applyFontSize(next, targetScope, false);
   };
 
   const changeFontSize = (delta: number) => {
@@ -2401,142 +3679,516 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     const current = activeCaretFontSize || docState.fontSize || 14;
     const next = Math.max(8, Math.min(72, current + delta));
     const targetScope = (fontSizeScope === 'wholeDoc' || isAllDocSelected()) ? 'wholeDoc' : (hasSelection ? 'selected' : 'paragraph');
-    applyFontSize(next, targetScope);
+    applyFontSize(next, targetScope, false);
   };
 
-  // Apply Text Color
-  const applyTextColor = (color: string) => {
-    const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
-      || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
-      || document.getElementById('word-body-editable');
+  // Helper: unwrap or split an enclosing <mark> so removing highlight never touches bold/italic/font formatting
+  const unwrapHighlightInElement = (rootEl: HTMLElement) => {
+    rootEl.querySelectorAll<HTMLElement>('mark, [data-inline-highlight="true"]').forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+    });
+    rootEl.querySelectorAll<HTMLElement>('span, font').forEach((child) => {
+      if (child.style && child.style.backgroundColor) {
+        child.style.backgroundColor = '';
+      }
+    });
+    if (rootEl.style && rootEl.style.backgroundColor && rootEl.tagName !== 'TABLE' && rootEl.tagName !== 'TD' && rootEl.tagName !== 'TH') {
+      rootEl.style.backgroundColor = '';
+    }
+  };
+
+  // Helper: split any ancestor <mark> around rawRange so partial selection clear/recolor works cleanly
+  const splitAncestorMarkAroundRange = (rawRange: Range, editorHost: HTMLElement) => {
+    const startEl =
+      rawRange.startContainer.nodeType === 1
+        ? (rawRange.startContainer as HTMLElement)
+        : rawRange.startContainer.parentElement;
+    const ancestorMark = startEl?.closest('mark') as HTMLElement | null;
+    if (!ancestorMark || !editorHost.contains(ancestorMark)) return;
+
+    const preservedBg = ancestorMark.style.backgroundColor || '';
+    const beforeRange = document.createRange();
+    beforeRange.setStart(ancestorMark, 0);
+    beforeRange.setEnd(rawRange.startContainer, rawRange.startOffset);
+    const beforeFrag = beforeRange.extractContents();
+
+    const afterRange = document.createRange();
+    afterRange.setStart(rawRange.endContainer, rawRange.endOffset);
+    afterRange.setEnd(ancestorMark, ancestorMark.childNodes.length);
+    const afterFrag = afterRange.extractContents();
+
+    const parent = ancestorMark.parentNode;
+    if (!parent) return;
+
+    if (beforeFrag.textContent && beforeFrag.textContent.length > 0) {
+      const beforeMark = document.createElement('mark');
+      beforeMark.style.backgroundColor = preservedBg;
+      beforeMark.style.color = 'inherit';
+      beforeMark.appendChild(beforeFrag);
+      parent.insertBefore(beforeMark, ancestorMark);
+    }
+
+    const middleNodes: Node[] = [];
+    while (ancestorMark.firstChild) {
+      const child = ancestorMark.firstChild;
+      middleNodes.push(child);
+      parent.insertBefore(child, ancestorMark);
+    }
+
+    if (afterFrag.textContent && afterFrag.textContent.length > 0) {
+      const afterMark = document.createElement('mark');
+      afterMark.style.backgroundColor = preservedBg;
+      afterMark.style.color = 'inherit';
+      afterMark.appendChild(afterFrag);
+      parent.insertBefore(afterMark, ancestorMark);
+    }
+
+    parent.removeChild(ancestorMark);
+
+    if (middleNodes.length > 0) {
+      rawRange.setStartBefore(middleNodes[0]);
+      rawRange.setEndAfter(middleNodes[middleNodes.length - 1]);
+    }
+  };
+
+  // Helper: apply inline text color OR highlight cleanly across single-line & multi-block selections
+  const applyInlineColorOrHighlightToRange = (
+    rawRange: Range,
+    kind: 'color' | 'highlight',
+    value: string,
+    editorHost: HTMLElement
+  ) => {
+    const sel = window.getSelection();
+    if (sel) {
+      sel.removeAllRanges();
+      sel.addRange(rawRange);
+    }
+
+    if (kind === 'highlight') {
+      splitAncestorMarkAroundRange(rawRange, editorHost);
+    }
+
+    const fragmentCheck = rawRange.cloneContents();
+    const hasBlockNodes = Boolean(
+      fragmentCheck.querySelector('p, h1, h2, h3, h4, h5, h6, div, li, td, th, blockquote, table')
+    );
+
+    if (!hasBlockNodes) {
+      const extracted = rawRange.extractContents();
+      extracted.querySelectorAll<HTMLElement>('*').forEach((child) => {
+        if (kind === 'color') {
+          if (child.style) child.style.color = '';
+          if (child.tagName === 'FONT') child.removeAttribute('color');
+        } else {
+          if (child.style) child.style.backgroundColor = '';
+        }
+      });
+
+      if (kind === 'highlight') {
+        extracted.querySelectorAll('mark').forEach((m) => {
+          const p = m.parentNode;
+          while (m.firstChild) p?.insertBefore(m.firstChild, m);
+          p?.removeChild(m);
+        });
+      }
+
+      if (kind === 'highlight' && (value === 'transparent' || !value)) {
+        const fragNodes = Array.from(extracted.childNodes);
+        rawRange.insertNode(extracted);
+        if (fragNodes.length > 0 && sel) {
+          const newRange = document.createRange();
+          newRange.setStartBefore(fragNodes[0]);
+          newRange.setEndAfter(fragNodes[fragNodes.length - 1]);
+          sel.removeAllRanges();
+          sel.addRange(newRange);
+          savedSelectionRef.current = newRange.cloneRange();
+        }
+        return;
+      }
+
+      const wrapper = document.createElement(kind === 'highlight' ? 'mark' : 'span');
+      if (kind === 'highlight') {
+        wrapper.setAttribute('data-inline-highlight', 'true');
+        wrapper.style.backgroundColor = value;
+        wrapper.style.color = 'inherit';
+      } else {
+        wrapper.setAttribute('data-inline-styled', 'true');
+        wrapper.style.color = value;
+      }
+      wrapper.appendChild(extracted);
+      rawRange.insertNode(wrapper);
+
+      const newRange = document.createRange();
+      newRange.selectNodeContents(wrapper);
+      sel?.removeAllRanges();
+      sel?.addRange(newRange);
+      savedSelectionRef.current = newRange.cloneRange();
+      return;
+    }
+
+    // Multi-block selection: style each text node safely without wrapping block elements
+    const textNodes: Text[] = [];
+    const walker = document.createTreeWalker(
+      rawRange.commonAncestorContainer,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode: (n) => {
+          if (!n.nodeValue || !n.nodeValue.length) return NodeFilter.FILTER_SKIP;
+          try {
+            return rawRange.intersectsNode(n)
+              ? NodeFilter.FILTER_ACCEPT
+              : NodeFilter.FILTER_SKIP;
+          } catch {
+            return NodeFilter.FILTER_SKIP;
+          }
+        },
+      }
+    );
+    let current = walker.nextNode() as Text | null;
+    while (current) {
+      textNodes.push(current);
+      current = walker.nextNode() as Text | null;
+    }
+
+    const createdNodes: Node[] = [];
+    const origStartContainer = rawRange.startContainer;
+    const origStartOffset = rawRange.startOffset;
+    const origEndContainer = rawRange.endContainer;
+    const origEndOffset = rawRange.endOffset;
+
+    textNodes.forEach((textNode) => {
+      const len = textNode.nodeValue?.length || 0;
+      if (len === 0) return;
+      const startOff = textNode === origStartContainer ? origStartOffset : 0;
+      const endOff = textNode === origEndContainer ? origEndOffset : len;
+      if (endOff <= startOff) return;
+
+      let targetText = textNode;
+      if (endOff < targetText.length) {
+        targetText.splitText(endOff);
+      }
+      if (startOff > 0) {
+        targetText = targetText.splitText(startOff);
+      }
+      if (!targetText.nodeValue) return;
+
+      const parent = targetText.parentElement;
+
+      if (kind === 'highlight' && (value === 'transparent' || !value)) {
+        const markAncestor = parent?.closest('mark');
+        if (markAncestor && editorHost.contains(markAncestor)) {
+          const singleRange = document.createRange();
+          singleRange.selectNodeContents(targetText);
+          splitAncestorMarkAroundRange(singleRange, editorHost);
+        }
+        if (parent && parent.style?.backgroundColor) {
+          parent.style.backgroundColor = '';
+        }
+        createdNodes.push(targetText);
+        return;
+      }
+
+      if (kind === 'highlight') {
+        if (parent && parent.tagName === 'MARK' && parent.childNodes.length === 1) {
+          parent.style.backgroundColor = value;
+          parent.style.color = 'inherit';
+          createdNodes.push(parent);
+        } else {
+          const mark = document.createElement('mark');
+          mark.setAttribute('data-inline-highlight', 'true');
+          mark.style.backgroundColor = value;
+          mark.style.color = 'inherit';
+          targetText.parentNode?.insertBefore(mark, targetText);
+          mark.appendChild(targetText);
+          createdNodes.push(mark);
+        }
+      } else {
+        if (
+          parent &&
+          parent.tagName === 'SPAN' &&
+          parent.childNodes.length === 1 &&
+          parent.getAttribute('data-inline-styled') === 'true'
+        ) {
+          parent.style.color = value;
+          createdNodes.push(parent);
+        } else {
+          const span = document.createElement('span');
+          span.setAttribute('data-inline-styled', 'true');
+          span.style.color = value;
+          targetText.parentNode?.insertBefore(span, targetText);
+          span.appendChild(targetText);
+          createdNodes.push(span);
+        }
+      }
+    });
+
+    if (createdNodes.length > 0 && sel) {
+      const newRange = document.createRange();
+      newRange.setStartBefore(createdNodes[0]);
+      newRange.setEndAfter(createdNodes[createdNodes.length - 1]);
+      sel.removeAllRanges();
+      sel.addRange(newRange);
+      savedSelectionRef.current = newRange.cloneRange();
+    }
+  };
+
+  // Apply Text Color cleanly with scope, atomic undo/redo, caretAnchor preservation, and syncLinkedDocumentFlow
+  const applyTextColor = (color: string, skipHistorySnapshot: boolean = false) => {
+    const normalizedColor = normalizeCssColorToHex(color) || color;
+    const editor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+      document.getElementById('word-body-editable');
     if (!editor) return;
+
+    if (!skipHistorySnapshot) {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
 
     // Add to recent colors
-    setRecentColors((prev) => [color, ...prev.filter((c) => c.toLowerCase() !== color.toLowerCase())].slice(0, 8));
-    try {
-      localStorage.setItem('office_recent_colors', JSON.stringify([color, ...recentColors.filter((c) => c.toLowerCase() !== color.toLowerCase())].slice(0, 8)));
-    } catch {}
+    setRecentColors((prev) => {
+      const next = [normalizedColor, ...prev.filter((c) => c.toLowerCase() !== normalizedColor.toLowerCase())].slice(0, 8);
+      try {
+        localStorage.setItem('office_recent_colors', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
 
     const allSelected = isAllDocSelected();
+    let effectiveScope = allSelected ? 'wholeDoc' : textColorScope;
     if (!allSelected) {
-      editor.focus();
       restoreSelection();
     }
-    const sel = window.getSelection();
-    const hasSelection = sel && sel.rangeCount > 0 && !sel.isCollapsed;
 
-    if (allSelected || textColorScope === 'wholeDoc') {
-      document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]').forEach((ed) => {
-        ed.style.color = color;
-        ed.querySelectorAll('*').forEach((el) => {
-          (el as HTMLElement).style.color = color;
-        });
-      });
-    } else if (textColorScope === 'paragraph') {
-      let node: Node | null = sel?.anchorNode || editor;
-      let targetBlock: HTMLElement | null = null;
-      while (node && !(node instanceof HTMLElement && node.hasAttribute('data-doc-editor'))) {
-        if (node.nodeType === 1 && ['P', 'H1', 'H2', 'H3', 'H4', 'DIV', 'LI', 'TD'].includes((node as HTMLElement).tagName)) {
-          targetBlock = node as HTMLElement;
-          break;
-        }
-        node = node.parentNode;
-      }
-      if (targetBlock) {
-        targetBlock.style.color = color;
-        targetBlock.querySelectorAll('*').forEach((el) => {
-          (el as HTMLElement).style.color = color;
-        });
-      } else {
-        editor.style.color = color;
-      }
-    } else {
-      if (hasSelection && sel) {
-        document.execCommand('styleWithCSS', false, 'true');
-        const applied = document.execCommand('foreColor', false, color);
-        if (!applied) {
-          try {
-            const range = sel.getRangeAt(0);
-            const span = document.createElement('span');
-            span.style.color = color;
-            span.appendChild(range.extractContents());
-            range.insertNode(span);
-            const newRange = document.createRange();
-            newRange.selectNodeContents(span);
-            sel.removeAllRanges();
-            sel.addRange(newRange);
-          } catch (e) {}
-        }
-      } else {
-        editor.style.color = color;
-      }
+    const sel = window.getSelection();
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
+
+    if (effectiveScope === 'selected' && !hasSelection) {
+      effectiveScope = 'paragraph';
     }
 
-    saveCurrentSelection();
-    onUpdateDoc({ textColor: color, contentHtml: getFullDocHtml() });
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    setActiveDropdown(null);
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+
+    if (effectiveScope === 'wholeDoc') {
+      allEditors.forEach((ed) => {
+        ed.style.color = normalizedColor;
+        ed.querySelectorAll<HTMLElement>('*').forEach((el) => {
+          if (el.tagName === 'FONT') el.removeAttribute('color');
+          if (el.style && el.style.color) {
+            el.style.color = '';
+          }
+        });
+      });
+      setActiveCaretTextColor(normalizedColor);
+      onUpdateDoc({ textColor: normalizedColor, contentHtml: getFullDocHtml() });
+    } else if (effectiveScope === 'paragraph') {
+      const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+      if (targetBlocks.length > 0) {
+        targetBlocks.forEach((block) => {
+          block.style.color = normalizedColor;
+          block.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u, a, mark').forEach((el) => {
+            if (el.tagName === 'FONT') el.removeAttribute('color');
+            if (el.style && el.style.color && el.tagName !== 'MARK') {
+              el.style.color = '';
+            }
+          });
+        });
+      } else {
+        const firstBlock = editor.querySelector('p, h1, h2, h3, li, div') as HTMLElement | null;
+        if (firstBlock) {
+          firstBlock.style.color = normalizedColor;
+        } else {
+          editor.style.color = normalizedColor;
+        }
+      }
+      setActiveCaretTextColor(normalizedColor);
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+    } else if (hasSelection && effectiveRange) {
+      try {
+        applyInlineColorOrHighlightToRange(effectiveRange, 'color', normalizedColor, editor);
+      } catch {
+        try {
+          document.execCommand('styleWithCSS', false, 'true');
+          document.execCommand('foreColor', false, normalizedColor);
+        } catch {}
+      }
+      setActiveCaretTextColor(normalizedColor);
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+    }
+
+    const activeEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      editor;
+    if (activeEditor) {
+      activeEditor.focus({ preventScroll: true });
+      if (savedSelectionRef.current && sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+        } catch {}
+      }
+      saveCurrentSelection();
+      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    dispatchReflow();
+    if (!skipHistorySnapshot) {
+      setActiveDropdown(null);
+    }
   };
 
-  // Apply Highlight Color
+  // Apply Highlight Color cleanly with atomic undo/redo, caretAnchor support, and syncLinkedDocumentFlow
   const applyHighlightColor = (color: string) => {
+    const normalizedHighlight =
+      color === 'transparent' || !color
+        ? 'transparent'
+        : normalizeCssColorToHex(color) || color;
+
     const allSelected = isAllDocSelected();
-    const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
-      || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
-      || document.getElementById('word-body-editable');
+    const editor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+      document.getElementById('word-body-editable');
     if (!editor) return;
+
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+
     if (!allSelected) {
       restoreSelection();
-      editor.focus();
+      editor.focus({ preventScroll: true });
       restoreSelection();
     }
 
     const sel = window.getSelection();
-    const hasSelection = sel && sel.rangeCount > 0 && !sel.isCollapsed;
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
 
-    if (color === 'transparent' || !color) {
-      if (!allSelected && hasSelection && sel) {
-        document.execCommand('removeFormat', false);
+    if (normalizedHighlight === 'transparent') {
+      if (allSelected) {
+        allEditors.forEach((ed) => unwrapHighlightInElement(ed));
+      } else if (hasSelection && effectiveRange) {
+        applyInlineColorOrHighlightToRange(effectiveRange, 'highlight', 'transparent', editor);
+      } else {
+        // Collapsed caret: unwrap active <mark> under caret or clear marks in active block
+        const startEl =
+          effectiveRange?.startContainer.nodeType === 1
+            ? (effectiveRange.startContainer as HTMLElement)
+            : effectiveRange?.startContainer.parentElement || null;
+        const activeMark = startEl?.closest('mark') as HTMLElement | null;
+        if (activeMark && editor.contains(activeMark)) {
+          const parent = activeMark.parentNode;
+          const firstMoved = activeMark.firstChild;
+          while (activeMark.firstChild) parent?.insertBefore(activeMark.firstChild, activeMark);
+          parent?.removeChild(activeMark);
+          if (firstMoved && sel) {
+            try {
+              const r = document.createRange();
+              r.setStartBefore(firstMoved);
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              savedSelectionRef.current = r.cloneRange();
+            } catch {}
+          }
+        } else {
+          const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+          if (targetBlocks.length > 0) {
+            targetBlocks.forEach((blk) => unwrapHighlightInElement(blk));
+          } else {
+            allEditors.forEach((ed) => unwrapHighlightInElement(ed));
+          }
+        }
       }
-      document.querySelectorAll<HTMLElement>('[data-doc-editor="true"] mark').forEach((m) => {
-        const parent = m.parentNode;
-        while (m.firstChild) parent?.insertBefore(m.firstChild, m);
-        parent?.removeChild(m);
+      setActiveCaretHighlightColor('transparent');
+      onUpdateDoc({
+        ...(allSelected ? { highlightColor: 'transparent' } : {}),
+        contentHtml: getFullDocHtml(),
       });
     } else if (allSelected) {
-      document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]').forEach((ed) => {
+      allEditors.forEach((ed) => {
+        unwrapHighlightInElement(ed);
         ed.querySelectorAll<HTMLElement>('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote').forEach((blk) => {
           if (!blk.textContent?.trim()) return;
           const mark = document.createElement('mark');
-          mark.style.backgroundColor = color;
+          mark.setAttribute('data-inline-highlight', 'true');
+          mark.style.backgroundColor = normalizedHighlight;
           mark.style.color = 'inherit';
           while (blk.firstChild) mark.appendChild(blk.firstChild);
           blk.appendChild(mark);
         });
       });
-    } else {
-      if (hasSelection && sel) {
+      setLastPickedHighlightColor(normalizedHighlight);
+      setActiveCaretHighlightColor(normalizedHighlight);
+      onUpdateDoc({ highlightColor: normalizedHighlight, contentHtml: getFullDocHtml() });
+    } else if (hasSelection && effectiveRange) {
+      try {
+        applyInlineColorOrHighlightToRange(effectiveRange, 'highlight', normalizedHighlight, editor);
+      } catch {
         try {
-          const range = sel.getRangeAt(0);
+          document.execCommand('hiliteColor', false, normalizedHighlight);
+        } catch {}
+      }
+      setLastPickedHighlightColor(normalizedHighlight);
+      setActiveCaretHighlightColor(normalizedHighlight);
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+    } else {
+      // Collapsed caret (caretAnchor): highlight the active block or insert caret highlight anchor if block is empty
+      const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
+      const blk = targetBlocks[0] || (editor.querySelector('p, h1, h2, h3, li, div') as HTMLElement | null);
+      if (blk) {
+        if (!blk.textContent?.trim()) {
           const mark = document.createElement('mark');
-          mark.style.backgroundColor = color;
+          mark.setAttribute('data-inline-highlight', 'true');
+          mark.style.backgroundColor = normalizedHighlight;
           mark.style.color = 'inherit';
-          mark.appendChild(range.extractContents());
-          range.insertNode(mark);
-
-          const newRange = document.createRange();
-          newRange.selectNodeContents(mark);
-          sel.removeAllRanges();
-          sel.addRange(newRange);
-          savedSelectionRef.current = newRange.cloneRange();
-        } catch (e) {
-          document.execCommand('hiliteColor', false, color);
+          const zwsp = document.createTextNode('\u200B');
+          mark.appendChild(zwsp);
+          blk.innerHTML = '';
+          blk.appendChild(mark);
+          if (sel) {
+            const r = document.createRange();
+            r.setStart(zwsp, 1);
+            r.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(r);
+            savedSelectionRef.current = r.cloneRange();
+          }
+        } else {
+          unwrapHighlightInElement(blk);
+          const mark = document.createElement('mark');
+          mark.setAttribute('data-inline-highlight', 'true');
+          mark.style.backgroundColor = normalizedHighlight;
+          mark.style.color = 'inherit';
+          while (blk.firstChild) mark.appendChild(blk.firstChild);
+          blk.appendChild(mark);
         }
       }
+      setLastPickedHighlightColor(normalizedHighlight);
+      setActiveCaretHighlightColor(normalizedHighlight);
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
     }
 
-    onUpdateDoc({ highlightColor: color, contentHtml: getFullDocHtml() });
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    const activeEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      editor;
+    if (activeEditor) {
+      activeEditor.focus({ preventScroll: true });
+      if (savedSelectionRef.current && sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+        } catch {}
+      }
+      saveCurrentSelection();
+      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    dispatchReflow();
     setActiveDropdown(null);
   };
 
@@ -2580,118 +4232,994 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     setActiveDropdown(null);
   };
 
-  // Apply Paragraph Shading
-  const applyParagraphShading = (color: string) => {
-    restoreSelection();
-    const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
-      || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
-      || document.getElementById('word-body-editable');
-    if (!editor) return;
-    editor.focus();
-
+  // Detect active editing scope cleanly (wholeDoc / selected / paragraph)
+  const detectActiveArabicScope = (): 'selected' | 'paragraph' | 'wholeDoc' => {
+    if (isAllDocSelected()) return 'wholeDoc';
     const sel = window.getSelection();
-    let targetBlock: HTMLElement | null = null;
-    if (sel && sel.rangeCount > 0) {
-      let node: Node | null = sel.anchorNode;
-      while (node && !(node instanceof HTMLElement && node.hasAttribute('data-doc-editor'))) {
-        if (node.nodeType === 1 && ['P', 'H1', 'H2', 'H3', 'H4', 'DIV', 'BLOCKQUOTE', 'LI', 'TD'].includes((node as HTMLElement).tagName)) {
-          targetBlock = node as HTMLElement;
-          break;
-        }
-        node = node.parentNode;
-      }
-    }
-    if (!targetBlock) {
-      targetBlock = editor.querySelector('p, h1, h2, h3, div') as HTMLElement | null;
-    }
-
-    if (targetBlock) {
-      if (color === 'transparent' || !color) {
-        targetBlock.style.backgroundColor = '';
-        targetBlock.style.padding = '';
-        targetBlock.style.borderRadius = '';
-      } else {
-        targetBlock.style.backgroundColor = color;
-        targetBlock.style.padding = '8px 14px';
-        targetBlock.style.borderRadius = '6px';
-      }
-    }
-
-    onUpdateDoc({ paragraphBgColor: color, contentHtml: getFullDocHtml() });
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    setActiveDropdown(null);
+    const hasLiveSel = Boolean(sel && sel.rangeCount > 0 && !sel.isCollapsed);
+    const hasSavedSel = Boolean(savedSelectionRef.current && !savedSelectionRef.current.collapsed);
+    return hasLiveSel || hasSavedSel ? 'selected' : 'paragraph';
   };
 
-  // Apply Paragraph Border
-  const applyParagraphBorder = (borderType: 'all' | 'box' | 'bottom' | 'top' | 'right' | 'left' | 'double_bottom' | 'none') => {
-    restoreSelection();
-    const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
-      || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
-      || document.getElementById('word-body-editable');
-    if (!editor) return;
-    editor.focus();
+  const showArabicToolToast = (msg: string) => {
+    setArabicToolToast(msg);
+    setTimeout(() => {
+      setArabicToolToast((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  };
+
+  // Walk Text nodes safely within the active scope without touching HTML tags, attributes, or list markers
+  const transformArabicTextInScope = (
+    requestedScope: 'selected' | 'paragraph' | 'wholeDoc',
+    transformText: (txt: string) => string,
+    options?: { clearKashidaAttrs?: boolean }
+  ): { changed: boolean; scope: 'selected' | 'paragraph' | 'wholeDoc'; nodesChanged: number } => {
+    const editor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
+      document.getElementById('word-body-editable');
+    if (!editor) return { changed: false, scope: requestedScope, nodesChanged: 0 };
+
+    const isSkippedNode = (node: Node): boolean => {
+      const parent = node.parentElement;
+      if (!parent) return false;
+      if (parent.closest('script, style, noscript, [data-pdf-marker="true"], [data-list-marker="true"], [data-print-hide="true"]')) {
+        return true;
+      }
+      return false;
+    };
+
+    const collectTextNodes = (root: HTMLElement): Text[] => {
+      const nodes: Text[] = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => (isSkippedNode(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      });
+      let current = walker.nextNode();
+      while (current) {
+        nodes.push(current as Text);
+        current = walker.nextNode();
+      }
+      return nodes;
+    };
+
+    const affectedBlocks = new Set<HTMLElement>();
+    let nodesChanged = 0;
+
+    if (requestedScope === 'wholeDoc') {
+      const editors = Array.from(document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]'));
+      const targets = editors.length > 0 ? editors : [editor];
+      targets.forEach((ed) => {
+        collectTextNodes(ed).forEach((tNode) => {
+          const orig = tNode.nodeValue || '';
+          const next = transformText(orig);
+          if (next !== orig) {
+            tNode.nodeValue = next;
+            nodesChanged++;
+            const blk = tNode.parentElement?.closest('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, td, th') as HTMLElement | null;
+            if (blk && ed.contains(blk)) affectedBlocks.add(blk);
+          }
+        });
+        if (options?.clearKashidaAttrs) {
+          ed.querySelectorAll<HTMLElement>('[data-kashida-active], [data-kashida-level], [data-kashida-applied], [data-kashida-original-text]').forEach((el) => {
+            affectedBlocks.add(el);
+          });
+        }
+      });
+    } else if (requestedScope === 'selected') {
+      restoreSelection();
+      const sel = window.getSelection();
+      const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current;
+      if (!range || range.collapsed) {
+        return transformArabicTextInScope('paragraph', transformText, options);
+      }
+
+      const commonEl = range.commonAncestorContainer.nodeType === 1
+        ? (range.commonAncestorContainer as HTMLElement)
+        : range.commonAncestorContainer.parentElement;
+
+      if (range.startContainer === range.endContainer && range.startContainer.nodeType === 3) {
+        const tNode = range.startContainer as Text;
+        if (!isSkippedNode(tNode)) {
+          const orig = tNode.nodeValue || '';
+          const before = orig.slice(0, range.startOffset);
+          const middle = orig.slice(range.startOffset, range.endOffset);
+          const after = orig.slice(range.endOffset);
+          const nextMiddle = transformText(middle);
+          if (nextMiddle !== middle) {
+            tNode.nodeValue = before + nextMiddle + after;
+            nodesChanged++;
+            const newRange = document.createRange();
+            newRange.setStart(tNode, range.startOffset);
+            newRange.setEnd(tNode, range.startOffset + nextMiddle.length);
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(newRange);
+            }
+            savedSelectionRef.current = newRange.cloneRange();
+            const blk = tNode.parentElement?.closest('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, td, th') as HTMLElement | null;
+            if (blk) affectedBlocks.add(blk);
+          }
+        }
+      } else if (commonEl) {
+        const walker = document.createTreeWalker(commonEl, NodeFilter.SHOW_TEXT, {
+          acceptNode: (n) => {
+            if (isSkippedNode(n)) return NodeFilter.FILTER_REJECT;
+            try {
+              return range.intersectsNode(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+            } catch {
+              return NodeFilter.FILTER_REJECT;
+            }
+          },
+        });
+        const list: Text[] = [];
+        let cur = walker.nextNode();
+        while (cur) {
+          list.push(cur as Text);
+          cur = walker.nextNode();
+        }
+        list.forEach((tNode) => {
+          const orig = tNode.nodeValue || '';
+          const start = tNode === range.startContainer ? range.startOffset : 0;
+          const end = tNode === range.endContainer ? range.endOffset : orig.length;
+          const before = orig.slice(0, start);
+          const middle = orig.slice(start, end);
+          const after = orig.slice(end);
+          const nextMiddle = transformText(middle);
+          if (nextMiddle !== middle) {
+            tNode.nodeValue = before + nextMiddle + after;
+            nodesChanged++;
+            const blk = tNode.parentElement?.closest('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, td, th') as HTMLElement | null;
+            if (blk) affectedBlocks.add(blk);
+          }
+        });
+      }
+    } else {
+      restoreSelection();
+      const sel = window.getSelection();
+      const anchorNode = sel?.anchorNode || savedSelectionRef.current?.startContainer || null;
+      const anchorEl = anchorNode
+        ? (anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement)
+        : null;
+      const block = anchorEl?.closest('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, td, th') as HTMLElement | null;
+      if (!block || !block.closest('[data-doc-editor="true"]')) {
+        return transformArabicTextInScope('wholeDoc', transformText, options);
+      }
+      affectedBlocks.add(block);
+      collectTextNodes(block).forEach((tNode) => {
+        const orig = tNode.nodeValue || '';
+        const next = transformText(orig);
+        if (next !== orig) {
+          tNode.nodeValue = next;
+          nodesChanged++;
+        }
+      });
+    }
+
+    let kashidaAttrsRemoved = false;
+    if (options?.clearKashidaAttrs) {
+      affectedBlocks.forEach((blk) => {
+        if (
+          blk.hasAttribute('data-kashida-active') ||
+          blk.hasAttribute('data-kashida-level') ||
+          blk.hasAttribute('data-kashida-applied') ||
+          blk.hasAttribute('data-kashida-original-text')
+        ) {
+          blk.removeAttribute('data-kashida-active');
+          blk.removeAttribute('data-kashida-level');
+          blk.removeAttribute('data-kashida-applied');
+          blk.removeAttribute('data-kashida-original-text');
+          kashidaAttrsRemoved = true;
+        }
+        blk.querySelectorAll<HTMLElement>('[data-kashida-span="true"]').forEach((sp) => {
+          sp.remove();
+          kashidaAttrsRemoved = true;
+        });
+      });
+    }
+
+    return {
+      changed: nodesChanged > 0 || kashidaAttrsRemoved,
+      scope: requestedScope,
+      nodesChanged,
+    };
+  };
+
+  const scopeLabelAr = (s: 'selected' | 'paragraph' | 'wholeDoc') =>
+    s === 'selected' ? 'النص المحدد' : s === 'paragraph' ? 'الفقرة الحالية' : 'المستند بالكامل';
+
+  const handleRemoveKashidaInScope = () => {
+    const scope = detectActiveArabicScope();
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    const res = transformArabicTextInScope(
+      scope,
+      (txt) => txt.replace(new RegExp('\\u0640+', 'g'), ''),
+      { clearKashidaAttrs: true }
+    );
+    if (res.changed) {
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+      const activeEd =
+        (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+        (document.querySelector('[data-doc-editor="true"]') as HTMLElement);
+      activeEd?.dispatchEvent(new Event('input', { bubbles: true }));
+      dispatchReflow();
+      showArabicToolToast(`تمت إزالة الكشيدة (${scopeLabelAr(res.scope)}) ✓`);
+    } else {
+      showArabicToolToast(`لا توجد كشيدة في ${scopeLabelAr(res.scope)}`);
+    }
+  };
+
+  const handleCleanTashkeelInScope = () => {
+    const scope = detectActiveArabicScope();
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    const tashkeelCleanRe = new RegExp('[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]', 'g');
+    const res = transformArabicTextInScope(scope, (txt) => txt.replace(tashkeelCleanRe, ''));
+    if (res.changed) {
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+      const activeEd =
+        (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+        (document.querySelector('[data-doc-editor="true"]') as HTMLElement);
+      activeEd?.dispatchEvent(new Event('input', { bubbles: true }));
+      dispatchReflow();
+      showArabicToolToast(`تم تنظيف التشكيل (${scopeLabelAr(res.scope)}) ✓`);
+    } else {
+      showArabicToolToast(`لا توجد حركات تشكيل في ${scopeLabelAr(res.scope)}`);
+    }
+  };
+
+  const handleUnifyNumerals = (target: 'arabic' | 'western', scopeOverride?: 'selected' | 'paragraph' | 'wholeDoc') => {
+    const scope = scopeOverride || arabicToolScope || detectActiveArabicScope();
+    const arabicIndicMap = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+    const arIndicRe = new RegExp('[\\u0660-\\u0669]', 'g');
+    const faIndicRe = new RegExp('[\\u06F0-\\u06F9]', 'g');
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    const res = transformArabicTextInScope(scope, (txt) => {
+      if (target === 'arabic') {
+        return txt
+          .replace(/[0-9]/g, (d) => arabicIndicMap[d.charCodeAt(0) - 48])
+          .replace(faIndicRe, (d) => arabicIndicMap[d.charCodeAt(0) - 0x06f0]);
+      }
+      return txt
+        .replace(arIndicRe, (d) => String(d.charCodeAt(0) - 0x0660))
+        .replace(faIndicRe, (d) => String(d.charCodeAt(0) - 0x06f0));
+    });
+    setActiveDropdown(null);
+    if (res.changed) {
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+      const activeEd =
+        (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+        (document.querySelector('[data-doc-editor="true"]') as HTMLElement);
+      activeEd?.dispatchEvent(new Event('input', { bubbles: true }));
+      dispatchReflow();
+      showArabicToolToast(
+        `تم توحيد الأرقام إلى ${target === 'arabic' ? 'عربية (٠١٢٣)' : 'إنجليزية (0123)'} — ${scopeLabelAr(res.scope)} ✓`
+      );
+    } else {
+      showArabicToolToast(`الأرقام موحّدة مسبقاً في ${scopeLabelAr(res.scope)}`);
+    }
+  };
+
+  // Scan rendered A4 pages for orphan headings (e.g., ثانياً / ثالثاً / H1–H3 at page end without following body content)
+  const scanOrphanHeadings = () => {
+    const pages = Array.from(document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]'));
+    const findings: Array<{ id: string; pageNumber: number; text: string; el: HTMLElement; reason: string }> = [];
+    const ordinalPrefixes = [
+      'أولاً', 'أولا', 'ثانياً', 'ثانيا', 'ثالثاً', 'ثالثا', 'رابعاً', 'رابعا',
+      'خامساً', 'خامسا', 'سادساً', 'سادسا', 'سابعاً', 'سابعا', 'ثامناً', 'تاسعاً', 'عاشراً',
+      'المادة', 'البند', 'الفصل', 'المبحث', 'الفرع', 'المطلب', 'تمهيد', 'مقدمة',
+      'خاتمة', 'ملخص', 'النتائج', 'التوصيات', 'الوقائع', 'الأسباب', 'المنطوق',
+      'القرار', 'الحكم', 'الطلبات', 'الدفوع',
+    ];
+    const leadPrefixRe = new RegExp('^[\\d\\u0660-\\u0669]+\\s*[-.)\\u0640:]\\s*');
+
+    pages.forEach((pageEl, pageIdx) => {
+      if (pageIdx >= pages.length - 1) return;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.height <= 0) return;
+      const rawBlocks = Array.from(
+        pageEl.querySelectorAll<HTMLElement>(':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > h6, :scope > p, :scope > div')
+      ).filter((el) => {
+        if (el.matches('[data-page-break="true"], .word-page-break, [data-word-shape="true"], [data-print-hide="true"]')) return false;
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        return txt.length > 0;
+      });
+      if (rawBlocks.length === 0) return;
+
+      const lastIdx = rawBlocks.length - 1;
+      for (let i = Math.max(0, lastIdx - 1); i <= lastIdx; i++) {
+        const el = rawBlocks[i];
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length === 0 || txt.length > 130) continue;
+        const strippedTxt = txt.replace(leadPrefixRe, '');
+        const isHeadingTag = /^H[1-6]$/.test(el.tagName);
+        const isOrdinal = ordinalPrefixes.some((kw) => strippedTxt === kw || strippedTxt.startsWith(`${kw} `) || strippedTxt.startsWith(`${kw}:`) || strippedTxt.startsWith(`${kw}：`) || strippedTxt.startsWith(`${kw}-`));
+        const computed = window.getComputedStyle(el);
+        const fontWeightNum = parseInt(computed.fontWeight, 10) || (computed.fontWeight === 'bold' ? 700 : 400);
+        const isBoldSubhead = fontWeightNum >= 600 && txt.length <= 75 && (txt.endsWith(':') || txt.endsWith('：'));
+        if (!isHeadingTag && !isOrdinal && !isBoldSubhead) continue;
+
+        const followingBlocks = rawBlocks.slice(i + 1);
+        const hasSubstantialFollow = followingBlocks.some((fb) => (fb.textContent || '').trim().length >= 28);
+        const elRect = el.getBoundingClientRect();
+        const distFromBottom = pageRect.bottom - elRect.bottom;
+        const nearBottom = distFromBottom <= pageRect.height * 0.16;
+        if (!hasSubstantialFollow || nearBottom) {
+          findings.push({
+            id: `orphan-${pageIdx}-${i}-${txt.slice(0, 12)}`,
+            pageNumber: pageIdx + 1,
+            text: txt.length > 58 ? `${txt.slice(0, 58)}…` : txt,
+            el,
+            reason: !hasSubstantialFollow ? 'عنوان في آخر الصفحة بدون فقرة تابعة' : 'قريب جداً من حافة أسفل الصفحة',
+          });
+        }
+      }
+    });
+
+    setOrphanFindings(findings);
+    setOrphanCheckedOnce(true);
+    return findings;
+  };
+
+  const fixOrphanHeadingElements = (targets: HTMLElement[]) => {
+    if (targets.length === 0) return;
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    targets.forEach((el) => {
+      el.style.setProperty('break-before', 'page', 'important');
+      el.style.setProperty('page-break-before', 'always', 'important');
+      el.style.setProperty('break-after', 'avoid', 'important');
+      el.setAttribute('data-orphan-fixed', 'true');
+    });
+    onUpdateDoc({ contentHtml: getFullDocHtml() });
+    const activeEd =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement);
+    activeEd?.dispatchEvent(new Event('input', { bubbles: true }));
+    dispatchReflow();
+    setTimeout(() => {
+      scanOrphanHeadings();
+    }, 180);
+    showArabicToolToast(`تم ضبط ${targets.length === 1 ? 'العنوان اليتيم' : `${targets.length} عناوين يتيمة`} ونقلها للصفحة التالية ✓`);
+  };
+
+  const handleOpenPdfParityPreview = async () => {
+    setActiveDropdown(null);
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+    window.dispatchEvent(new CustomEvent('word-open-pdf-parity-preview'));
+  };
+
+  const PARAGRAPH_SHADING_SWATCHES: Array<{ hex: string; name: string }> = [
+    { hex: '#f8fafc', name: 'أبيض رمادي ناعم' },
+    { hex: '#eff6ff', name: 'أزرق ثلجي' },
+    { hex: '#fef3c7', name: 'أصفر كريمي' },
+    { hex: '#f0fdf4', name: 'أخضر نعناعي' },
+    { hex: '#f5f3ff', name: 'بنفسجي هادئ' },
+    { hex: '#fee2e2', name: 'وردي خفيف' },
+    { hex: '#ccfbf1', name: 'فيروزي فاتح' },
+    { hex: '#fae8ff', name: 'أرجواني ناعم' },
+    { hex: '#fed7aa', name: 'خوخي فاتح' },
+    { hex: '#e2e8f0', name: 'رمادي رسمي' },
+    { hex: '#dbeafe', name: 'أزرق سماوي' },
+    { hex: '#fde68a', name: 'ذهبي فاتح' },
+    { hex: '#bbf7d0', name: 'أخضر ربيعي' },
+    { hex: '#ddd6fe', name: 'خزامي متوسط' },
+    { hex: '#fecdd3', name: 'وردي داكن' },
+    { hex: '#1e3a8a', name: 'أزرق ملكي داكن' },
+    { hex: '#b45309', name: 'عنبر داكن' },
+    { hex: '#047857', name: 'زمردي داكن' },
+    { hex: '#6d28d9', name: 'بنفسجي ملكي' },
+    { hex: '#be123c', name: 'قرمزي داكن' },
+  ];
+
+  const isDarkShadeHex = (hex: string): boolean => {
+    const clean = hex.replace('#', '').trim();
+    if (clean.length !== 6) return false;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return luminance < 0.48;
+  };
+
+  // Apply Paragraph Shading connected cleanly to multi-page editor container, atomic undo & reflow sync
+  const applyParagraphShading = (color: string, skipHistorySnapshot: boolean = false) => {
+    const isClear = !color || color === 'transparent';
+    const normalizedColor = isClear ? 'transparent' : (normalizeCssColorToHex(color) || color);
+
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+    const primaryEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement | null) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement | null) ||
+      document.getElementById('word-body-editable');
+    if (!primaryEditor && allEditors.length === 0) {
+      setActiveDropdown(null);
+      return;
+    }
+
+    if (!skipHistorySnapshot) {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
+
+    const allSelected = isAllDocSelected();
+    if (!allSelected) {
+      restoreSelection();
+    }
 
     const sel = window.getSelection();
-    let targetBlock: HTMLElement | null = null;
-    if (sel && sel.rangeCount > 0) {
-      let node: Node | null = sel.anchorNode;
-      while (node && !(node instanceof HTMLElement && node.hasAttribute('data-doc-editor'))) {
-        if (node.nodeType === 1 && ['P', 'H1', 'H2', 'H3', 'H4', 'DIV', 'BLOCKQUOTE', 'LI', 'TD'].includes((node as HTMLElement).tagName)) {
-          targetBlock = node as HTMLElement;
-          break;
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
+    let effectiveScope: 'paragraph' | 'selected' | 'wholeDoc' = allSelected ? 'wholeDoc' : paragraphShadingScope;
+    if (effectiveScope === 'selected' && !hasSelection) {
+      effectiveScope = 'paragraph';
+    }
+
+    const applyToBlock = (block: HTMLElement) => {
+      if (block.matches('[data-word-shape], .word-shape-wrapper, [data-word-image-wrapper], .word-image-wrapper, [data-manual]')) {
+        return;
+      }
+      const isListOrCell = block.tagName === 'LI' || block.tagName === 'TD' || block.tagName === 'TH';
+      if (isClear) {
+        block.style.backgroundColor = '';
+        block.removeAttribute('data-paragraph-shaded');
+        if (block.getAttribute('data-shaded-pad') === '1') {
+          block.style.paddingTop = '';
+          block.style.paddingBottom = '';
+          block.style.borderRadius = '';
+          if (!isListOrCell) {
+            block.style.paddingRight = '';
+            block.style.paddingLeft = '';
+          }
+          block.removeAttribute('data-shaded-pad');
         }
-        node = node.parentNode;
+        if (block.getAttribute('data-shaded-auto-text') === '1') {
+          block.style.color = '';
+          block.removeAttribute('data-shaded-auto-text');
+        }
+      } else {
+        block.style.backgroundColor = normalizedColor;
+        block.setAttribute('data-paragraph-shaded', 'true');
+        if (!block.getAttribute('data-shaded-pad')) {
+          block.setAttribute('data-shaded-pad', '1');
+        }
+        block.style.paddingTop = '6px';
+        block.style.paddingBottom = '6px';
+        block.style.borderRadius = '4px';
+        if (!isListOrCell) {
+          if (!block.style.paddingRight || parseFloat(block.style.paddingRight) < 10) {
+            block.style.paddingRight = '10px';
+          }
+          if (!block.style.paddingLeft || parseFloat(block.style.paddingLeft) < 10) {
+            block.style.paddingLeft = '10px';
+          }
+        }
+        if (isDarkShadeHex(normalizedColor)) {
+          if (!block.style.color || block.getAttribute('data-shaded-auto-text') === '1') {
+            block.style.color = '#ffffff';
+            block.setAttribute('data-shaded-auto-text', '1');
+          }
+        } else if (block.getAttribute('data-shaded-auto-text') === '1') {
+          block.style.color = '';
+          block.removeAttribute('data-shaded-auto-text');
+        }
+      }
+    };
+
+    const targets: HTMLElement[] = [];
+    if (effectiveScope === 'wholeDoc') {
+      allEditors.forEach((ed) => {
+        ed.querySelectorAll<HTMLElement>('p, h1, h2, h3, h4, h5, h6, blockquote, li').forEach((blk) => {
+          if (!blk.closest('[data-word-shape], .word-shape-wrapper')) {
+            targets.push(blk);
+          }
+        });
+      });
+    } else {
+      const intersecting = getIntersectingBlocks(effectiveRange, allEditors);
+      if (intersecting.length > 0) {
+        targets.push(...intersecting);
+      } else if (effectiveRange) {
+        let node: Node | null = effectiveRange.startContainer;
+        while (node && !(node instanceof HTMLElement && node.hasAttribute('data-doc-editor'))) {
+          if (
+            node.nodeType === 1 &&
+            ['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'LI', 'TD', 'TH'].includes(
+              (node as HTMLElement).tagName
+            )
+          ) {
+            targets.push(node as HTMLElement);
+            break;
+          }
+          node = node.parentNode;
+        }
+      }
+      if (targets.length === 0 && primaryEditor) {
+        const fallbackBlock = primaryEditor.querySelector('p, h1, h2, h3, h4, h5, h6, blockquote, li') as HTMLElement | null;
+        if (fallbackBlock) targets.push(fallbackBlock);
       }
     }
-    if (!targetBlock) {
-      targetBlock = editor.querySelector('p, h1, h2, h3, div') as HTMLElement | null;
+
+    targets.forEach(applyToBlock);
+    setActiveParagraphShading(normalizedColor);
+
+    const activeEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement | null) ||
+      primaryEditor;
+    if (activeEditor) {
+      activeEditor.focus({ preventScroll: true });
+      if (!allSelected && savedSelectionRef.current && sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+        } catch {}
+      }
+      saveCurrentSelection();
+      onUpdateDoc({
+        paragraphBgColor: isClear ? '' : normalizedColor,
+        contentHtml: getFullDocHtml(),
+      });
+      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    dispatchReflow();
+    if (!skipHistorySnapshot) {
+      setActiveDropdown(null);
+    }
+  };
+
+  type WordBorderPreset = 'all' | 'box' | 'bottom' | 'top' | 'right' | 'left' | 'double_bottom' | 'top_bottom' | 'inner' | 'none';
+
+  const BORDER_COLOR_SWATCHES: Array<{ hex: string; name: string }> = [
+    { hex: '#1e3a8a', name: 'أزرق رسمي' },
+    { hex: '#0f172a', name: 'أسود حبري' },
+    { hex: '#2563eb', name: 'أزرق ساطع' },
+    { hex: '#047857', name: 'زمردي' },
+    { hex: '#b45309', name: 'عنبر ذهبي' },
+    { hex: '#be123c', name: 'قرمزي' },
+    { hex: '#6d28d9', name: 'بنفسجي ملكي' },
+    { hex: '#64748b', name: 'رمادي هادئ' },
+  ];
+
+  const styleInlineBorderSpan = (
+    span: HTMLElement,
+    borderType: WordBorderPreset,
+    opts: { color: string; width: number; radius: number; padX: number; padY: number }
+  ) => {
+    span.setAttribute('data-inline-border', 'true');
+    span.setAttribute('data-border-type', borderType);
+    span.style.border = '';
+    span.style.borderTop = '';
+    span.style.borderBottom = '';
+    span.style.borderRight = '';
+    span.style.borderLeft = '';
+    span.style.borderRadius = '';
+    span.style.padding = '';
+    span.style.paddingTop = '';
+    span.style.paddingBottom = '';
+    span.style.paddingRight = '';
+    span.style.paddingLeft = '';
+    span.style.backgroundColor = '';
+    span.style.letterSpacing = '0px';
+    span.style.unicodeBidi = 'isolate';
+    span.style.setProperty('box-decoration-break', 'clone');
+    span.style.setProperty('-webkit-box-decoration-break', 'clone');
+    span.style.display = 'inline';
+
+    const edge = `${opts.width}px solid ${opts.color}`;
+    const doubleEdge = `${Math.max(3, Math.round(opts.width + 2))}px double ${opts.color}`;
+
+    if (borderType === 'box' || borderType === 'all' || borderType === 'inner') {
+      span.style.border = edge;
+      span.style.borderRadius = `${opts.radius}px`;
+      span.style.padding = `${opts.padY}px ${opts.padX}px`;
+    } else if (borderType === 'right') {
+      span.style.borderRight = `${Math.max(2, opts.width + 1)}px solid ${opts.color}`;
+      span.style.paddingRight = `${Math.max(4, opts.padX)}px`;
+      span.style.paddingLeft = '2px';
+      span.style.paddingTop = `${opts.padY}px`;
+      span.style.paddingBottom = `${opts.padY}px`;
+      span.style.borderRadius = opts.radius > 0 ? `0 ${opts.radius}px ${opts.radius}px 0` : '';
+    } else if (borderType === 'left') {
+      span.style.borderLeft = `${Math.max(2, opts.width + 1)}px solid ${opts.color}`;
+      span.style.paddingLeft = `${Math.max(4, opts.padX)}px`;
+      span.style.paddingRight = '2px';
+      span.style.paddingTop = `${opts.padY}px`;
+      span.style.paddingBottom = `${opts.padY}px`;
+      span.style.borderRadius = opts.radius > 0 ? `${opts.radius}px 0 0 ${opts.radius}px` : '';
+    } else if (borderType === 'bottom') {
+      span.style.borderBottom = edge;
+      span.style.paddingBottom = `${Math.max(1, opts.padY)}px`;
+    } else if (borderType === 'double_bottom') {
+      span.style.borderBottom = doubleEdge;
+      span.style.paddingBottom = `${Math.max(1, opts.padY)}px`;
+    } else if (borderType === 'top') {
+      span.style.borderTop = edge;
+      span.style.paddingTop = `${Math.max(1, opts.padY)}px`;
+    } else if (borderType === 'top_bottom') {
+      span.style.borderTop = edge;
+      span.style.borderBottom = edge;
+      span.style.paddingTop = `${opts.padY}px`;
+      span.style.paddingBottom = `${opts.padY}px`;
+    }
+  };
+
+  const unwrapInlineBorderSpan = (span: HTMLElement) => {
+    const parent = span.parentNode;
+    if (!parent) return;
+    while (span.firstChild) {
+      parent.insertBefore(span.firstChild, span);
+    }
+    parent.removeChild(span);
+    parent.normalize();
+  };
+
+  const applyInlineBorderToRange = (
+    rawRange: Range,
+    borderType: WordBorderPreset,
+    opts: { color: string; width: number; radius: number; padX: number; padY: number },
+    editorHost: HTMLElement
+  ) => {
+    const sel = window.getSelection();
+    if (borderType === 'none') {
+      const toUnwrap: HTMLElement[] = [];
+      if (rawRange.collapsed) {
+        const anchorEl =
+          rawRange.startContainer.nodeType === 1
+            ? (rawRange.startContainer as HTMLElement)
+            : rawRange.startContainer.parentElement;
+        const enclosing = anchorEl?.closest('span[data-inline-border="true"]') as HTMLElement | null;
+        if (enclosing && editorHost.contains(enclosing)) {
+          toUnwrap.push(enclosing);
+        }
+      } else {
+        editorHost.querySelectorAll<HTMLElement>('span[data-inline-border="true"]').forEach((sp) => {
+          try {
+            if (rawRange.intersectsNode(sp)) {
+              toUnwrap.push(sp);
+            }
+          } catch {}
+        });
+      }
+      toUnwrap.forEach(unwrapInlineBorderSpan);
+      return;
     }
 
-    if (targetBlock) {
-      targetBlock.style.border = '';
-      targetBlock.style.borderTop = '';
-      targetBlock.style.borderBottom = '';
-      targetBlock.style.borderRight = '';
-      targetBlock.style.borderLeft = '';
-      targetBlock.style.padding = '';
+    // If collapsed inside an existing inline border span, update it in place
+    if (rawRange.collapsed) {
+      const anchorEl =
+        rawRange.startContainer.nodeType === 1
+          ? (rawRange.startContainer as HTMLElement)
+          : rawRange.startContainer.parentElement;
+      const enclosing = anchorEl?.closest('span[data-inline-border="true"]') as HTMLElement | null;
+      if (enclosing && editorHost.contains(enclosing)) {
+        styleInlineBorderSpan(enclosing, borderType, opts);
+      }
+      return;
+    }
 
-      if (borderType === 'none') {
-        // cleared
-      } else if (borderType === 'all' || borderType === 'box') {
-        targetBlock.style.border = '2px solid #1e3a8a';
-        targetBlock.style.borderRadius = '6px';
-        targetBlock.style.padding = '8px 12px';
+    // Detect single-block vs multi-block selection
+    const BLOCK_TAGS = new Set(['P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DIV', 'LI', 'TD', 'TH', 'BLOCKQUOTE', 'PRE']);
+    const startBlock = (
+      rawRange.startContainer.nodeType === 1
+        ? (rawRange.startContainer as HTMLElement)
+        : rawRange.startContainer.parentElement
+    )?.closest('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre');
+    const endBlock = (
+      rawRange.endContainer.nodeType === 1
+        ? (rawRange.endContainer as HTMLElement)
+        : rawRange.endContainer.parentElement
+    )?.closest('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre');
+
+    const isSameBlock = startBlock && endBlock && startBlock === endBlock;
+    if (isSameBlock) {
+      const ancestorEl =
+        rawRange.commonAncestorContainer.nodeType === 1
+          ? (rawRange.commonAncestorContainer as HTMLElement)
+          : rawRange.commonAncestorContainer.parentElement;
+      const existingSpan = ancestorEl?.closest('span[data-inline-border="true"]') as HTMLElement | null;
+      if (
+        existingSpan &&
+        editorHost.contains(existingSpan) &&
+        (existingSpan.textContent || '').trim() === rawRange.toString().trim()
+      ) {
+        styleInlineBorderSpan(existingSpan, borderType, opts);
+        const nr = document.createRange();
+        nr.selectNodeContents(existingSpan);
+        sel?.removeAllRanges();
+        sel?.addRange(nr);
+        savedSelectionRef.current = nr.cloneRange();
+        return;
+      }
+
+      const frag = rawRange.extractContents();
+      // Remove any inner nested inline border wrappers to avoid double borders
+      frag.querySelectorAll?.('span[data-inline-border="true"]').forEach((inner) => {
+        unwrapInlineBorderSpan(inner as HTMLElement);
+      });
+      const wrap = document.createElement('span');
+      styleInlineBorderSpan(wrap, borderType, opts);
+      wrap.appendChild(frag);
+      rawRange.insertNode(wrap);
+
+      const nr = document.createRange();
+      nr.selectNodeContents(wrap);
+      sel?.removeAllRanges();
+      sel?.addRange(nr);
+      savedSelectionRef.current = nr.cloneRange();
+      return;
+    }
+
+    // Multi-block safe wrapping: wrap only text nodes inside each block without breaking block structure
+    const textNodes: Text[] = [];
+    const walker = document.createTreeWalker(
+      rawRange.commonAncestorContainer,
+      NodeFilter.SHOW_TEXT,
+      {
+        acceptNode: (n) => {
+          if (!n.nodeValue || !n.nodeValue.length) return NodeFilter.FILTER_SKIP;
+          const pEl = n.parentElement;
+          if (!pEl || pEl.closest('[data-word-shape], .word-shape-wrapper')) return NodeFilter.FILTER_SKIP;
+          try {
+            return rawRange.intersectsNode(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+          } catch {
+            return NodeFilter.FILTER_SKIP;
+          }
+        },
+      }
+    );
+    let cur: Text | null;
+    while ((cur = walker.nextNode() as Text | null)) {
+      if (cur.parentElement && !BLOCK_TAGS.has(cur.parentElement.tagName) || cur.nodeValue?.trim()) {
+        textNodes.push(cur);
+      }
+    }
+
+    const origStartC = rawRange.startContainer;
+    const origStartO = rawRange.startOffset;
+    const origEndC = rawRange.endContainer;
+    const origEndO = rawRange.endOffset;
+    const created: HTMLElement[] = [];
+
+    textNodes.forEach((tn) => {
+      const len = tn.nodeValue?.length || 0;
+      if (len === 0) return;
+      const sOff = tn === origStartC ? origStartO : 0;
+      const eOff = tn === origEndC ? origEndO : len;
+      if (eOff <= sOff) return;
+      let target = tn;
+      if (eOff < target.length) target.splitText(eOff);
+      if (sOff > 0) target = target.splitText(sOff);
+      if (!target.nodeValue) return;
+      const existing = target.parentElement?.closest('span[data-inline-border="true"]') as HTMLElement | null;
+      if (existing && editorHost.contains(existing) && existing.childNodes.length === 1) {
+        styleInlineBorderSpan(existing, borderType, opts);
+        created.push(existing);
+      } else {
+        const wrap = document.createElement('span');
+        styleInlineBorderSpan(wrap, borderType, opts);
+        target.parentNode?.insertBefore(wrap, target);
+        wrap.appendChild(target);
+        created.push(wrap);
+      }
+    });
+
+    if (created.length > 0 && sel) {
+      try {
+        const nr = document.createRange();
+        nr.setStartBefore(created[0]);
+        nr.setEndAfter(created[created.length - 1]);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+        savedSelectionRef.current = nr.cloneRange();
+      } catch {}
+    }
+  };
+
+  // Apply Paragraph or Inline Span Border connected cleanly to editor, atomic undo, Preview & PDF
+  const applyParagraphBorder = (
+    borderType: WordBorderPreset,
+    override?: {
+      color?: string;
+      width?: number;
+      radius?: number;
+      padX?: number;
+      padY?: number;
+      skipHistorySnapshot?: boolean;
+      keepOpen?: boolean;
+      scope?: 'inline' | 'paragraph' | 'wholeDoc';
+    }
+  ) => {
+    const color = override?.color ?? borderColor;
+    const width = override?.width ?? borderWidth;
+    const radius = override?.radius ?? borderRadius;
+    const padX = override?.padX ?? inlineBorderPadX;
+    const padY = override?.padY ?? inlineBorderPadY;
+    const skipHistorySnapshot = Boolean(override?.skipHistorySnapshot);
+
+    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+    const primaryEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement | null) ||
+      (document.querySelector('[data-doc-editor="true"]') as HTMLElement | null) ||
+      document.getElementById('word-body-editable');
+    if (!primaryEditor && allEditors.length === 0) {
+      if (!override?.keepOpen) setActiveDropdown(null);
+      return;
+    }
+
+    if (!skipHistorySnapshot) {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
+
+    const allSelected = isAllDocSelected();
+    if (!allSelected) {
+      restoreSelection();
+    }
+
+    const sel = window.getSelection();
+    const effectiveRange =
+      sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
+    const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
+    const anchorNode = effectiveRange?.startContainer || null;
+    const anchorEl = anchorNode ? (anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement) : null;
+    const insideInlineBorder = Boolean(anchorEl?.closest('span[data-inline-border="true"]'));
+
+    let effectiveScope: 'inline' | 'paragraph' | 'wholeDoc' = override?.scope ?? (allSelected ? 'wholeDoc' : borderScope);
+    if (effectiveScope === 'inline' && !hasSelection && !insideInlineBorder) {
+      effectiveScope = 'paragraph';
+    }
+
+    const clearBlockBorder = (blk: HTMLElement) => {
+      blk.style.border = '';
+      blk.style.borderTop = '';
+      blk.style.borderBottom = '';
+      blk.style.borderRight = '';
+      blk.style.borderLeft = '';
+      blk.style.borderRadius = '';
+      blk.removeAttribute('data-border-type');
+      if (blk.getAttribute('data-border-pad') === '1') {
+        const isListOrCell = blk.tagName === 'LI' || blk.tagName === 'TD' || blk.tagName === 'TH';
+        blk.style.paddingTop = '';
+        blk.style.paddingBottom = '';
+        if (!isListOrCell) {
+          blk.style.paddingRight = '';
+          blk.style.paddingLeft = '';
+        }
+        blk.removeAttribute('data-border-pad');
+      }
+      if (blk.getAttribute('data-border-auto-bg') === '1') {
+        blk.style.backgroundColor = '';
+        blk.removeAttribute('data-border-auto-bg');
+      }
+    };
+
+    const styleBlockBorder = (blk: HTMLElement, idx: number, total: number) => {
+      if (blk.matches('[data-word-shape], .word-shape-wrapper, [data-word-image-wrapper], .word-image-wrapper, [data-manual]')) {
+        return;
+      }
+      clearBlockBorder(blk);
+      if (borderType === 'none') return;
+
+      const edge = `${width}px solid ${color}`;
+      const doubleEdge = `${Math.max(3, Math.round(width + 2))}px double ${color}`;
+      const isListOrCell = blk.tagName === 'LI' || blk.tagName === 'TD' || blk.tagName === 'TH';
+
+      blk.setAttribute('data-border-type', borderType);
+      blk.setAttribute('data-border-pad', '1');
+
+      if (borderType === 'all' || borderType === 'box') {
+        blk.style.border = edge;
+        blk.style.borderRadius = `${radius}px`;
+        blk.style.paddingTop = '6px';
+        blk.style.paddingBottom = '6px';
+        if (!isListOrCell) {
+          blk.style.paddingRight = '10px';
+          blk.style.paddingLeft = '10px';
+        }
       } else if (borderType === 'bottom') {
-        targetBlock.style.borderBottom = '2px solid #3b82f6';
-        targetBlock.style.paddingBottom = '6px';
+        blk.style.borderBottom = edge;
+        blk.style.paddingBottom = '5px';
       } else if (borderType === 'double_bottom') {
-        targetBlock.style.borderBottom = '4px double #1e3a8a';
-        targetBlock.style.paddingBottom = '6px';
+        blk.style.borderBottom = doubleEdge;
+        blk.style.paddingBottom = '5px';
       } else if (borderType === 'top') {
-        targetBlock.style.borderTop = '2px solid #3b82f6';
-        targetBlock.style.paddingTop = '6px';
+        blk.style.borderTop = edge;
+        blk.style.paddingTop = '5px';
+      } else if (borderType === 'top_bottom') {
+        blk.style.borderTop = edge;
+        blk.style.borderBottom = edge;
+        blk.style.paddingTop = '5px';
+        blk.style.paddingBottom = '5px';
       } else if (borderType === 'right') {
-        targetBlock.style.borderRight = '4px solid #1e3a8a';
-        targetBlock.style.paddingRight = '12px';
-        targetBlock.style.paddingTop = '4px';
-        targetBlock.style.paddingBottom = '4px';
-        targetBlock.style.backgroundColor = 'rgba(239, 246, 255, 0.6)';
-        targetBlock.style.borderRadius = '0 4px 4px 0';
+        blk.style.borderRight = `${Math.max(3, width + 1.5)}px solid ${color}`;
+        blk.style.paddingRight = '12px';
+        blk.style.paddingTop = '4px';
+        blk.style.paddingBottom = '4px';
+        blk.style.borderRadius = radius > 0 ? `0 ${radius}px ${radius}px 0` : '';
+        if (!blk.style.backgroundColor) {
+          blk.style.backgroundColor = 'rgba(239, 246, 255, 0.5)';
+          blk.setAttribute('data-border-auto-bg', '1');
+        }
       } else if (borderType === 'left') {
-        targetBlock.style.borderLeft = '4px solid #1e3a8a';
-        targetBlock.style.paddingLeft = '12px';
+        blk.style.borderLeft = `${Math.max(3, width + 1.5)}px solid ${color}`;
+        blk.style.paddingLeft = '12px';
+        blk.style.paddingTop = '4px';
+        blk.style.paddingBottom = '4px';
+        blk.style.borderRadius = radius > 0 ? `${radius}px 0 0 ${radius}px` : '';
+      } else if (borderType === 'inner') {
+        if (idx < total - 1 || total === 1) {
+          blk.style.borderBottom = edge;
+          blk.style.paddingBottom = '5px';
+        }
       }
+    };
+
+    if (effectiveScope === 'inline' && effectiveRange && primaryEditor) {
+      const hostEditor = (anchorEl?.closest('[data-doc-editor="true"]') as HTMLElement | null) || primaryEditor;
+      applyInlineBorderToRange(
+        effectiveRange,
+        borderType,
+        { color, width, radius, padX, padY },
+        hostEditor
+      );
+    } else {
+      const targets: HTMLElement[] = [];
+      if (effectiveScope === 'wholeDoc') {
+        allEditors.forEach((ed) => {
+          if (borderType === 'none') {
+            ed.querySelectorAll<HTMLElement>('span[data-inline-border="true"]').forEach(unwrapInlineBorderSpan);
+          }
+          ed.querySelectorAll<HTMLElement>('p, h1, h2, h3, h4, h5, h6, blockquote, li').forEach((blk) => {
+            if (!blk.closest('[data-word-shape], .word-shape-wrapper')) {
+              targets.push(blk);
+            }
+          });
+        });
+      } else {
+        const intersecting = getIntersectingBlocks(effectiveRange, allEditors);
+        if (intersecting.length > 0) {
+          targets.push(...intersecting);
+        } else if (anchorEl) {
+          const blk = anchorEl.closest('p, h1, h2, h3, h4, h5, h6, blockquote, li, td, th') as HTMLElement | null;
+          if (blk) targets.push(blk);
+        }
+        if (targets.length === 0 && primaryEditor) {
+          const fallbackBlock = primaryEditor.querySelector('p, h1, h2, h3, h4, h5, h6, blockquote, li') as HTMLElement | null;
+          if (fallbackBlock) targets.push(fallbackBlock);
+        }
+      }
+      targets.forEach((blk, idx) => styleBlockBorder(blk, idx, targets.length));
     }
 
-    onUpdateDoc({ contentHtml: getFullDocHtml() });
-    editor.dispatchEvent(new Event('input', { bubbles: true }));
-    setActiveDropdown(null);
+    setActiveBorderType(borderType);
+
+    const activeEditor =
+      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement | null) ||
+      primaryEditor;
+    if (activeEditor) {
+      activeEditor.focus({ preventScroll: true });
+      if (!allSelected && savedSelectionRef.current && sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+        } catch {}
+      }
+      saveCurrentSelection();
+      onUpdateDoc({ contentHtml: getFullDocHtml() });
+      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    dispatchReflow();
+    if (!override?.keepOpen && !skipHistorySnapshot) {
+      setActiveDropdown(null);
+    }
   };
 
 
 
   // Apply Heading Style
   const applyHeadingStyle = (tag: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'callout') => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
     restoreSelection();
     const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
       || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
@@ -2735,6 +5263,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   ];
 
   const applyTextEffect = (styleString: string) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
     restoreSelection();
     const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
       || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
@@ -2760,8 +5291,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       const html = `<span style="${styleString}">نص بتأثير مميز</span>`;
       document.execCommand('insertHTML', false, html);
     }
-    onUpdateDoc({ contentHtml: editor.innerHTML });
+    onUpdateDoc({ contentHtml: getFullDocHtml() });
     editor.dispatchEvent(new Event('input', { bubbles: true }));
+    dispatchReflow();
     setActiveDropdown(null);
   };
 
@@ -2802,7 +5334,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
 
   return (
     <div
-      className="flex flex-col gap-1 w-full text-slate-800 text-[11px] py-0.5"
+      data-word-home-grid="true"
+      className="flex flex-col gap-1.5 w-full text-slate-800 text-[11.5px] py-0.5"
       dir="rtl"
       onMouseDown={(e) => {
         const t = e.target as HTMLElement;
@@ -2811,194 +5344,103 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         }
       }}
     >
-      {/* السطر الأول: التراجع والتقدم، الحافظة، الخطوط والطباعة، والتشكيل */}
+      {/* السطر الأول: الأساسية أولاً (الحافظة ثم الخط والحجم والأنماط الأساسية) ثم التشكيل ومعرض الخطوط */}
       <div className="ribbon-scroll-row gap-1.5 px-1">
-      {/* ================= 0. التراجع والتقدم (يظهر على الشاشات الأكبر لتفادي التكرار مع الشريط العلوي على الجوال) ================= */}
-      <div className="hidden md:flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => (onUndo ? onUndo() : onExecCommand('undo'))}
-          disabled={canUndo === false}
-          className={`flex items-center gap-1 px-2 h-full rounded-md text-[11px] font-semibold border transition cursor-pointer ${
-            canUndo === false
-              ? 'opacity-40 cursor-not-allowed text-slate-400 border-transparent'
-              : 'bg-[#eef3f9] hover:bg-sky-100/80 text-slate-800 border-slate-300/75 hover:border-sky-300 active:scale-95'
-          }`}
-          title={canUndo ? `تراجع عن آخر إجراء (${Math.max(1, undoCount)}) • Ctrl+Z` : 'لا توجد خطوات للتراجع'}
-        >
-          <Undo2 className="w-3.5 h-3.5 text-sky-700" />
-          <span>تراجع</span>
-          {canUndo && undoCount > 0 && (
-            <span className="text-[9.5px] font-mono bg-sky-200/70 text-sky-900 px-1 rounded-full leading-tight">
-              {undoCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => (onRedo ? onRedo() : onExecCommand('redo'))}
-          disabled={canRedo === false}
-          className={`flex items-center gap-1 px-2 h-full rounded-md text-[11px] font-semibold border transition cursor-pointer ${
-            canRedo === false
-              ? 'opacity-40 cursor-not-allowed text-slate-400 border-transparent'
-              : 'bg-[#eef3f9] hover:bg-sky-100/80 text-slate-800 border-slate-300/75 hover:border-sky-300 active:scale-95'
-          }`}
-          title={canRedo ? `تقدم / إعادة الإجراء (${Math.max(1, redoCount)}) • Ctrl+Y` : 'لا توجد خطوات للتقدم'}
-        >
-          <Redo2 className="w-3.5 h-3.5 text-emerald-700" />
-          <span>تقدم</span>
-          {canRedo && redoCount > 0 && (
-            <span className="text-[9.5px] font-mono bg-emerald-200/70 text-emerald-900 px-1 rounded-full leading-tight">
-              {redoCount}
-            </span>
-          )}
-        </button>
-      </div>
-
-
-
       {/* ================= 1. الحافظة (CLIPBOARD GROUP) ================= */}
-      <div className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
+      <div data-home-unwrap="true" className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
         {/* Paste */}
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
-          onClick={async () => {
-            try {
-              if (navigator.clipboard?.readText) {
-                const text = await navigator.clipboard.readText();
-                if (text) {
-                  onExecCommand('insertText', text);
-                  return;
-                }
-              }
-            } catch {}
-            onExecCommand('paste');
-          }}
-          className="flex items-center gap-1 px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-semibold text-slate-800 transition cursor-pointer"
+          onClick={() => onExecCommand('paste')}
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
           title="لصق المحتوى من الحافظة (Ctrl+V)"
         >
-          <Clipboard className="w-3.5 h-3.5 text-sky-700" />
+          <Clipboard className="w-4 h-4 text-sky-700 shrink-0" />
           <span>لصق</span>
-        </button>
-
-        {/* Cut */}
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => {
-            try {
-              const sel = window.getSelection();
-              if (sel && sel.toString()) {
-                navigator.clipboard?.writeText(sel.toString());
-              }
-              document.execCommand('cut');
-            } catch {
-              onExecCommand('cut');
-            }
-          }}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
-          title="قص النص المحدد (Ctrl+X)"
-        >
-          <Scissors className="w-3.5 h-3.5" />
         </button>
 
         {/* Copy */}
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
-          onClick={async () => {
-            try {
-              const sel = window.getSelection();
-              const text = sel ? sel.toString() : '';
-              if (text) {
-                await navigator.clipboard?.writeText(text);
-              } else {
-                document.execCommand('copy');
-              }
-            } catch {
-              onExecCommand('copy');
-            }
-          }}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
+          onClick={() => onExecCommand('copy')}
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
           title="نسخ النص المحدد (Ctrl+C)"
         >
-          <Copy className="w-3.5 h-3.5" />
+          <Copy className="w-4 h-4 text-slate-700 shrink-0" />
+          <span>نسخ</span>
         </button>
 
-        {/* Select All Document Pages */}
+        {/* Cut */}
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
-          onClick={() => {
-            onExecCommand('selectAll');
-          }}
-          className="flex items-center gap-1 px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 text-slate-800 hover:text-sky-900 rounded-md text-[11px] font-semibold transition cursor-pointer"
-          title="تحديد كافة صفحات ومحتوى المستند (Ctrl+A)"
+          onClick={() => onExecCommand('cut')}
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
+          title="قص النص المحدد (Ctrl+X)"
         >
-          <CheckSquare className="w-3.5 h-3.5 text-sky-700" />
-          <span className="hidden md:inline">تحديد الكل</span>
+          <Scissors className="w-4 h-4 text-slate-700 shrink-0" />
+          <span>قص</span>
         </button>
 
-        <div className="w-px h-3.5 bg-sky-300/55 mx-0.5" />
+        <div className="w-px h-4 bg-sky-300/55 mx-0.5 shrink-0" />
 
         {/* Format Painter */}
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
           onClick={onToggleFormatPainter}
-          className={`flex items-center gap-1 px-1.5 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer ${
+          className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs ${
             formatPainterActive
-              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
           }`}
           title="نسخ التنسيق (Format Painter)"
         >
-          <Paintbrush className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-          <span className="hidden sm:inline">نسخ التنسيق</span>
+          <Paintbrush className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>نسخ التنسيق</span>
         </button>
         {formatPainterActive && (
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={onApplyFormatPainter}
-            className="px-1.5 h-full bg-gradient-to-b from-amber-200 to-orange-200 hover:from-amber-300 hover:to-orange-300 text-amber-950 border border-amber-400 rounded-md text-[10.5px] font-bold"
+            className="px-2.5 h-[36px] bg-gradient-to-b from-amber-200 to-orange-200 hover:from-amber-300 hover:to-orange-300 text-amber-950 border border-amber-400 rounded-lg text-[11.5px] font-bold shrink-0 cursor-pointer"
           >
             تطبيق ✓
           </button>
         )}
 
-        <div className="w-px h-3.5 bg-sky-300/55 mx-0.5" />
+        <div className="w-px h-4 bg-sky-300/55 mx-0.5 shrink-0" />
 
         {/* Clear All Formatting */}
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
           onClick={handleClearFormatting}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-rose-50 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-rose-50 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
           title="مسح كافة تنسيقات النص المحدد والعودة للوضع الافتراضي"
         >
-          <Eraser className="w-3.5 h-3.5 text-rose-500" />
+          <Eraser className="w-4 h-4 text-rose-500 shrink-0" />
+          <span>مسح التنسيق</span>
         </button>
       </div>
 
       <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
 
       {/* ================= 2. الخط والطباعة (FONT & TYPOGRAPHY GROUP) ================= */}
-      <div className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-1 shrink-0">
+      <div data-home-unwrap="true" className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-1 shrink-0">
         
         {/* Font Family Selector Custom Trigger Button */}
-        <div className="relative inline-block">
+        <div data-home-unwrap="true" className="relative inline-flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={(e) => toggleDropdown('fontFamily', e)}
-            className={`home-ribbon-trigger flex items-center justify-between gap-1.5 px-2 h-[22px] rounded-md border text-[11px] font-semibold transition shadow-2xs cursor-pointer ${
+            className={`home-ribbon-trigger flex items-center justify-between gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition shadow-2xs cursor-pointer ${
               activeDropdown === 'fontFamily'
                 ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 text-slate-800 border-slate-300/75 hover:border-sky-300'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 text-slate-800 border-slate-300/80'
             }`}
             title="نوع الخط العربي واللاتيني"
           >
@@ -3224,351 +5666,252 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             </div>
           )}
 
-          {/* Quick Font Gallery Visual Button */}
-          <button
-            type="button"
-            onClick={onOpenFontGallery}
-            className="px-1.5 h-[22px] rounded-md bg-[#eef3f9] hover:bg-amber-50 border border-slate-300/70 text-amber-800 text-[10.5px] font-bold inline-flex items-center gap-1 transition cursor-pointer mr-1"
-            title="معرض الخطوط العربية 🎨"
-          >
-            <Sparkles className="w-3 h-3 text-amber-600" />
-            <span className="hidden md:inline">معرض الخطوط</span>
-          </button>
         </div>
 
-        <div className="w-px h-3.5 bg-sky-300/55" />
+        <div className="w-px h-4 bg-sky-300/55 shrink-0" />
 
         {/* Font Size & Steppers */}
-        <div className="flex items-center gap-0.5 relative">
+        <div data-home-unwrap="true" className="flex items-center gap-1 relative shrink-0">
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={(e) => toggleDropdown('fontSize', e)}
-            className={`flex items-center gap-1 px-2 h-[22px] border rounded-md text-[11px] font-bold transition cursor-pointer home-ribbon-trigger ${
+            className={`flex items-center gap-1.5 px-2.5 h-[36px] border rounded-lg text-[11.5px] font-semibold transition cursor-pointer home-ribbon-trigger shrink-0 shadow-2xs ${
               activeDropdown === 'fontSize'
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/75 text-slate-800'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
             title="حجم الخط ونطاق التطبيق"
           >
-            <span>{activeCaretFontSize || docState.fontSize || 14}</span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <Type className="w-4 h-4 text-sky-700 shrink-0" />
+            <span>الحجم: {activeCaretFontSize || docState.fontSize || 14}</span>
+            <ChevronDown className={`w-3 h-3 text-slate-500 shrink-0 transition-transform ${activeDropdown === 'fontSize' ? 'rotate-180' : ''}`} />
           </button>
 
-          {activeDropdown === 'fontSize' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-0 z-[9999] w-[180px] home-ribbon-popover animate-in fade-in zoom-in duration-150 overflow-hidden ring-1 ring-sky-950/5"
-            >
-              <div className="p-2 border-b border-slate-100 bg-slate-50/50">
-                <div className="text-[10px] font-bold text-slate-500 mb-2 px-1">نطاق تطبيق الحجم:</div>
-                <div className="flex bg-slate-200 p-0.5 rounded-lg gap-0.5">
-                  <button
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => setFontSizeScope('selected')}
-                    className={`flex-1 py-1 rounded-md text-[9.5px] font-bold transition cursor-pointer ${
-                      fontSizeScope === 'selected' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    المحدد
-                  </button>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => setFontSizeScope('paragraph')}
-                    className={`flex-1 py-1 rounded-md text-[9.5px] font-bold transition cursor-pointer ${
-                      fontSizeScope === 'paragraph' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    الفقرة
-                  </button>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => setFontSizeScope('wholeDoc')}
-                    className={`flex-1 py-1 rounded-md text-[9.5px] font-bold transition cursor-pointer ${
-                      fontSizeScope === 'wholeDoc' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    الكل
-                  </button>
+          {/* Font Size Popover (Portal + Fixed + 4-Edge Viewport Collision Detection) */}
+          {activeDropdown === 'fontSize' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onMouseDown={(e) => e.preventDefault()}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(304px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+              >
+                {/* Header */}
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Type className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] whitespace-nowrap">
+                      حجم الخط (8–72)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold font-mono text-sky-800 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/50 px-2 py-0.5 rounded-md border border-sky-200 dark:border-sky-800 whitespace-nowrap shrink-0">
+                    {activeCaretFontSize || docState.fontSize || 14} pt
+                  </span>
                 </div>
-              </div>
-              <div className="max-h-[200px] overflow-y-auto p-1 grid grid-cols-3 gap-1">
-                {[8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72].map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => applyFontSize(sz)}
-                    className={`py-1.5 rounded text-[11px] font-semibold transition cursor-pointer ${
-                      (activeCaretFontSize || docState.fontSize || 14) === sz
-                        ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border border-amber-400 font-bold'
-                        : 'hover:bg-sky-50 text-slate-700'
-                    }`}
-                  >
-                    {sz}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+
+                {/* Scope Selector */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 px-1">
+                    نطاق تطبيق الحجم:
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-[10.5px] font-bold">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setFontSizeScope('selected')}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        fontSizeScope === 'selected' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      المحدد
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setFontSizeScope('paragraph')}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        fontSizeScope === 'paragraph' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      الفقرة
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setFontSizeScope('wholeDoc')}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        fontSizeScope === 'wholeDoc' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      الكل
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Control Toolbar (Direct input + -1 / +1 steppers) */}
+                <div className="flex items-center justify-between gap-1.5 p-2 bg-slate-50 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    تعديل سريع:
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); }}
+                      onClick={() => stepFontSize(-1)}
+                      className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[12px] font-bold transition cursor-pointer active:scale-95"
+                      title="إنقاص الحجم بمقدار 1 (-1)"
+                    >
+                      -1
+                    </button>
+                    <input
+                      type="number"
+                      min={8}
+                      max={72}
+                      step={1}
+                      value={activeCaretFontSize || docState.fontSize || 14}
+                      onChange={(e) => {
+                        const val = parseInt(e.target.value, 10);
+                        if (!Number.isNaN(val)) {
+                          const clamped = Math.max(8, Math.min(72, val));
+                          applyFontSize(clamped, fontSizeScope, false);
+                        }
+                      }}
+                      className="w-13 text-center font-mono text-[11.5px] font-bold border border-slate-300 dark:border-slate-600 rounded-md px-1 py-1 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); }}
+                      onClick={() => stepFontSize(1)}
+                      className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[12px] font-bold transition cursor-pointer active:scale-95"
+                      title="زيادة الحجم بمقدار 1 (+1)"
+                    >
+                      +1
+                    </button>
+                  </div>
+                </div>
+
+                {/* Full 8-72 Individual Sizes Grid (65 sizes) with Smooth Internal Scroll */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 px-1">
+                    جميع الأحجام بالتدرج الفردي (8 إلى 72):
+                  </div>
+                  <div className="max-h-[180px] overflow-y-auto p-1.5 bg-slate-50 dark:bg-slate-800/60 rounded-lg border border-slate-200 dark:border-slate-700 grid grid-cols-5 gap-1.5">
+                    {ALL_FONT_SIZES.map((sz) => {
+                      const currentSize = activeCaretFontSize || docState.fontSize || 14;
+                      const isSelected = currentSize === sz;
+                      return (
+                        <button
+                          key={sz}
+                          type="button"
+                          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                          onClick={() => applyFontSize(sz, fontSizeScope, true)}
+                          className={`h-8 rounded-md text-[11px] font-semibold transition cursor-pointer flex items-center justify-center ${
+                            isSelected
+                              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border border-amber-400 font-bold shadow-2xs scale-105 z-10'
+                              : 'bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-700'
+                          }`}
+                          title={`حجم الخط ${sz}pt`}
+                        >
+                          {sz}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>,
+              document.body
+            )}
 
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={() => changeFontSize(2)}
-            className="px-1.5 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-bold text-slate-800 transition cursor-pointer"
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
             title="تكبير حجم الخط (A+)"
           >
-            A+
+            <span>تكبير +A</span>
           </button>
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={() => changeFontSize(-2)}
-            className="px-1.5 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[10.5px] font-bold text-slate-700 transition cursor-pointer"
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
             title="تصغير حجم الخط (A-)"
           >
-            A-
+            <span>تصغير -A</span>
           </button>
         </div>
 
-        <div className="w-px h-3.5 bg-sky-300/55" />
+        <div className="w-px h-4 bg-sky-300/55 shrink-0" />
 
-        {/* Character Formatting Buttons: B + Font Weight Selector, I, U, S, X2, X^2 */}
-        <div className="flex items-center gap-0.5">
-          {/* Bold + Granular Font Weight / Thickness Dropdown (سماكة الخط) */}
-          <div className="relative inline-flex items-center gap-0.5">
-            <button
-              type="button"
-              onMouseDown={handleBtnMouseDown}
-              onClick={handleBoldToggle}
-              className={`px-1.5 h-[22px] rounded-md border flex items-center justify-center transition cursor-pointer ${
-                Number(activeCaretFontWeight) >= 600
-                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-              }`}
-              title={`عريض / تبديل السماكة (Ctrl+B) • الحالي: ${getWeightLabel(activeCaretFontWeight)} (${activeCaretFontWeight})`}
-            >
-              <Bold className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={handleBtnMouseDown}
-              onClick={(e) => toggleDropdown('fontWeight', e)}
-              className={`px-1.5 h-[22px] rounded-md border flex items-center gap-0.5 text-[10px] font-mono font-bold home-ribbon-trigger transition cursor-pointer ${
-                activeDropdown === 'fontWeight'
-                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 shadow-2xs'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
-              }`}
-              title="تنويع وتغيير سماكة الخط للفقرة والنص المحدد"
-            >
-              <span>{activeCaretFontWeight}</span>
-              <ChevronDown className="w-2.5 h-2.5" />
-            </button>
-            <button
-              type="button"
-              onMouseDown={handleBtnMouseDown}
-              onClick={() => stepFontWeight(1)}
-              className="px-1 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-black text-slate-800 transition cursor-pointer"
-              title="زيادة سماكة الخط (أسمك +)"
-            >
-              +
-            </button>
-            <button
-              type="button"
-              onMouseDown={handleBtnMouseDown}
-              onClick={() => stepFontWeight(-1)}
-              className="px-1 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-black text-slate-700 transition cursor-pointer"
-              title="تقليل سماكة الخط (أرفع −)"
-            >
-              −
-            </button>
+        {/* Character Formatting Buttons: Primary (Bold, Italic, Underline, Text Color, Highlight) then Secondary (Font Weight, Effects, Strikethrough, Super/Sub, Tashkeel, Font Gallery) */}
+        <div data-home-unwrap="true" className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onMouseDown={handleBtnMouseDown}
+            onClick={handleBoldToggle}
+            className={`px-2.5 h-[36px] rounded-lg border flex items-center justify-center gap-1.5 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs ${
+              Number(activeCaretFontWeight) >= 600
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800 font-semibold'
+            }`}
+            title={`عريض / تبديل السماكة (Ctrl+B) • الحالي: ${getWeightLabel(activeCaretFontWeight)} (${activeCaretFontWeight})`}
+          >
+            <Bold className="w-4 h-4 shrink-0" />
+            <span>عريض</span>
+          </button>
 
-            {activeDropdown === 'fontWeight' && (
-              <div
-                style={{
-                  ...(dropdownCoords.top !== undefined
-                    ? { top: dropdownCoords.top }
-                    : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
-                  right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 235)),
-                }}
-                className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2 z-[9999] w-[225px] space-y-2 text-xs home-ribbon-popover animate-in fade-in zoom-in-95 ring-1 ring-sky-950/5"
-              >
-                <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                  <span className="font-bold text-slate-800 text-[11px]">سماكة ووزن الخط</span>
-                  <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">
-                    {getWeightLabel(activeCaretFontWeight)} ({activeCaretFontWeight})
-                  </span>
-                </div>
-
-                {/* Scope Selector */}
-                <div className="grid grid-cols-3 gap-1 bg-slate-100 p-0.5 rounded-lg text-[9.5px] font-bold">
-                  <button
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => setFontWeightScope('selected')}
-                    className={`py-0.5 rounded text-center transition cursor-pointer ${
-                      fontWeightScope === 'selected' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-600 hover:text-blue-700'
-                    }`}
-                  >
-                    المحدد
-                  </button>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => setFontWeightScope('paragraph')}
-                    className={`py-0.5 rounded text-center transition cursor-pointer ${
-                      fontWeightScope === 'paragraph' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-600 hover:text-blue-700'
-                    }`}
-                  >
-                    الفقرة
-                  </button>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                    onClick={() => setFontWeightScope('wholeDoc')}
-                    className={`py-0.5 rounded text-center transition cursor-pointer ${
-                      fontWeightScope === 'wholeDoc' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-600 hover:text-blue-700'
-                    }`}
-                  >
-                    المستند
-                  </button>
-                </div>
-
-                {/* Fine Granular Weight Slider & Numeric Stepper (300 - 900) */}
-                <div className="bg-slate-50/90 border border-slate-200/80 rounded-lg p-1.5 space-y-1.5">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[10px] font-bold text-slate-600">تدرج رقمي دقيق (300–900):</span>
-                    <input
-                      type="number"
-                      min={300}
-                      max={900}
-                      step={50}
-                      value={parseInt(activeCaretFontWeight, 10) || 400}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        if (!Number.isNaN(val)) {
-                          applyFontWeight(String(Math.max(300, Math.min(900, val))), fontWeightScope);
-                        }
-                      }}
-                      className="w-14 text-center font-mono text-[10.5px] font-bold border border-slate-300 rounded px-1 py-0.5 bg-white text-slate-800"
-                    />
-                  </div>
-                  <input
-                    type="range"
-                    min={300}
-                    max={900}
-                    step={50}
-                    value={parseInt(activeCaretFontWeight, 10) || 400}
-                    onChange={(e) => applyFontWeight(e.target.value, fontWeightScope)}
-                    className="w-full h-1.5 accent-blue-600 cursor-pointer"
-                  />
-                  <div className="grid grid-cols-2 gap-1">
-                    <button
-                      type="button"
-                      onMouseDown={handleBtnMouseDown}
-                      onClick={() => stepFontWeight(-1)}
-                      className="py-1 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer active:scale-95"
-                      title="تقليل سماكة الخط (أرفع −)"
-                    >
-                      أرفع −
-                    </button>
-                    <button
-                      type="button"
-                      onMouseDown={handleBtnMouseDown}
-                      onClick={() => stepFontWeight(1)}
-                      className="py-1 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[10px] font-bold transition cursor-pointer active:scale-95"
-                      title="زيادة سماكة الخط (أسمك +)"
-                    >
-                      أسمك +
-                    </button>
-                  </div>
-                </div>
-
-                {/* Weight Scale List with Live Preview */}
-                <div className="space-y-0.5 max-h-[210px] overflow-y-auto">
-                  {FONT_WEIGHT_OPTIONS.map((w) => {
-                    const isSelected = normalizeWeightValue(activeCaretFontWeight) === w.value;
-                    const ws = getWeightStyles(w.value);
-                    return (
-                      <button
-                        key={w.value}
-                        type="button"
-                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                        onClick={() => {
-                          applyFontWeight(w.value, fontWeightScope);
-                          setActiveDropdown(null);
-                        }}
-                        className={`w-full text-right px-2 py-1.5 rounded-lg flex items-center justify-between transition cursor-pointer ${
-                          isSelected
-                            ? 'bg-gradient-to-b from-amber-50 to-orange-50 text-amber-950 border border-amber-300 font-bold'
-                            : 'hover:bg-sky-50 text-slate-800'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="text-[12.5px]"
-                            style={{
-                              fontFamily: activeCaretFontFamily || docState.fontFamily || "'Cairo', sans-serif",
-                              fontWeight: ws.fontWeight,
-                              fontVariationSettings: ws.fontVariationSettings,
-                              WebkitTextStroke: ws.webkitTextStroke,
-                            }}
-                          >
-                            أبجد هوز ({w.label})
-                          </span>
-                        </div>
-                        <span className="text-[9.5px] font-mono text-slate-500">{w.badge}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={() => handleFormat('italic')}
-            className={`px-1.5 h-[22px] rounded-md border flex items-center justify-center transition cursor-pointer ${
+            className={`px-2.5 h-[36px] rounded-lg border flex items-center justify-center gap-1.5 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs ${
               docState.isItalic
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800 font-semibold'
             }`}
             title="مائل (Ctrl+I)"
           >
-            <Italic className="w-3.5 h-3.5" />
+            <Italic className="w-4 h-4 shrink-0" />
+            <span>مائل</span>
           </button>
 
           {/* Underline with styles dropdown */}
-          <div className="relative inline-flex items-center gap-0.5">
+          <div className="relative inline-flex items-center gap-0.5 shrink-0">
             <button
               type="button"
               onMouseDown={handleBtnMouseDown}
               onClick={() => handleFormat('underline')}
-              className={`px-1.5 h-[22px] rounded-md border flex items-center justify-center transition cursor-pointer ${
+              className={`px-2.5 h-[36px] rounded-lg border flex items-center justify-center gap-1.5 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs ${
                 docState.isUnderline
-                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800 font-semibold'
               }`}
               title="تسطير (Ctrl+U)"
             >
-              <Underline className="w-3.5 h-3.5" />
+              <Underline className="w-4 h-4 shrink-0" />
+              <span>تسطير</span>
             </button>
             <button
               type="button"
+              data-ribbon-chevron-btn="true"
               onClick={(e) => toggleDropdown('underlineStyles', e)}
-              className={`px-1 h-[22px] rounded-md border home-ribbon-trigger transition cursor-pointer flex items-center justify-center ${
+              className={`px-1.5 h-[36px] rounded-lg border home-ribbon-trigger transition cursor-pointer flex items-center justify-center shrink-0 shadow-2xs ${
                 activeDropdown === 'underlineStyles'
                   ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-600'
+                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-700'
               }`}
               title="خيارات وأنماط التسطير"
             >
-              <ChevronDown className="w-2.5 h-2.5" />
+              <ChevronDown className="w-3 h-3 shrink-0" />
             </button>
 
             {/* Underline Styles Popover */}
@@ -3621,26 +5964,615 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             )}
           </div>
 
+          {/* Text Color Picker Trigger */}
+          <div className="relative inline-flex items-center shrink-0">
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onMouseDown={handleBtnMouseDown}
+                onClick={() => applyTextColor(activeCaretTextColor || docState.textColor || '#000000')}
+                className="px-2.5 h-[36px] flex items-center justify-center gap-1.5 bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
+                title={`تطبيق اللون الحالي (${activeCaretTextColor || docState.textColor || '#000000'})`}
+              >
+                <span className="flex flex-col items-center justify-center leading-none">
+                  <span
+                    className="font-black text-[12px] leading-none"
+                    style={{ color: activeCaretTextColor || docState.textColor || '#000000' }}
+                  >
+                    A
+                  </span>
+                  <span
+                    className="w-3.5 h-1 rounded-xs mt-0.5 block border border-slate-300/60"
+                    style={{ backgroundColor: activeCaretTextColor || docState.textColor || '#000000' }}
+                  />
+                </span>
+                <span>لون النص</span>
+              </button>
+              <button
+                type="button"
+                data-ribbon-chevron-btn="true"
+                onMouseDown={handleBtnMouseDown}
+                onClick={(e) => toggleDropdown('textColor', e)}
+                className={`px-1.5 h-[36px] rounded-lg border home-ribbon-trigger transition cursor-pointer flex items-center justify-center shrink-0 shadow-2xs ${
+                  activeDropdown === 'textColor'
+                    ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
+                    : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-700'
+                }`}
+                title="لوحة ألوان النص"
+              >
+                <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${activeDropdown === 'textColor' ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+
+            {/* Text Color Popover (Portal + Fixed + 4-Edge Viewport Collision Detection) */}
+            {activeDropdown === 'textColor' && typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={portalPopoverRef}
+                  dir="rtl"
+                  data-print-hide="true"
+                  onMouseDown={(e) => {
+                    if (!(e.target as HTMLElement).closest('input[type="color"]')) {
+                      e.preventDefault();
+                    }
+                  }}
+                  style={{
+                    ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                    left: portalCoords.left,
+                    maxHeight: portalCoords.maxHeight,
+                    overflowY: 'auto',
+                  }}
+                  className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(308px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Palette className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      <span className="font-bold text-slate-900 dark:text-slate-100 text-[12px] whitespace-nowrap">
+                        ألوان النص
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => customColorInputRef.current?.click()}
+                      className="text-[10.5px] bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 font-bold px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition"
+                      title="فتح لوحة الألوان المتكاملة لاختيار أي درجة لونية"
+                    >
+                      لوحة متكاملة
+                    </button>
+                  </div>
+
+                  {/* Scope Selector */}
+                  <div className="flex items-center justify-between gap-2 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-[10.5px] font-bold">
+                    <span className="text-slate-700 dark:text-slate-200 px-1.5 whitespace-nowrap shrink-0">النطاق:</span>
+                    <div className="grid grid-cols-3 gap-1 flex-1">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => setTextColorScope('selected')}
+                        className={`py-1 px-1.5 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                          textColorScope === 'selected'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-white/70'
+                        }`}
+                      >
+                        المحدد
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => setTextColorScope('paragraph')}
+                        className={`py-1 px-1.5 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                          textColorScope === 'paragraph'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-white/70'
+                        }`}
+                      >
+                        الفقرة
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => setTextColorScope('wholeDoc')}
+                        className={`py-1 px-1.5 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                          textColorScope === 'wholeDoc'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-white/70'
+                        }`}
+                      >
+                        المستند
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Expanded Standard Colors Grid (Primary + Secondary Shades) */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        الألوان القياسية:
+                      </span>
+                      <span className="text-[10px] font-mono font-bold text-slate-500 uppercase">
+                        {activeCaretTextColor || docState.textColor || '#000000'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1.5 p-1.5 bg-slate-50 dark:bg-slate-800/70 rounded-lg border border-slate-200 dark:border-slate-700">
+                      {STANDARD_TEXT_COLORS.map((item) => {
+                        const activeHex = (activeCaretTextColor || docState.textColor || '#000000').toLowerCase();
+                        const isSelected = activeHex === item.hex.toLowerCase();
+                        const lightSwatch = isLightSwatchHex(item.hex);
+                        return (
+                          <button
+                            key={item.hex}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                            onClick={() => applyTextColor(item.hex)}
+                            className={`w-full aspect-square rounded-md border transition hover:scale-110 flex items-center justify-center cursor-pointer ${
+                              isSelected
+                                ? 'ring-2 ring-blue-600 ring-offset-1 border-white shadow-sm scale-105 z-10'
+                                : 'border-slate-300 dark:border-slate-600 hover:border-slate-400'
+                            }`}
+                            style={{ backgroundColor: item.hex }}
+                            title={`${item.name} (${item.hex})`}
+                          >
+                            {isSelected && (
+                              <Check className={`w-3.5 h-3.5 stroke-[2.75] ${lightSwatch ? 'text-slate-900' : 'text-white'}`} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Custom Color Picker Row (Cleanly Aligned, Zero Crowding) */}
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                      لون مخصص:
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 uppercase">
+                        {activeCaretTextColor || docState.textColor || '#000000'}
+                      </span>
+                      <input
+                        ref={customColorInputRef}
+                        type="color"
+                        value={
+                          /^#[0-9a-f]{6}$/i.test(activeCaretTextColor || docState.textColor || '')
+                            ? (activeCaretTextColor || docState.textColor || '#000000')
+                            : '#000000'
+                        }
+                        onPointerDown={() => {
+                          saveCurrentSelection();
+                        }}
+                        onChange={(e) => {
+                          const isFirstSnapshot = !colorInputAtomicPreparedRef.current;
+                          colorInputAtomicPreparedRef.current = true;
+                          applyTextColor(e.target.value, !isFirstSnapshot);
+                        }}
+                        onBlur={() => {
+                          colorInputAtomicPreparedRef.current = false;
+                        }}
+                        className="w-9 h-7 rounded-md cursor-pointer border border-slate-300 dark:border-slate-600 p-0.5 bg-white shrink-0"
+                        title="اختر أي لون مخصص"
+                      />
+                    </div>
+                  </div>
+                </div>,
+                document.body
+              )}
+          </div>
+
+          {/* Highlight Color Trigger 🖍️ */}
+          <div className="relative inline-flex items-center shrink-0">
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onMouseDown={handleBtnMouseDown}
+                onClick={() => applyHighlightColor(lastPickedHighlightColor || '#fef08a')}
+                className="px-2.5 h-[36px] flex items-center gap-1.5 bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
+                title={`تمييز النص (${lastPickedHighlightColor || '#fef08a'})`}
+              >
+                <span className="flex flex-col items-center justify-center leading-none">
+                  <Highlighter className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span
+                    className="w-3.5 h-1 rounded-xs mt-0.5 block border border-slate-300/60"
+                    style={{
+                      backgroundColor:
+                        activeCaretHighlightColor && activeCaretHighlightColor !== 'transparent'
+                          ? activeCaretHighlightColor
+                          : lastPickedHighlightColor || '#fef08a',
+                    }}
+                  />
+                </span>
+                <span>تمييز</span>
+              </button>
+              <button
+                type="button"
+                data-ribbon-chevron-btn="true"
+                onMouseDown={handleBtnMouseDown}
+                onClick={(e) => toggleDropdown('highlight', e)}
+                className={`px-1.5 h-[36px] rounded-lg border home-ribbon-trigger transition cursor-pointer flex items-center justify-center shrink-0 shadow-2xs ${
+                  activeDropdown === 'highlight'
+                    ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
+                    : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-700'
+                }`}
+                title="ألوان تمييز النص (15 لوناً)"
+              >
+                <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${activeDropdown === 'highlight' ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+
+            {/* Highlight Color Popover (Portal + Fixed + 4-Edge Viewport Collision Detection) */}
+            {activeDropdown === 'highlight' && typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={portalPopoverRef}
+                  dir="rtl"
+                  data-print-hide="true"
+                  onMouseDown={(e) => e.preventDefault()}
+                  style={{
+                    ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                    left: portalCoords.left,
+                    maxHeight: portalCoords.maxHeight,
+                    overflowY: 'auto',
+                  }}
+                  className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(276px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Highlighter className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] whitespace-nowrap">
+                        ألوان تمييز النص (Highlighter)
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Balanced Multi-Row Highlight Swatch Grid (5 x 3 = 15 colors) */}
+                  <div className="grid grid-cols-5 gap-2 p-2 bg-slate-50 dark:bg-slate-800/70 rounded-lg border border-slate-200 dark:border-slate-700">
+                    {HIGHLIGHT_COLORS.map((item) => {
+                      const activeHighlight = (activeCaretHighlightColor || 'transparent').toLowerCase();
+                      const isSelected = activeHighlight === item.hex.toLowerCase();
+                      return (
+                        <button
+                          key={item.hex}
+                          type="button"
+                          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                          onClick={() => applyHighlightColor(item.hex)}
+                          style={{ backgroundColor: item.hex }}
+                          className={`h-8 rounded-md border transition hover:scale-105 flex items-center justify-center cursor-pointer ${
+                            isSelected
+                              ? 'ring-2 ring-amber-600 ring-offset-1 border-white shadow-sm scale-105 z-10'
+                              : 'border-slate-300 dark:border-slate-600 hover:border-slate-500'
+                          }`}
+                          title={item.name}
+                        >
+                          {isSelected && (
+                            <Check className="w-4 h-4 text-slate-900 stroke-[2.75]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Standalone Clear Highlight Row */}
+                  <div className="pt-1 border-t border-slate-200 dark:border-slate-700">
+                    <button
+                      type="button"
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => applyHighlightColor('transparent')}
+                      className={`w-full py-1.5 px-2.5 rounded-lg border font-bold text-[11.5px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                        activeCaretHighlightColor === 'transparent'
+                          ? 'bg-rose-50 border-rose-300 text-rose-700'
+                          : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                      }`}
+                    >
+                      <span>بلا لون تمييز</span>
+                      <span aria-hidden="true">✕</span>
+                    </button>
+                  </div>
+                </div>,
+                document.body
+              )}
+          </div>
+
+          <div className="w-px h-4 bg-sky-300/55 shrink-0" />
+
+          {/* Secondary Typography: Granular Font Weight / Thickness Dropdown (سماكة الخط) */}
+          <div className="relative inline-flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+              onMouseDown={handleBtnMouseDown}
+              onClick={(e) => toggleDropdown('fontWeight', e)}
+              className={`px-2.5 h-[36px] rounded-lg border flex items-center gap-1.5 text-[11.5px] font-semibold home-ribbon-trigger transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap ${
+                activeDropdown === 'fontWeight'
+                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+              }`}
+              title="تنويع وتغيير سماكة الخط للفقرة والنص المحدد"
+            >
+              <span>السماكة ({activeCaretFontWeight})</span>
+              <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${activeDropdown === 'fontWeight' ? 'rotate-180' : ''}`} />
+            </button>
+
+            {/* Font Weight Popover (Portal + Fixed + 4-Edge Viewport Collision Detection) */}
+            {activeDropdown === 'fontWeight' && typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={portalPopoverRef}
+                  dir="rtl"
+                  data-print-hide="true"
+                  onPointerDown={(e) => {
+                    const targetEl = e.target as HTMLElement | null;
+                    saveCurrentSelection();
+                    if (!targetEl || targetEl.tagName !== 'INPUT') {
+                      e.preventDefault();
+                    }
+                    e.stopPropagation();
+                  }}
+                  onMouseDown={(e) => {
+                    const targetEl = e.target as HTMLElement | null;
+                    if (!targetEl || targetEl.tagName !== 'INPUT') {
+                      e.preventDefault();
+                    }
+                    e.stopPropagation();
+                  }}
+                  style={{
+                    ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                    left: portalCoords.left,
+                    maxHeight: portalCoords.maxHeight,
+                    overflowY: 'auto',
+                  }}
+                  className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(324px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-2">
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-[12px] whitespace-nowrap">
+                      سماكة ووزن الخط
+                    </span>
+                    <span className="text-[11px] font-bold text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 whitespace-nowrap shrink-0">
+                      {getWeightLabel(activeCaretFontWeight)} ({activeCaretFontWeight})
+                    </span>
+                  </div>
+
+                  {/* Scope Selector */}
+                  <div className="grid grid-cols-3 gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-[10.5px] font-bold">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setFontWeightScope('selected')}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        fontWeightScope === 'selected' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      المحدد
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setFontWeightScope('paragraph')}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        fontWeightScope === 'paragraph' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      الفقرة
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setFontWeightScope('wholeDoc')}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        fontWeightScope === 'wholeDoc' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      المستند
+                    </button>
+                  </div>
+
+                  {/* Fine Granular Weight Slider & Numeric Stepper (300 - 900) */}
+                  <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-lg p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        تدرج رقمي دقيق (300–900):
+                      </span>
+                      <input
+                        type="number"
+                        min={300}
+                        max={900}
+                        step={50}
+                        value={parseInt(activeCaretFontWeight, 10) || 400}
+                        onPointerDown={() => saveCurrentSelection()}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(val)) {
+                            applyRealFontWeight(String(Math.max(300, Math.min(900, val))), fontWeightScope);
+                          }
+                        }}
+                        className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 dark:border-slate-600 rounded-md px-1.5 py-0.5 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shrink-0"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={300}
+                      max={900}
+                      step={50}
+                      value={parseInt(activeCaretFontWeight, 10) || 400}
+                      onPointerDown={() => {
+                        saveCurrentSelection();
+                        if (!weightAtomicPreparedRef.current) {
+                          window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+                          weightAtomicPreparedRef.current = true;
+                        }
+                        weightSliderDraggingRef.current = true;
+                      }}
+                      onChange={(e) =>
+                        applyRealFontWeight(e.target.value, fontWeightScope, {
+                          skipHistorySnapshot: true,
+                          isDragging: true,
+                        })
+                      }
+                      onPointerUp={commitPendingWeightDrag}
+                      onTouchEnd={commitPendingWeightDrag}
+                      onPointerCancel={commitPendingWeightDrag}
+                      onBlur={commitPendingWeightDrag}
+                      className="w-full h-2 accent-blue-600 cursor-pointer"
+                    />
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onMouseDown={handleBtnMouseDown}
+                        onClick={() => stepFontWeight(-1)}
+                        className="py-1.5 px-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[11px] font-bold whitespace-nowrap transition cursor-pointer active:scale-95"
+                        title="تقليل سماكة الخط (أرفع −)"
+                      >
+                        أرفع −
+                      </button>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onMouseDown={handleBtnMouseDown}
+                        onClick={() => stepFontWeight(1)}
+                        className="py-1.5 px-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-800 dark:text-slate-100 text-[11px] font-bold whitespace-nowrap transition cursor-pointer active:scale-95"
+                        title="زيادة سماكة الخط (أسمك +)"
+                      >
+                        أسمك +
+                      </button>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onMouseDown={handleBtnMouseDown}
+                        onClick={() => applyRealFontWeight('400', fontWeightScope)}
+                        className="py-1.5 px-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 hover:bg-amber-50 hover:border-amber-300 text-slate-700 dark:text-slate-200 text-[11px] font-bold whitespace-nowrap transition cursor-pointer active:scale-95"
+                        title="إعادة ضبط سماكة الخط إلى الوزن العادي (400)"
+                      >
+                        إعادة ضبط
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Preset Weight List with Live Preview and Non-wrapping Row Layout */}
+                  <div className="space-y-1 max-h-[180px] overflow-y-auto p-1 bg-slate-50 dark:bg-slate-800/70 rounded-lg border border-slate-200 dark:border-slate-700">
+                    {FONT_WEIGHT_OPTIONS.map((w) => {
+                      const isSelected = normalizeWeightValue(activeCaretFontWeight) === w.value;
+                      const ws = getWeightStyles(w.value);
+                      return (
+                        <button
+                          key={w.value}
+                          type="button"
+                          onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                          onClick={() => {
+                            applyRealFontWeight(w.value, fontWeightScope);
+                            setActiveDropdown(null);
+                          }}
+                          className={`w-full px-3 py-1.5 rounded-lg flex items-center justify-between gap-2 border transition cursor-pointer whitespace-nowrap ${
+                            isSelected
+                              ? 'bg-gradient-to-b from-amber-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
+                              : 'bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {isSelected ? (
+                              <Check className="w-3.5 h-3.5 text-amber-700 shrink-0 stroke-[2.5]" />
+                            ) : (
+                              <span className="w-3.5 h-3.5 shrink-0 inline-block" />
+                            )}
+                            <span
+                              className="text-[12px] whitespace-nowrap"
+                              style={{
+                                fontFamily: activeCaretFontFamily || docState.fontFamily || "'Amiri', serif",
+                                fontWeight: ws.fontWeight,
+                                fontVariationSettings: ws.fontVariationSettings,
+                                WebkitTextStroke: ws.webkitTextStroke || undefined,
+                                paintOrder: ws.paintOrder || undefined,
+                              }}
+                            >
+                              {w.label}
+                            </span>
+                          </div>
+                          <span className="text-[10.5px] font-mono font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 whitespace-nowrap shrink-0">
+                            {w.badge}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>,
+                document.body
+              )}
+          </div>
+
+          {/* Text Effects Menu Trigger ✨ */}
+          <div className="relative inline-flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={(e) => toggleDropdown('textEffects', e)}
+              className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold home-ribbon-trigger transition cursor-pointer shrink-0 shadow-2xs ${
+                activeDropdown === 'textEffects'
+                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+              }`}
+              title="تأثيرات النصوص البصرية (توهج، ظل، تدرج)"
+            >
+              <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>تأثيرات</span>
+              <ChevronDown className={`w-3 h-3 text-slate-500 shrink-0 transition-transform ${activeDropdown === 'textEffects' ? 'rotate-180' : ''}`} />
+            </button>
+
+            {/* Text Effects Popover (Portal + Fixed + 4-Edge Viewport Collision Detection) */}
+            {activeDropdown === 'textEffects' && typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={portalPopoverRef}
+                  dir="rtl"
+                  data-print-hide="true"
+                  onMouseDown={(e) => e.preventDefault()}
+                  style={{
+                    ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                    left: portalCoords.left,
+                    maxHeight: portalCoords.maxHeight,
+                    overflowY: 'auto',
+                  }}
+                  className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(280px,calc(100vw-16px))] space-y-2 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+                >
+                  <div className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                    <span className="whitespace-nowrap">تأثيرات وتنسيقات النصوص:</span>
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  </div>
+                  <div className="space-y-1 max-h-[220px] overflow-y-auto p-0.5">
+                    {textEffectsList.map((eff) => (
+                      <button
+                        key={eff.id}
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => {
+                          applyTextEffect(eff.style);
+                          setActiveDropdown(null);
+                        }}
+                        className="w-full text-right p-2 hover:bg-sky-50 dark:hover:bg-slate-800 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg flex items-center justify-between transition cursor-pointer"
+                      >
+                        <span className="text-slate-800 dark:text-slate-100 font-semibold text-[11.5px]">{eff.name}</span>
+                        <span style={{ ...parseInlineCss(eff.style) }} className="text-xs px-1.5 py-0.5 rounded">أبجد</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>,
+                document.body
+              )}
+          </div>
+
           {/* Strikethrough */}
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={() => handleFormat('strikeThrough')}
-            className="px-1.5 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 shadow-2xs"
             title="يتوسطه خط (Strikethrough)"
           >
-            <Strikethrough className="w-3.5 h-3.5" />
-          </button>
-
-          {/* Subscript X2 */}
-          <button
-            type="button"
-            onMouseDown={handleBtnMouseDown}
-            onClick={() => handleFormat('subscript')}
-            className="px-1.5 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
-            title="منخفض (Subscript - X₂)"
-          >
-            <Subscript className="w-3.5 h-3.5" />
+            <Strikethrough className="w-4 h-4 shrink-0" />
+            <span>يتوسطه خط</span>
           </button>
 
           {/* Superscript X^2 */}
@@ -3648,248 +6580,36 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={() => handleFormat('superscript')}
-            className="px-1.5 h-[22px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 shadow-2xs"
             title="مرتفع (Superscript - X²)"
           >
-            <Superscript className="w-3.5 h-3.5" />
+            <Superscript className="w-4 h-4 shrink-0" />
+            <span>مرتفع</span>
           </button>
-        </div>
 
-        <div className="w-px h-3.5 bg-sky-300/55" />
-
-        {/* Text Effects Menu Trigger ✨ */}
-        <div className="relative inline-flex items-center">
+          {/* Subscript X2 */}
           <button
             type="button"
-            onClick={(e) => toggleDropdown('textEffects', e)}
-            className={`flex items-center gap-1 px-1.5 h-[22px] rounded-md border text-[11px] font-semibold home-ribbon-trigger transition cursor-pointer ${
-              activeDropdown === 'textEffects'
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-            }`}
-            title="تأثيرات النصوص البصرية (توهج، ظل، تدرج)"
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => handleFormat('subscript')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 shadow-2xs"
+            title="منخفض (Subscript - X₂)"
           >
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-            <span className="hidden sm:inline">تأثيرات</span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <Subscript className="w-4 h-4 shrink-0" />
+            <span>منخفض</span>
           </button>
-
-          {/* Text Effects Popover */}
-          {activeDropdown === 'textEffects' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-64 space-y-1.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-            >
-              <div className="font-bold text-slate-800 text-[11px] pb-1 border-b flex items-center justify-between">
-                <span>تأثيرات وتنسيقات النصوص:</span>
-                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-              </div>
-              <div className="space-y-1">
-                {textEffectsList.map((eff) => (
-                  <button
-                    key={eff.id}
-                    type="button"
-                    onClick={() => applyTextEffect(eff.style)}
-                    className="w-full text-right p-1.5 hover:bg-sky-50 border border-slate-100 rounded-lg flex items-center justify-between transition"
-                  >
-                    <span className="text-slate-800 font-semibold">{eff.name}</span>
-                    <span style={{ ...parseInlineCss(eff.style) }} className="text-xs">أبجد</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="w-px h-3.5 bg-sky-300/55" />
-
-        {/* Text Color Picker Trigger */}
-        <div className="relative inline-flex items-center">
-          <div className="flex items-center h-[22px] gap-0.5">
-            <button
-              type="button"
-              onMouseDown={handleBtnMouseDown}
-              onClick={() => applyTextColor(docState.textColor || '#000000')}
-              className="px-1.5 h-full flex flex-col items-center justify-center bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md transition cursor-pointer"
-              title={`تطبيق اللون الحالي (${docState.textColor || '#000000'})`}
-            >
-              <span className="font-black text-[11px] leading-none" style={{ color: docState.textColor || '#000000' }}>
-                A
-              </span>
-              <div className="w-3.5 h-1 rounded-xs shadow-2xs mt-0.5" style={{ backgroundColor: docState.textColor || '#000000' }} />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => toggleDropdown('textColor', e)}
-              className={`px-1 h-full rounded-md border home-ribbon-trigger transition cursor-pointer flex items-center justify-center ${
-                activeDropdown === 'textColor'
-                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-600'
-              }`}
-              title="لوحة ألوان النص"
-            >
-              <ChevronDown className="w-2.5 h-2.5" />
-            </button>
-          </div>
-
-          {/* Text Color Popover */}
-          {activeDropdown === 'textColor' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-3 z-[9999] w-72 space-y-2.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-            >
-              <div className="flex items-center justify-between pb-1.5 border-b">
-                <span className="font-bold text-slate-800 text-xs">ألوان النص</span>
-                <span className="text-[10px] bg-blue-50 text-blue-700 font-bold px-2 py-0.5 rounded">لوحة متكاملة</span>
-              </div>
-
-              {/* Scope */}
-              <div className="flex items-center justify-between bg-slate-100 p-1 rounded-lg text-[10px] font-bold">
-                <span className="text-slate-600 px-1">النطاق:</span>
-                <div className="flex gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setTextColorScope('selected')}
-                    className={`px-2 py-0.5 rounded ${textColorScope === 'selected' ? 'bg-blue-600 text-white' : 'text-slate-700'}`}
-                  >
-                    المحدد
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextColorScope('paragraph')}
-                    className={`px-2 py-0.5 rounded ${textColorScope === 'paragraph' ? 'bg-blue-600 text-white' : 'text-slate-700'}`}
-                  >
-                    الفقرة
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTextColorScope('wholeDoc')}
-                    className={`px-2 py-0.5 rounded ${textColorScope === 'wholeDoc' ? 'bg-blue-600 text-white' : 'text-slate-700'}`}
-                  >
-                    المستند
-                  </button>
-                </div>
-              </div>
-
-              {/* Standard Colors Grid */}
-              <div className="space-y-1">
-                <span className="text-[10px] font-bold text-slate-600">الألوان القياسية:</span>
-                <div className="grid grid-cols-7 gap-1.5">
-                  {[
-                    '#000000', '#1e293b', '#475569', '#64748b', '#94a3b8', '#cbd5e1', '#ffffff',
-                    '#1e3a8a', '#2563eb', '#0284c7', '#0891b2', '#065f46', '#16a34a', '#84cc16',
-                    '#b45309', '#ea580c', '#dc2626', '#991b1b', '#581c87', '#7c3aed', '#db2777'
-                  ].map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() => applyTextColor(hex)}
-                      className={`w-7 h-7 rounded-md border transition hover:scale-110 flex items-center justify-center ${
-                        docState.textColor === hex ? 'ring-2 ring-blue-500 shadow-sm' : 'border-slate-300'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                      title={hex}
-                    >
-                      {docState.textColor === hex && (
-                        <Check className={`w-3.5 h-3.5 ${hex === '#ffffff' || hex === '#cbd5e1' ? 'text-black' : 'text-white'}`} />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Custom Color Picker */}
-              <div className="pt-2 border-t flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-700">لون مخصص:</span>
-                <input
-                  type="color"
-                  value={docState.textColor || '#000000'}
-                  onChange={(e) => applyTextColor(e.target.value)}
-                  className="w-8 h-7 rounded cursor-pointer border border-slate-300 p-0"
-                  title="اختر أي لون مخصص"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Highlight Color Trigger 🖍️ */}
-        <div className="relative inline-flex items-center">
-          <div className="flex items-center h-[22px] gap-0.5">
-            <button
-              type="button"
-              onMouseDown={handleBtnMouseDown}
-              onClick={() => applyHighlightColor('#fef08a')}
-              className="px-1.5 h-full flex items-center gap-1 bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-semibold text-slate-800 transition cursor-pointer"
-              title="تمييز النص بالأصفر"
-            >
-              <Highlighter className="w-3.5 h-3.5 text-amber-600" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => toggleDropdown('highlight', e)}
-              className={`px-1 h-full rounded-md border home-ribbon-trigger transition cursor-pointer flex items-center justify-center ${
-                activeDropdown === 'highlight'
-                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-600'
-              }`}
-              title="ألوان تمييز النص (15 لوناً)"
-            >
-              <ChevronDown className="w-2.5 h-2.5" />
-            </button>
-          </div>
-
-          {/* Highlight Color Popover */}
-          {activeDropdown === 'highlight' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-64 space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-            >
-              <div className="font-bold text-slate-800 text-[11px] pb-1 border-b">ألوان تمييز النص (Highlighter):</div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {[
-                  { name: 'أصفر', hex: '#ffff00' },
-                  { name: 'أخضر', hex: '#00ff00' },
-                  { name: 'سماوي', hex: '#00ffff' },
-                  { name: 'وردي', hex: '#ff00ff' },
-                  { name: 'أزرق', hex: '#60a5fa' },
-                  { name: 'أحمر', hex: '#f87171' },
-                  { name: 'كحلي', hex: '#3b82f6' },
-                  { name: 'بترولي', hex: '#14b8a6' },
-                  { name: 'بنفسجي', hex: '#c084fc' },
-                  { name: 'رمادي', hex: '#cbd5e1' },
-                ].map((item) => (
-                  <button
-                    key={item.hex}
-                    type="button"
-                    onClick={() => applyHighlightColor(item.hex)}
-                    style={{ backgroundColor: item.hex }}
-                    className="h-7 rounded-md border border-slate-300 transition hover:scale-105"
-                    title={item.name}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => applyHighlightColor('transparent')}
-                className="w-full text-center py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-bold text-xs"
-              >
-                بلا لون تمييز ✕
-              </button>
-            </div>
-          )}
         </div>
 
       </div>
 
       <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
 
-      {/* ================= 3. التشكيل العربي والحركات (TASHKEEL GROUP) ================= */}
+      {/* ================= 3. التشكيل العربي ومعرض الخطوط (TASHKEEL & GALLERY) ================= */}
       <div className="relative inline-flex items-center shrink-0">
         <button
           type="button"
           onClick={(e) => toggleDropdown('tashkeel', e)}
-          className={`flex items-center gap-1.5 px-2.5 h-[28px] border rounded-lg text-[11px] font-semibold home-ribbon-trigger shadow-2xs transition cursor-pointer ${
+          className={`flex items-center gap-1.5 px-2.5 h-[36px] border rounded-lg text-[11.5px] font-semibold home-ribbon-trigger shadow-2xs transition cursor-pointer shrink-0 ${
             activeDropdown === 'tashkeel'
               ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
               : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
@@ -3898,7 +6618,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         >
           <span className="font-serif font-black text-amber-700 text-sm">َ ً ُ ّ</span>
           <span>التشكيل</span>
-          <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+          <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
         </button>
 
         {/* Tashkeel Popover */}
@@ -3953,65 +6673,141 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         )}
       </div>
 
+      {/* Quick Font Gallery Visual Button */}
+      <button
+        type="button"
+        onClick={onOpenFontGallery}
+        className="px-2.5 h-[36px] rounded-lg bg-[#eef3f9] hover:bg-amber-50 border border-slate-300/80 text-amber-800 text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer shrink-0 shadow-2xs"
+        title="معرض الخطوط العربية 🎨"
+      >
+        <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+        <span>معرض الخطوط</span>
+      </button>
+
+      <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
+
+      {/* Arabic Quick Cleanup & Numeral Unification (Row 1 — الأساسية أولاً) */}
+      <div data-home-unwrap="true" className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
+        <button
+          type="button"
+          onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+          onMouseDown={handleBtnMouseDown}
+          onClick={handleRemoveKashidaInScope}
+          className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-rose-50 hover:border-rose-300 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap"
+          title="إزالة أحرف الكشيدة والتطويل (ـ) من النطاق النشط (المحدد / الفقرة / المستند)"
+        >
+          <span>إزالة الكشيدة</span>
+        </button>
+
+        <button
+          type="button"
+          onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+          onMouseDown={handleBtnMouseDown}
+          onClick={handleCleanTashkeelInScope}
+          className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-amber-50 hover:border-amber-300 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap"
+          title="تنظيف وإزالة حركات التشكيل فقط مع الحفاظ على النص والتنسيق"
+        >
+          <span>تنظيف التشكيل</span>
+        </button>
+
+        <div className="relative inline-flex items-center shrink-0">
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => toggleDropdown('numeralUnify', e)}
+            className={`flex items-center gap-1 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold home-ribbon-trigger transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap ${
+              activeDropdown === 'numeralUnify'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+            }`}
+            title="توحيد الأرقام (عربية ٠١٢٣ أو إنجليزية 0123) مع الحفاظ على ترقيم البنود والمبالغ"
+          >
+            <Hash className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+            <span>توحيد الأرقام</span>
+            <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${activeDropdown === 'numeralUnify' ? 'rotate-180' : ''}`} />
+          </button>
+
+          {activeDropdown === 'numeralUnify' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); e.stopPropagation(); }}
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(280px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+              >
+                <div className="font-bold text-slate-900 dark:text-slate-100 text-[12px] pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <span>توحيد الأرقام</span>
+                  <span className="text-[10px] text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded border border-sky-200">يحفظ المبالغ والبنود</span>
+                </div>
+
+                {/* Scope selector */}
+                <div className="grid grid-cols-3 gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg text-[10.5px] font-bold">
+                  {(['selected', 'paragraph', 'wholeDoc'] as const).map((sc) => (
+                    <button
+                      key={sc}
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => setArabicToolScope(sc)}
+                      className={`py-1 rounded-md text-center whitespace-nowrap transition cursor-pointer ${
+                        arabicToolScope === sc ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-700 dark:text-slate-300 hover:text-blue-700'
+                      }`}
+                    >
+                      {sc === 'selected' ? 'المحدد' : sc === 'paragraph' ? 'الفقرة' : 'المستند'}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => handleUnifyNumerals('arabic', arabicToolScope)}
+                    className="py-2 px-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-[11.5px] flex flex-col items-center gap-0.5 transition cursor-pointer"
+                  >
+                    <span>أرقام عربية</span>
+                    <span className="font-mono text-[11px] opacity-85">٠١٢٣٤٥٦٧٨٩</span>
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => handleUnifyNumerals('western', arabicToolScope)}
+                    className="py-2 px-2 rounded-lg border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 font-bold text-[11.5px] flex flex-col items-center gap-0.5 transition cursor-pointer"
+                  >
+                    <span>أرقام إنجليزية</span>
+                    <span className="font-mono text-[11px] opacity-85">0123456789</span>
+                  </button>
+                </div>
+              </div>,
+              document.body
+            )}
+        </div>
+
+        {arabicToolToast && (
+          <span className="px-2 py-1 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-900 text-[10.5px] font-bold whitespace-nowrap shrink-0">
+            {arabicToolToast}
+          </span>
+        )}
       </div>
 
-      {/* السطر الثاني: الفقرة والمحاذاة، الأنماط السريعة، التحرير والبحث */}
+      </div>
+
+      {/* السطر الثاني: الأساسية ثانياً (المحاذاة، التباعد الموحد، كشيدة عربي) ثم القوائم والتنسيقات */}
       <div className="ribbon-scroll-row gap-1.5 px-1">
       {/* ================= 4. الفقرة والمحاذاة (PARAGRAPH & ALIGNMENT GROUP) ================= */}
-      <div className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
-        {/* Text Direction RTL / LTR Toggle */}
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => {
-            const nextDir = activeDirection === 'ltr' ? 'rtl' : 'ltr';
-            setActiveDirection(nextDir);
-            onUpdateDoc({ direction: nextDir });
-            const editors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
-            editors.forEach(editor => {
-              editor.dir = nextDir;
-              editor.style.direction = nextDir;
-              editor.style.textAlign = nextDir === 'rtl' ? 'right' : 'left';
-              normalizeEditorListsDirection(editor, nextDir, { forceDir: true });
-            });
-            onUpdateDoc({ direction: nextDir, textAlign: nextDir === 'rtl' ? 'right' : 'left', contentHtml: getFullDocHtml() });
-          }}
-          className={`px-2 h-full rounded-md border flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer ${
-            activeDirection === 'ltr'
-              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-          }`}
-          title={`اتجاه النص: ${activeDirection === 'ltr' ? 'يسار ليمين (LTR)' : 'يمين ليسار (RTL)'}`}
-        >
-          <ArrowRightLeft className="w-3.5 h-3.5 text-sky-700" />
-          <span>{activeDirection === 'ltr' ? 'LTR' : 'RTL'}</span>
-        </button>
-
-        <div className="w-px h-3.5 bg-sky-300/55 mx-0.5" />
-
-        {/* Indents */}
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => handleIndent('outdent')}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
-          title="تقليل المسافة البادئة (Outdent)"
-        >
-          <Outdent className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => handleIndent('indent')}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
-          title="زيادة المسافة البادئة (Indent)"
-        >
-          <Indent className="w-3.5 h-3.5" />
-        </button>
-
-        <div className="w-px h-3.5 bg-sky-300/55 mx-0.5" />
-
-        {/* Professional Smart Alignment & Arabic Kashida Toolbar (MS Word Style) */}
+      <div data-home-unwrap="true" className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
+        {/* Professional Smart Alignment, Unified Spacing Dropdown & Arabic Kashida Toolbar (MS Word Style) */}
         <AlignmentRibbon
           activeAlignment={activeAlign}
           activeKashida={kashidaLevel}
@@ -4030,26 +6826,266 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             });
             dispatchReflow();
           }}
+          afterAlignSlot={
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+              onMouseDown={handleBtnMouseDown}
+              onClick={(e) => toggleDropdown('spacing', e)}
+              aria-expanded={activeDropdown === 'spacing'}
+              aria-haspopup="dialog"
+              className={`home-ribbon-trigger px-2.5 h-[36px] rounded-lg border flex items-center gap-1.5 text-[11.5px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 shadow-2xs ${
+                activeDropdown === 'spacing' ||
+                showAdvancedSpacingSheet ||
+                activeCaretLetterSpacing.value !== 0 ||
+                activeCaretWordSpacing.value !== 0 ||
+                activeCaretLineSpacing !== 1.15 ||
+                activeCaretParagraphSpacingAfter !== 6 ||
+                activeCaretParagraphSpacingBefore !== 0
+                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+              }`}
+              title="التباعد الموحد (الحروف، السطور، الفقرات والإعدادات المتقدمة)"
+            >
+              <ArrowUpDown className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>التباعد</span>
+              <span className="font-mono text-[9.5px] bg-white/80 px-1 rounded border border-sky-200 text-sky-800">
+                {activeCaretLineSpacing}
+              </span>
+              <ChevronDown
+                className={`w-3 h-3 text-slate-500 shrink-0 transition-transform duration-150 ${
+                  activeDropdown === 'spacing' ? 'rotate-180 text-amber-700' : ''
+                }`}
+              />
+            </button>
+          }
         />
 
+        <div className="w-px h-4 bg-sky-300/55 mx-0.5 shrink-0" />
+
+        {/* Text Direction RTL / LTR Toggle */}
+        <button
+          type="button"
+          onMouseDown={handleBtnMouseDown}
+          onClick={() => {
+            const nextDir = activeDirection === 'ltr' ? 'rtl' : 'ltr';
+            setActiveDirection(nextDir);
+            onUpdateDoc({ direction: nextDir });
+            const editors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+            editors.forEach(editor => {
+              editor.dir = nextDir;
+              editor.style.direction = nextDir;
+              editor.style.textAlign = nextDir === 'rtl' ? 'right' : 'left';
+              normalizeEditorListsDirection(editor, nextDir, { forceDir: true });
+            });
+            onUpdateDoc({ direction: nextDir, textAlign: nextDir === 'rtl' ? 'right' : 'left', contentHtml: getFullDocHtml() });
+          }}
+          className={`px-2.5 h-[36px] rounded-lg border flex items-center gap-1.5 text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs ${
+            activeDirection === 'ltr'
+              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+          }`}
+          title={`اتجاه النص: ${activeDirection === 'ltr' ? 'يسار ليمين (LTR)' : 'يمين ليسار (RTL)'}`}
+        >
+          <ArrowRightLeft className="w-4 h-4 text-sky-700 shrink-0" />
+          <span>اتجاه: {activeDirection === 'ltr' ? 'LTR' : 'RTL'}</span>
+        </button>
+
+        {/* Orphan Heading Checker (فحص العناوين اليتيمة) */}
+        <div className="relative inline-flex items-center shrink-0">
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => {
+              const findings = scanOrphanHeadings();
+              if (activeDropdown === 'orphanCheck') {
+                setActiveDropdown(null);
+              } else {
+                toggleDropdown('orphanCheck', e);
+                if (findings.length === 0) {
+                  showArabicToolToast('لا توجد عناوين يتيمة في نهاية الصفحات ✓');
+                }
+              }
+            }}
+            className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold home-ribbon-trigger transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap ${
+              activeDropdown === 'orphanCheck'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : orphanCheckedOnce && orphanFindings.length > 0
+                ? 'bg-amber-50 hover:bg-amber-100 border-amber-400 text-amber-950'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+            }`}
+            title="فحص وضبط العناوين الفرعية اليتيمة (مثل ثانياً/ثالثاً) في نهاية صفحات A4"
+          >
+            <AlertTriangle className={`w-4 h-4 shrink-0 ${orphanCheckedOnce && orphanFindings.length > 0 ? 'text-amber-600' : 'text-sky-700'}`} />
+            <span>فحص العناوين اليتيمة</span>
+            {orphanCheckedOnce && orphanFindings.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9.5px] font-mono font-bold leading-none">
+                {orphanFindings.length}
+              </span>
+            )}
+          </button>
+
+          {activeDropdown === 'orphanCheck' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); e.stopPropagation(); }}
+                onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-amber-300/95 p-3 z-[99999] w-[min(328px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-amber-950/10 text-right select-none"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+                  <span className="font-bold text-slate-900 dark:text-slate-100 text-[12px]">
+                    فحص العناوين اليتيمة
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => scanOrphanHeadings()}
+                      className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold cursor-pointer"
+                    >
+                      إعادة الفحص
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onClick={() => setActiveDropdown(null)}
+                      className="p-0.5 rounded hover:bg-slate-100 text-slate-500 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {orphanFindings.length === 0 ? (
+                  <div className="py-4 text-center space-y-1">
+                    <div className="text-emerald-700 font-bold text-[12px]">لا توجد عناوين يتيمة حالياً ✓</div>
+                    <div className="text-[10.5px] text-slate-500">جميع العناوين الفرعية متبوعة بمحتوى مناسب داخل صفحات A4.</div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1.5 max-h-[210px] overflow-y-auto">
+                      {orphanFindings.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2 rounded-lg border border-amber-200 bg-amber-50/70 space-y-1"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-amber-950 text-[11px] truncate">{item.text}</span>
+                            <span className="text-[10px] font-bold text-amber-800 bg-white px-1.5 py-0.5 rounded border border-amber-200 shrink-0">
+                              صفحة {item.pageNumber}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-slate-600">{item.reason}</div>
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                              onMouseDown={handleBtnMouseDown}
+                              onClick={() => {
+                                item.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                const prevOutline = item.el.style.outline;
+                                item.el.style.outline = '2px solid #f59e0b';
+                                setTimeout(() => { item.el.style.outline = prevOutline; }, 1600);
+                              }}
+                              className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-[10.5px] font-bold cursor-pointer"
+                            >
+                              انتقال
+                            </button>
+                            <button
+                              type="button"
+                              onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                              onMouseDown={handleBtnMouseDown}
+                              onClick={() => fixOrphanHeadingElements([item.el])}
+                              className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10.5px] font-bold cursor-pointer"
+                            >
+                              نقل للصفحة التالية
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => fixOrphanHeadingElements(orphanFindings.map((f) => f.el))}
+                      className="w-full py-2 rounded-lg bg-gradient-to-b from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold text-[11.5px] cursor-pointer shadow-2xs"
+                    >
+                      ضبط الكل تلقائياً ({orphanFindings.length})
+                    </button>
+                  </>
+                )}
+              </div>,
+              document.body
+            )}
+        </div>
+
+        {/* PDF Parity Preview Button (مطابقة PDF) */}
+        <button
+          type="button"
+          onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+          onMouseDown={handleBtnMouseDown}
+          onClick={() => void handleOpenPdfParityPreview()}
+          className="px-2.5 h-[36px] bg-gradient-to-b from-sky-50 to-indigo-50 hover:from-sky-100 hover:to-indigo-100 border border-sky-300 rounded-lg text-[11.5px] font-bold text-sky-900 transition cursor-pointer flex items-center gap-1.5 shrink-0 shadow-2xs whitespace-nowrap"
+          title="فتح معاينة مطابقة PDF المبنية على نفس العقدة المرجعية A4 (210mm × 297mm) بعد تحميل الخطوط"
+        >
+          <FileCheck2 className="w-4 h-4 text-sky-700 shrink-0" />
+          <span>مطابقة PDF</span>
+        </button>
+
+        {/* Indents */}
+        <button
+          type="button"
+          onMouseDown={handleBtnMouseDown}
+          onClick={() => handleIndent('indent')}
+          className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 shadow-2xs"
+          title="زيادة المسافة البادئة (Indent)"
+        >
+          <Indent className="w-4 h-4 shrink-0" />
+          <span>زيادة البادئة</span>
+        </button>
+        <button
+          type="button"
+          onMouseDown={handleBtnMouseDown}
+          onClick={() => handleIndent('outdent')}
+          className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 shadow-2xs"
+          title="تقليل المسافة البادئة (Outdent)"
+        >
+          <Outdent className="w-4 h-4 shrink-0" />
+          <span>إنقاص البادئة</span>
+        </button>
+
+        <div className="w-px h-4 bg-sky-300/55 mx-0.5 shrink-0" />
+
         {/* First Line Indent Dropdown Tool (المسافة البادئة للسطر الأول) */}
-        <div className="relative inline-flex items-center h-full">
+        <div className="relative inline-flex items-center shrink-0">
           <button
             type="button"
             onClick={(e) => toggleDropdown('firstLineIndent', e)}
-            className={`flex items-center gap-1 px-2 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer home-ribbon-trigger ${
+            className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition cursor-pointer home-ribbon-trigger shrink-0 shadow-2xs ${
               activeDropdown === 'firstLineIndent' || (docState.firstLineIndent ?? 0) > 0
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
             title="تطبيق المسافة البادئة للسطر الأول للفقرة (First Line Indent)"
           >
-            <Indent className="w-3.5 h-3.5 text-sky-700" />
-            <span className="hidden md:inline">بداية السطر</span>
+            <Indent className="w-4 h-4 text-sky-700 shrink-0" />
+            <span>بداية السطر</span>
             <span className="text-[10px] text-sky-800 font-mono bg-white/80 px-1 rounded border border-sky-200">
               {docState.firstLineIndent ? `${docState.firstLineIndent}cm` : '0'}
             </span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
           </button>
 
           {activeDropdown === 'firstLineIndent' && (
@@ -4091,436 +7127,160 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           )}
         </div>
 
-        <div className="w-px h-3.5 bg-sky-300/55" />
+        <div className="w-px h-4 bg-sky-300/55 shrink-0" />
 
-        {/* Line Spacing Selector */}
-        <div className="flex items-center gap-1 h-full">
+        {/* Enhanced Multi-Bullet Split Button + Library Portal Popover */}
+        <div className="relative inline-flex items-center gap-0.5 shrink-0">
           <button
             type="button"
-            onClick={(e) => toggleDropdown('lineSpacing', e)}
-            className={`px-2 h-full rounded-md border flex items-center gap-0.5 text-[11px] font-semibold transition cursor-pointer ${
-              activeDropdown === 'lineSpacing'
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => {
+              handleToggleBullets();
+            }}
+            aria-pressed={isBulletsActive}
+            className={`px-2.5 h-[36px] border rounded-lg flex items-center justify-center gap-1.5 text-[11.5px] font-semibold cursor-pointer transition shrink-0 shadow-2xs ${
+              isBulletsActive
                 ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
-            title="تباعد الأسطر والفقرات"
+            title="تعداد نقطي"
           >
-            <span>تباعد</span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
-          </button>
-
-          {activeDropdown === 'lineSpacing' && (() => {
-            const handleLineSpacingChange = (spacingValue: number) => {
-              const allSelected = isAllDocSelected();
-              restoreSelection();
-              const sel = window.getSelection();
-              const effectiveRange =
-                sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current || null;
-              const hasSelection = Boolean(effectiveRange && !effectiveRange.collapsed);
-              const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
-
-              if (!allSelected && hasSelection && effectiveRange) {
-                const targetBlocks = getIntersectingBlocks(effectiveRange, allEditors);
-                if (targetBlocks.length > 0) {
-                  targetBlocks.forEach((blk) => {
-                    blk.style.lineHeight = `${spacingValue}`;
-                    blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
-                      if (child.style && child.style.lineHeight) {
-                        child.style.lineHeight = '';
-                      }
-                    });
-                  });
-                }
-                onUpdateDoc({ contentHtml: getFullDocHtml() });
-              } else {
-                allEditors.forEach((ed) => {
-                  ed.style.lineHeight = `${spacingValue}`;
-                  ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th').forEach((el) => {
-                    if (el.style && el.style.lineHeight) {
-                      el.style.lineHeight = '';
-                    }
-                  });
-                });
-                onUpdateDoc({
-                  lineSpacing: spacingValue,
-                  contentHtml: getFullDocHtml(),
-                });
-              }
-
-              dispatchReflow();
-              setActiveDropdown(null);
-            };
-
-            return (
-              <div
-                style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-                className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2 z-[9999] w-48 space-y-0.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5 select-none"
-                dir="rtl"
+            {isBulletsActive && activeBulletChar && activeBulletChar !== '•' ? (
+              <span
+                className="text-[13px] leading-none shrink-0"
+                style={{ fontFamily: '"Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif' }}
               >
-                <div className="text-[11px] font-bold text-slate-700 pb-1 mb-1 border-b border-slate-200">
-                  تباعد الأسطر:
-                </div>
-                <div className="space-y-0.5">
-                  {[
-                    { label: '1.0 سطر', val: 1.0 },
-                    { label: '1.15 سطر (قياسي)', val: 1.15 },
-                    { label: '1.5 سطر', val: 1.5 },
-                    { label: '2.0 سطر (مزدوج)', val: 2.0 },
-                    { label: '2.5 سطر', val: 2.5 },
-                    { label: '3.0 سطر', val: 3.0 },
-                  ].map((item) => {
-                    const isSelected = docState?.lineSpacing === item.val;
-                    return (
-                      <button
-                        key={item.val}
-                        type="button"
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => handleLineSpacingChange(item.val)}
-                        className={`w-full text-right px-2.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center justify-between cursor-pointer ${
-                          isSelected
-                            ? 'bg-gradient-to-b from-amber-100 to-orange-100 text-amber-950 border border-amber-400 shadow-2xs'
-                            : 'hover:bg-sky-50 text-slate-700 hover:text-sky-800'
-                        }`}
-                      >
-                        <span>{item.label}</span>
-                        <span className="font-mono text-[10px] opacity-80">{item.val}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-
-        <div className="w-px h-3.5 bg-sky-300/55" />
-
-        {/* Word Spacing (تباعد الكلمات) */}
-        <div className="relative inline-flex items-center h-full">
+                {activeBulletChar}
+              </span>
+            ) : (
+              <List className="w-4 h-4 shrink-0" />
+            )}
+            <span>تعداد نقطي</span>
+          </button>
           <button
             type="button"
+            data-ribbon-chevron-btn="true"
             onMouseDown={handleBtnMouseDown}
-            onClick={(e) => toggleDropdown('wordSpacing', e)}
-            className={`px-2 h-full rounded-md border flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer home-ribbon-trigger whitespace-nowrap ${
-              activeDropdown === 'wordSpacing' || activeCaretWordSpacing.value !== 0
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+            onClick={(e) => toggleDropdown('bulletStyles', e)}
+            className={`px-1.5 h-[36px] rounded-lg border home-ribbon-trigger transition cursor-pointer flex items-center justify-center shrink-0 shadow-2xs ${
+              activeDropdown === 'bulletStyles' || isBulletsActive
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-700'
             }`}
-            title="تباعد الكلمات (Word Spacing)"
+            title="مكتبة أنماط التعداد النقطي"
           >
-            <span>تباعد الكلمات</span>
-            <span className="font-mono text-[9.5px] bg-white/80 px-1 rounded border border-sky-200 text-sky-800">
-              {activeCaretWordSpacing.value === 0 ? '0' : `${activeCaretWordSpacing.value}${activeCaretWordSpacing.unit}`}
-            </span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${activeDropdown === 'bulletStyles' ? 'rotate-180' : ''}`} />
           </button>
 
-          {activeDropdown === 'wordSpacing' && (
-            <div
-              style={{
-                ...(dropdownCoords.top !== undefined
-                  ? { top: dropdownCoords.top, maxHeight: '76vh', overflowY: 'auto' }
-                  : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
-                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 284)),
-              }}
-              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[274px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-              dir="rtl"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                <span className="font-bold text-slate-800 text-[11px]">تباعد الكلمات</span>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => applyTypographySpacing('wordSpacing', 0, activeCaretWordSpacing.unit, wordSpacingScope)}
-                  className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
-                >
-                  إعادة تعيين (0)
-                </button>
-              </div>
+          {activeDropdown === 'bulletStyles' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onMouseDown={(e) => e.preventDefault()}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-2xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(316px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+              >
+                <div className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <List className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                    <span className="whitespace-nowrap">مكتبة التعداد النقطي</span>
+                  </div>
+                  {isBulletsActive && (
+                    <span className="text-[9.5px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold whitespace-nowrap">
+                      نشط {activeBulletChar}
+                    </span>
+                  )}
+                </div>
 
-              <div className="grid grid-cols-3 gap-1 bg-slate-100 p-0.5 rounded-lg text-[9.5px] font-bold">
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => setWordSpacingScope('selected')}
-                  className={`py-0.5 rounded text-center cursor-pointer ${wordSpacingScope === 'selected' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
-                >
-                  المحدد
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => setWordSpacingScope('paragraph')}
-                  className={`py-0.5 rounded text-center cursor-pointer ${wordSpacingScope === 'paragraph' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
-                >
-                  الفقرة
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => setWordSpacingScope('wholeDoc')}
-                  className={`py-0.5 rounded text-center cursor-pointer ${wordSpacingScope === 'wholeDoc' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
-                >
-                  المستند
-                </button>
-              </div>
+                {/* Recently Used Bullets Row */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold text-slate-500 whitespace-nowrap">المستخدمة مؤخراً</div>
+                  <div className="grid grid-cols-7 gap-1">
+                    {recentBullets.map((bChar) => {
+                      const isActive = isBulletsActive && activeBulletChar === bChar;
+                      return (
+                        <button
+                          key={`recent-bullet-${bChar}`}
+                          type="button"
+                          onMouseDown={handleBtnMouseDown}
+                          onClick={() => applyBulletStyle(bChar)}
+                          className={`h-8 rounded-lg border flex items-center justify-center text-[15px] leading-none transition cursor-pointer ${
+                            isActive
+                              ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400/70 scale-105'
+                              : 'bg-slate-50 border-slate-200 hover:bg-sky-50 hover:border-sky-300'
+                          }`}
+                          style={{ fontFamily: '"Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif' }}
+                          title={bChar}
+                        >
+                          {bChar}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onMouseDown={handleBtnMouseDown}
-                  onClick={() => {
-                    const step = activeCaretWordSpacing.unit === 'em' ? 0.05 : 1;
-                    applyTypographySpacing('wordSpacing', Math.max(-4, activeCaretWordSpacing.value - step), activeCaretWordSpacing.unit, wordSpacingScope);
-                  }}
-                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
-                >
-                  −
-                </button>
-                <input
-                  type="number"
-                  step={activeCaretWordSpacing.unit === 'em' ? 0.05 : 0.5}
-                  min={-4}
-                  max={40}
-                  value={activeCaretWordSpacing.value}
-                  onChange={(e) => {
-                    const n = parseFloat(e.target.value);
-                    if (Number.isFinite(n)) {
-                      applyTypographySpacing('wordSpacing', Math.max(-4, Math.min(40, n)), activeCaretWordSpacing.unit, wordSpacingScope);
-                    }
-                  }}
-                  className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded px-1 py-1 bg-white"
-                />
-                <button
-                  type="button"
-                  onMouseDown={handleBtnMouseDown}
-                  onClick={() => {
-                    const step = activeCaretWordSpacing.unit === 'em' ? 0.05 : 1;
-                    applyTypographySpacing('wordSpacing', Math.min(40, activeCaretWordSpacing.value + step), activeCaretWordSpacing.unit, wordSpacingScope);
-                  }}
-                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
-                >
-                  +
-                </button>
-                <select
-                  value={activeCaretWordSpacing.unit}
-                  onChange={(e) => {
-                    const nextUnit = e.target.value as 'px' | 'em' | 'pt';
-                    applyTypographySpacing('wordSpacing', activeCaretWordSpacing.value, nextUnit, wordSpacingScope);
-                  }}
-                  className="border border-slate-300 rounded px-1 py-1 text-[10.5px] font-bold bg-white cursor-pointer"
-                >
-                  <option value="px">px</option>
-                  <option value="pt">pt</option>
-                  <option value="em">em</option>
-                </select>
-              </div>
+                {/* Complete 21-Bullet Categorized Library (3 rows x 7 cols) */}
+                <div className="space-y-2 pt-1.5 border-t border-slate-200 dark:border-slate-700">
+                  {BULLET_STYLE_GROUPS.map((group) => (
+                    <div key={group.title} className="space-y-1">
+                      <div className="text-[10px] font-bold text-slate-500 whitespace-nowrap">{group.title}</div>
+                      <div className="grid grid-cols-7 gap-1.5 p-1.5 bg-slate-50 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700">
+                        {group.items.map((opt) => {
+                          const isActive = isBulletsActive && activeBulletChar === opt.char;
+                          return (
+                            <button
+                              key={`bullet-${opt.char}-${opt.label}`}
+                              type="button"
+                              onMouseDown={handleBtnMouseDown}
+                              onClick={() => applyBulletStyle(opt.char)}
+                              className={`h-9 rounded-lg border flex items-center justify-center text-[16px] leading-none transition hover:scale-105 cursor-pointer ${
+                                isActive
+                                  ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400/80 shadow-xs scale-105 z-10'
+                                  : 'bg-white border-slate-200 hover:bg-sky-50 hover:border-sky-400 text-slate-900'
+                              }`}
+                              style={{ fontFamily: '"Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif' }}
+                              title={opt.label}
+                              aria-label={opt.label}
+                            >
+                              {opt.char}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
 
-              <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-100">
-                {[
-                  { label: 'عادي (0)', val: 0, unit: 'px' as const },
-                  { label: 'متوسط (2px)', val: 2, unit: 'px' as const },
-                  { label: 'مريح (4px)', val: 4, unit: 'px' as const },
-                  { label: 'واسع (6px)', val: 6, unit: 'px' as const },
-                  { label: '0.15em', val: 0.15, unit: 'em' as const },
-                  { label: '0.3em', val: 0.3, unit: 'em' as const },
-                ].map((preset) => (
+                {/* Standalone Clear Bullet Row */}
+                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700">
                   <button
-                    key={preset.label}
                     type="button"
                     onMouseDown={handleBtnMouseDown}
-                    onClick={() => applyTypographySpacing('wordSpacing', preset.val, preset.unit, wordSpacingScope)}
-                    className={`py-1 px-1 rounded border text-[9.5px] font-bold cursor-pointer transition ${
-                      activeCaretWordSpacing.value === preset.val && activeCaretWordSpacing.unit === preset.unit
-                        ? 'bg-amber-100 border-amber-400 text-amber-950'
-                        : 'bg-slate-50 border-slate-200 hover:bg-sky-50 text-slate-700'
+                    onClick={() => applyBulletStyle('none')}
+                    className={`w-full py-1.5 px-2.5 rounded-lg border font-bold text-[11.5px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                      !isBulletsActive
+                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                        : 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700'
                     }`}
                   >
-                    {preset.label}
+                    <span>بلا تنقيط</span>
+                    <span aria-hidden="true">✕</span>
                   </button>
-                ))}
-              </div>
-
-              {renderLineFitSection(wordSpacingScope)}
-            </div>
-          )}
+                </div>
+              </div>,
+              document.body
+            )}
         </div>
 
-        {/* Letter Spacing (تباعد الأحرف) */}
-        <div className="relative inline-flex items-center h-full">
-          <button
-            type="button"
-            onMouseDown={handleBtnMouseDown}
-            onClick={(e) => toggleDropdown('letterSpacing', e)}
-            className={`px-2 h-full rounded-md border flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer home-ribbon-trigger whitespace-nowrap ${
-              activeDropdown === 'letterSpacing' || activeCaretLetterSpacing.value !== 0
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-            }`}
-            title="تباعد الأحرف (Letter Spacing) — افتراضي 0 لحفظ اتصال الحروف العربية"
-          >
-            <span>تباعد الأحرف</span>
-            <span className="font-mono text-[9.5px] bg-white/80 px-1 rounded border border-sky-200 text-sky-800">
-              {activeCaretLetterSpacing.value === 0 ? '0' : `${activeCaretLetterSpacing.value}${activeCaretLetterSpacing.unit}`}
-            </span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
-          </button>
-
-          {activeDropdown === 'letterSpacing' && (
-            <div
-              style={{
-                ...(dropdownCoords.top !== undefined
-                  ? { top: dropdownCoords.top, maxHeight: '76vh', overflowY: 'auto' }
-                  : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }),
-                right: Math.min(Math.max(8, dropdownCoords.right), Math.max(8, window.innerWidth - 284)),
-              }}
-              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-[274px] space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-              dir="rtl"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                <span className="font-bold text-slate-800 text-[11px]">تباعد الأحرف</span>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => applyTypographySpacing('letterSpacing', 0, activeCaretLetterSpacing.unit, letterSpacingScope)}
-                  className="text-[10px] font-bold text-sky-700 hover:underline cursor-pointer"
-                >
-                  افتراضي (0 متصل)
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-1 bg-slate-100 p-0.5 rounded-lg text-[9.5px] font-bold">
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => setLetterSpacingScope('selected')}
-                  className={`py-0.5 rounded text-center cursor-pointer ${letterSpacingScope === 'selected' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
-                >
-                  المحدد
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => setLetterSpacingScope('paragraph')}
-                  className={`py-0.5 rounded text-center cursor-pointer ${letterSpacingScope === 'paragraph' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
-                >
-                  الفقرة
-                </button>
-                <button
-                  type="button"
-                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
-                  onClick={() => setLetterSpacingScope('wholeDoc')}
-                  className={`py-0.5 rounded text-center cursor-pointer ${letterSpacingScope === 'wholeDoc' ? 'bg-blue-600 text-white' : 'text-slate-600'}`}
-                >
-                  المستند
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onMouseDown={handleBtnMouseDown}
-                  onClick={() => {
-                    const step = activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.5;
-                    applyTypographySpacing('letterSpacing', Math.max(-2, activeCaretLetterSpacing.value - step), activeCaretLetterSpacing.unit, letterSpacingScope);
-                  }}
-                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
-                >
-                  −
-                </button>
-                <input
-                  type="number"
-                  step={activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.25}
-                  min={-2}
-                  max={20}
-                  value={activeCaretLetterSpacing.value}
-                  onChange={(e) => {
-                    const n = parseFloat(e.target.value);
-                    if (Number.isFinite(n)) {
-                      applyTypographySpacing('letterSpacing', Math.max(-2, Math.min(20, n)), activeCaretLetterSpacing.unit, letterSpacingScope);
-                    }
-                  }}
-                  className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded px-1 py-1 bg-white"
-                />
-                <button
-                  type="button"
-                  onMouseDown={handleBtnMouseDown}
-                  onClick={() => {
-                    const step = activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.5;
-                    applyTypographySpacing('letterSpacing', Math.min(20, activeCaretLetterSpacing.value + step), activeCaretLetterSpacing.unit, letterSpacingScope);
-                  }}
-                  className="px-2 py-1 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 font-black cursor-pointer"
-                >
-                  +
-                </button>
-                <select
-                  value={activeCaretLetterSpacing.unit}
-                  onChange={(e) => {
-                    const nextUnit = e.target.value === 'em' ? 'em' : 'px';
-                    applyTypographySpacing('letterSpacing', activeCaretLetterSpacing.value, nextUnit, letterSpacingScope);
-                  }}
-                  className="border border-slate-300 rounded px-1 py-1 text-[10.5px] font-bold bg-white cursor-pointer"
-                >
-                  <option value="px">px</option>
-                  <option value="em">em</option>
-                </select>
-              </div>
-
-              <div className="text-[9.5px] text-amber-800 bg-amber-50/80 border border-amber-200/70 rounded px-1.5 py-1 leading-snug">
-                القيمة 0 تحفظ اتصال الحروف العربية؛ التباعد الموجب يُنصح به للنصوص اللاتينية أو العناوين المتفرقة.
-              </div>
-
-              <div className="grid grid-cols-3 gap-1 pt-1 border-t border-slate-100">
-                {[
-                  { label: 'متصل (0)', val: 0, unit: 'px' as const },
-                  { label: '0.5px', val: 0.5, unit: 'px' as const },
-                  { label: '1px', val: 1, unit: 'px' as const },
-                  { label: '2px', val: 2, unit: 'px' as const },
-                  { label: '0.05em', val: 0.05, unit: 'em' as const },
-                  { label: '0.1em', val: 0.1, unit: 'em' as const },
-                ].map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onMouseDown={handleBtnMouseDown}
-                    onClick={() => applyTypographySpacing('letterSpacing', preset.val, preset.unit, letterSpacingScope)}
-                    className={`py-1 px-1 rounded border text-[9.5px] font-bold cursor-pointer transition ${
-                      activeCaretLetterSpacing.value === preset.val && activeCaretLetterSpacing.unit === preset.unit
-                        ? 'bg-amber-100 border-amber-400 text-amber-950'
-                        : 'bg-slate-50 border-slate-200 hover:bg-sky-50 text-slate-700'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-
-              {renderLineFitSection(letterSpacingScope)}
-            </div>
-          )}
-        </div>
-
-        <div className="w-px h-3.5 bg-sky-300/55" />
-
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => {
-            handleToggleBullets();
-          }}
-          aria-pressed={isBulletsActive}
-          className={`px-1.5 h-full border rounded-md flex items-center justify-center cursor-pointer transition ${
-            isBulletsActive
-              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 shadow-2xs'
-              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-          }`}
-          title="تعداد نقطي"
-        >
-          <List className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Enhanced Paragraph Numbering Split Button + Library Popover */}
-        <div className="relative inline-flex items-center h-full gap-0.5">
+        {/* Enhanced Paragraph Numbering Split Button + Library Portal Popover */}
+        <div className="relative inline-flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
@@ -4528,277 +7288,616 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
               handleFormat('insertOrderedList');
               setIsOrderedListActive((prev) => !prev);
             }}
-            className={`px-1.5 h-full rounded-md border transition cursor-pointer flex items-center justify-center ${
+            className={`px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0 shadow-2xs ${
               isOrderedListActive
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
             title="ترقيم الفقرات (قائمة رقمية)"
           >
-            <ListOrdered className="w-3.5 h-3.5" />
+            <ListOrdered className="w-4 h-4 shrink-0" />
+            <span>ترقيم</span>
           </button>
           <button
             type="button"
+            data-ribbon-chevron-btn="true"
             onMouseDown={handleBtnMouseDown}
             onClick={(e) => toggleDropdown('numberingStyles', e)}
-            className={`px-1 h-full rounded-md border transition cursor-pointer flex items-center justify-center ${
+            className={`px-1.5 h-[36px] rounded-lg border home-ribbon-trigger transition cursor-pointer flex items-center justify-center shrink-0 shadow-2xs ${
               activeDropdown === 'numberingStyles' || isOrderedListActive
                 ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-600'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-700'
             }`}
             title="مكتبة أنماط ترقيم الفقرات"
           >
-            <ChevronDown className="w-2.5 h-2.5" />
+            <ChevronDown className={`w-3 h-3 shrink-0 transition-transform ${activeDropdown === 'numberingStyles' ? 'rotate-180' : ''}`} />
           </button>
 
-          {activeDropdown === 'numberingStyles' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/95 backdrop-blur-md rounded-2xl shadow-[0_16px_40px_-8px_rgba(15,23,42,0.22),0_4px_16px_-2px_rgba(2,132,199,0.14)] border border-sky-200/90 p-3 z-[9999] w-72 space-y-2.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5 text-right"
-            >
-              <div className="font-bold text-slate-900 text-[11.5px] pb-1.5 border-b border-slate-100 flex items-center justify-between">
-                <span>مكتبة الترقيم (Numbering Library)</span>
-                {isOrderedListActive && (
-                  <span className="text-[9.5px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold">نشط</span>
-                )}
-              </div>
+          {activeDropdown === 'numberingStyles' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onMouseDown={(e) => e.preventDefault()}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-2xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(308px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+              >
+                <div className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] pb-1.5 border-b border-slate-200 flex items-center justify-between">
+                  <span>مكتبة الترقيم (Numbering Library)</span>
+                  {isOrderedListActive && (
+                    <span className="text-[9.5px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold">نشط</span>
+                  )}
+                </div>
 
-              {/* Recently Used Section */}
-              <div className="space-y-1">
-                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">التنسيقات الرقمية المستخدمة مؤخراً</div>
-                <div className="grid grid-cols-3 gap-1">
+                {/* Recently Used Section */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-bold text-slate-500">التنسيقات الرقمية المستخدمة مؤخراً</div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[
+                      { id: 'decimal', title: '1. 2. 3.', preview: '1. 2. 3.' },
+                      { id: 'arabic-indic', title: '١. ٢. ٣.', preview: '١. ٢. ٣.' },
+                      { id: 'legal-ordinal', title: 'أولاً: ثانياً', preview: 'أولاً: ثانياً' },
+                    ].map((opt) => (
+                      <button
+                        key={`recent-${opt.id}`}
+                        type="button"
+                        onMouseDown={handleBtnMouseDown}
+                        onClick={() => applyNumberingStyle(opt.id)}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-sky-50 text-slate-700 font-mono text-[10.5px] text-center cursor-pointer transition whitespace-nowrap"
+                      >
+                        {opt.preview}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="text-[10px] font-bold text-slate-500 pt-1 border-t border-slate-200">مكتبة الترقيم الشاملة</div>
+                <div className="grid grid-cols-3 gap-1.5">
                   {[
                     { id: 'decimal', title: '1. 2. 3.', preview: '1. 2. 3.' },
+                    { id: 'decimal-parentheses', title: '(1) (2) (3)', preview: '(1) (2) (3)' },
+                    { id: 'decimal-comma', title: '1, 2, 3', preview: '1, 2, 3' },
                     { id: 'arabic-indic', title: '١. ٢. ٣.', preview: '١. ٢. ٣.' },
-                    { id: 'legal-ordinal', title: 'أولاً: ثانياً', preview: 'أولاً: ثانياً' },
+                    { id: 'arabic-abjad', title: 'أ، ب، ج', preview: 'أ، ب، ج' },
+                    { id: 'upper-roman', title: 'I, II, III', preview: 'I. II. III.' },
+                    { id: 'lower-roman', title: 'i, ii, iii', preview: 'i. ii. iii.' },
+                    { id: 'upper-alpha', title: 'A. B. C.', preview: 'A. B. C.' },
+                    { id: 'none', title: 'بلا ترقيم', preview: 'إزالة' },
                   ].map((opt) => (
                     <button
-                      key={`recent-${opt.id}`}
+                      key={opt.id}
                       type="button"
                       onMouseDown={handleBtnMouseDown}
                       onClick={() => applyNumberingStyle(opt.id)}
-                      className="p-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-sky-50 text-slate-700 font-mono text-[10.5px] text-center cursor-pointer transition"
+                      className={`p-1.5 rounded-xl border text-center transition flex flex-col gap-0.5 cursor-pointer ${
+                        activeNumberingStyle === opt.id && isOrderedListActive
+                          ? 'bg-amber-100 border-amber-400 text-amber-950 font-bold ring-1 ring-amber-300'
+                          : 'bg-slate-50 border-slate-200 hover:bg-sky-50 hover:border-sky-300 text-slate-800'
+                      }`}
                     >
-                      {opt.preview}
+                      <span className="font-mono text-[10.5px] font-bold text-sky-800 whitespace-nowrap">{opt.preview}</span>
+                      <span className="text-[9.5px] text-slate-500 truncate">{opt.title}</span>
                     </button>
                   ))}
                 </div>
-              </div>
 
-              <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider pt-1 border-t border-slate-100">مكتبة الترقيم الشاملة</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {[
-                  { id: 'decimal', title: '1. 2. 3.', preview: '1. 2. 3.' },
-                  { id: 'decimal-parentheses', title: '(1) (2) (3)', preview: '(1) (2) (3)' },
-                  { id: 'decimal-comma', title: '1, 2, 3', preview: '1, 2, 3' },
-                  { id: 'arabic-indic', title: '١. ٢. ٣.', preview: '١. ٢. ٣.' },
-                  { id: 'arabic-abjad', title: 'أ، ب، ج', preview: 'أ، ب، ج' },
-                  { id: 'upper-roman', title: 'I, II, III', preview: 'I. II. III.' },
-                  { id: 'lower-roman', title: 'i, ii, iii', preview: 'i. ii. iii.' },
-                  { id: 'upper-alpha', title: 'A. B. C.', preview: 'A. B. C.' },
-                  { id: 'none', title: 'بلا ترقيم', preview: 'إزالة' },
-                ].map((opt) => (
+                <div className="pt-2 border-t border-slate-200 space-y-1.5">
                   <button
-                    key={opt.id}
                     type="button"
                     onMouseDown={handleBtnMouseDown}
-                    onClick={() => applyNumberingStyle(opt.id)}
-                    className={`p-1.5 rounded-xl border text-center transition flex flex-col gap-0.5 cursor-pointer ${
-                      activeNumberingStyle === opt.id && isOrderedListActive
-                        ? 'bg-amber-100 border-amber-400 text-amber-950 font-bold ring-1 ring-amber-300'
-                        : 'bg-slate-50 border-slate-200 hover:bg-sky-50 hover:border-sky-300 text-slate-800'
-                    }`}
-                  >
-                    <span className="font-mono text-[11px] font-bold text-sky-800">{opt.preview}</span>
-                    <span className="text-[9.5px] text-slate-500 truncate">{opt.title}</span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                <button
-                  type="button"
-                  onMouseDown={handleBtnMouseDown}
-                  onClick={() => {
-                    try {
-                      const activeEditor = document.querySelector('[data-word-target="body"]:focus') || document.querySelector('[data-word-target="body"]');
-                      const table = activeEditor?.querySelector('table') || document.querySelector('table');
-                      if (table) {
-                        const rows = Array.from(table.querySelectorAll('tr'));
-                        let count = 1;
-                        for (const row of rows) {
-                          const firstCell = row.querySelector('th, td');
-                          if (firstCell) {
-                            if (firstCell.tagName === 'TH' && count === 1) {
-                              count++;
-                              continue;
+                    onClick={() => {
+                      try {
+                        const activeEditor = document.querySelector('[data-word-target="body"]:focus') || document.querySelector('[data-word-target="body"]');
+                        const table = activeEditor?.querySelector('table') || document.querySelector('table');
+                        if (table) {
+                          const rows = Array.from(table.querySelectorAll('tr'));
+                          let count = 1;
+                          for (const row of rows) {
+                            const firstCell = row.querySelector('th, td');
+                            if (firstCell) {
+                              if (firstCell.tagName === 'TH' && count === 1) {
+                                count++;
+                                continue;
+                              }
+                              firstCell.textContent = String(count++);
                             }
-                            firstCell.textContent = String(count++);
                           }
+                          setActiveDropdown(null);
                         }
-                        setActiveDropdown(null);
-                      }
-                    } catch {}
-                  }}
-                  className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-[11px] shadow-xs transition cursor-pointer text-center"
-                >
-                  🔢 ترقيم تلقائي لصفوف الجدول المدرج
-                </button>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onMouseDown={handleBtnMouseDown}
-                    onClick={() => applyNumberingStyle('restart')}
-                    className="flex-1 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-[10px] transition cursor-pointer"
+                      } catch {}
+                    }}
+                    className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-[11px] shadow-xs transition cursor-pointer text-center"
                   >
-                    إعادة الترقيم من 1
+                    🔢 ترقيم تلقائي لصفوف الجدول المدرج
                   </button>
-                  <button
-                    type="button"
-                    onMouseDown={handleBtnMouseDown}
-                    onClick={() => applyNumberingStyle('none')}
-                    className="flex-1 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg font-bold text-[10px] transition cursor-pointer"
-                  >
-                    بلا ترقيم ✕
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => applyNumberingStyle('restart')}
+                      className="flex-1 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-[10px] transition cursor-pointer"
+                    >
+                      إعادة الترقيم من 1
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => applyNumberingStyle('none')}
+                      className="flex-1 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg font-bold text-[10px] transition cursor-pointer"
+                    >
+                      بلا ترقيم ✕
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </div>
-          )}
+              </div>,
+              document.body
+            )}
         </div>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => handleIndent('outdent')}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
-          title="إنقاص المسافة البادئة"
-        >
-          <Outdent className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => handleIndent('indent')}
-          className="px-1.5 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-700 transition cursor-pointer flex items-center justify-center"
-          title="زيادة المسافة البادئة"
-        >
-          <Indent className="w-3.5 h-3.5" />
-        </button>
 
-        <div className="w-px h-3.5 bg-sky-300/55" />
+        <div className="w-px h-4 bg-sky-300/55 shrink-0" />
 
-        {/* Paragraph Shading Trigger */}
-        <div className="relative inline-flex items-center h-full">
+        {/* Paragraph Shading Trigger + Portal Popover */}
+        <div className="relative inline-flex items-center shrink-0">
           <button
             type="button"
+            onMouseDown={handleBtnMouseDown}
             onClick={(e) => toggleDropdown('paragraphShading', e)}
-            className={`px-1.5 h-full rounded-md border flex items-center gap-0.5 transition cursor-pointer ${
-              activeDropdown === 'paragraphShading'
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
+            className={`px-2.5 h-[36px] rounded-lg border home-ribbon-trigger flex items-center gap-1.5 text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs ${
+              activeDropdown === 'paragraphShading' || activeParagraphShading !== 'transparent'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
             title="تظليل خلفية الفقرة"
           >
-            <PaintBucket className="w-3.5 h-3.5 text-sky-700" />
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <span className="relative inline-flex flex-col items-center justify-center shrink-0">
+              <PaintBucket className="w-4 h-4 text-sky-700 shrink-0" />
+              <span
+                className="w-3.5 h-[3px] rounded-full border border-slate-400/50 -mt-0.5"
+                style={{
+                  backgroundColor:
+                    activeParagraphShading && activeParagraphShading !== 'transparent'
+                      ? activeParagraphShading
+                      : 'transparent',
+                }}
+              />
+            </span>
+            <span>تظليل</span>
+            <ChevronDown className={`w-3 h-3 text-slate-500 shrink-0 transition-transform ${activeDropdown === 'paragraphShading' ? 'rotate-180' : ''}`} />
           </button>
 
-          {activeDropdown === 'paragraphShading' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-56 space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-            >
-              <div className="font-bold text-slate-800 text-[11px] pb-1 border-b">تظليل خلفية الفقرة:</div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {[
-                  '#f8fafc', '#eff6ff', '#fef3c7', '#f0fdf4', '#f5f3ff',
-                  '#fee2e2', '#ccfbf1', '#fae8ff', '#fed7aa', '#e2e8f0',
-                  '#1e3a8a', '#b45309', '#047857', '#6d28d9', '#be123c'
-                ].map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => applyParagraphShading(hex)}
-                    style={{ backgroundColor: hex }}
-                    className="h-7 rounded border border-slate-300 transition hover:scale-105 shadow-2xs"
-                    title={hex}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => applyParagraphShading('transparent')}
-                className="w-full py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-bold text-xs"
+          {activeDropdown === 'paragraphShading' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onMouseDown={(e) => e.preventDefault()}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-2xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(296px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
               >
-                بلا تظليل ✕
-              </button>
-            </div>
-          )}
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <PaintBucket className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] whitespace-nowrap">
+                      تظليل خلفية الفقرة
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[9.5px] font-mono text-slate-700 shrink-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm border border-slate-400/70"
+                      style={{
+                        backgroundColor:
+                          activeParagraphShading && activeParagraphShading !== 'transparent'
+                            ? activeParagraphShading
+                            : '#ffffff',
+                      }}
+                    />
+                    <span>
+                      {activeParagraphShading && activeParagraphShading !== 'transparent'
+                        ? activeParagraphShading.toUpperCase()
+                        : 'بدون'}
+                    </span>
+                  </span>
+                </div>
+
+                {/* Scope Selector Row */}
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                  {(
+                    [
+                      { id: 'paragraph', label: 'الفقرة' },
+                      { id: 'selected', label: 'المحددة' },
+                      { id: 'wholeDoc', label: 'المستند' },
+                    ] as const
+                  ).map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => setParagraphShadingScope(sc.id)}
+                      className={`flex-1 py-1 px-2 rounded-lg text-[10.5px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        paragraphShadingScope === sc.id
+                          ? 'bg-sky-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Balanced 5x4 Color Swatch Grid */}
+                <div className="grid grid-cols-5 gap-2 p-2 bg-slate-50 dark:bg-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-700">
+                  {PARAGRAPH_SHADING_SWATCHES.map((sw) => {
+                    const activeLow = (activeParagraphShading || 'transparent').toLowerCase();
+                    const isSelected = activeLow === sw.hex.toLowerCase();
+                    const dark = isDarkShadeHex(sw.hex);
+                    return (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => applyParagraphShading(sw.hex)}
+                        style={{ backgroundColor: sw.hex }}
+                        className={`h-8 rounded-lg border transition hover:scale-105 flex items-center justify-center cursor-pointer shadow-2xs ${
+                          isSelected
+                            ? 'ring-2 ring-amber-600 ring-offset-1 border-white scale-105 z-10'
+                            : 'border-slate-300 dark:border-slate-600 hover:border-slate-500'
+                        }`}
+                        title={sw.name}
+                        aria-label={sw.name}
+                      >
+                        {isSelected && (
+                          <Check className={`w-4 h-4 stroke-[2.75] ${dark ? 'text-white' : 'text-slate-900'}`} />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom Color Picker Row */}
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onClick={() => shadingCustomColorRef.current?.click()}
+                    className="flex-1 py-1.5 px-2.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-sky-50 hover:border-sky-300 text-slate-800 font-bold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Palette className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                    <span>لون مخصص</span>
+                  </button>
+                  <input
+                    ref={shadingCustomColorRef}
+                    type="color"
+                    value={
+                      activeParagraphShading && activeParagraphShading.startsWith('#')
+                        ? activeParagraphShading
+                        : '#fef3c7'
+                    }
+                    onChange={(e) => {
+                      const isFirst = !shadingAtomicPreparedRef.current;
+                      shadingAtomicPreparedRef.current = true;
+                      applyParagraphShading(e.target.value, !isFirst);
+                    }}
+                    className="sr-only"
+                    aria-label="اختيار لون تظليل مخصص"
+                  />
+                  <button
+                    type="button"
+                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onClick={() => applyParagraphShading('transparent')}
+                    className={`flex-1 py-1.5 px-2.5 rounded-lg border font-bold text-[11px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                      activeParagraphShading === 'transparent'
+                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                        : 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700'
+                    }`}
+                  >
+                    <span>بلا تظليل</span>
+                    <span aria-hidden="true">✕</span>
+                  </button>
+                </div>
+              </div>,
+              document.body
+            )}
         </div>
 
-        {/* Paragraph Border Trigger */}
-        <div className="relative inline-flex items-center h-full">
+        {/* Paragraph & Inline Word Borders Trigger + Portal Popover */}
+        <div className="relative inline-flex items-center shrink-0">
           <button
             type="button"
+            onMouseDown={handleBtnMouseDown}
             onClick={(e) => toggleDropdown('paragraphBorders', e)}
-            className={`px-1.5 h-full rounded-md border flex items-center gap-0.5 transition cursor-pointer ${
-              activeDropdown === 'paragraphBorders'
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
+            className={`px-2.5 h-[36px] rounded-lg border home-ribbon-trigger flex items-center gap-1.5 text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs ${
+              activeDropdown === 'paragraphBorders' || activeBorderType !== 'none'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
-            title="حدود الإطار للفقرة"
+            title="حدود النص والفقرات"
           >
-            <Square className="w-3.5 h-3.5 text-slate-700" />
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <Square className="w-4 h-4 text-slate-700 shrink-0" />
+            <span>حدود</span>
+            <ChevronDown className={`w-3 h-3 text-slate-500 shrink-0 transition-transform ${activeDropdown === 'paragraphBorders' ? 'rotate-180' : ''}`} />
           </button>
 
-          {activeDropdown === 'paragraphBorders' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2 z-[9999] w-48 space-y-1 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
-            >
-              <div className="font-bold text-slate-700 text-[11px] pb-1 border-b">إطار الحدود:</div>
-              <button
-                type="button"
-                onClick={() => applyParagraphBorder('box')}
-                className="w-full text-right px-2 py-1 hover:bg-slate-100 rounded font-medium flex items-center justify-between"
+          {activeDropdown === 'paragraphBorders' && typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onMouseDown={(e) => e.preventDefault()}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-2xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-3 z-[99999] w-[min(316px,calc(100vw-16px))] space-y-2.5 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
               >
-                <span>إطار خارجي كامل</span>
-                <span className="border border-slate-700 w-4 h-3 inline-block rounded-2xs" />
-              </button>
-              <button
-                type="button"
-                onClick={() => applyParagraphBorder('right')}
-                className="w-full text-right px-2 py-1 hover:bg-slate-100 rounded font-medium flex items-center justify-between"
-              >
-                <span>شريط جانبي أيمن (رسمي)</span>
-                <span className="border-r-2 border-blue-700 w-3 h-3 inline-block" />
-              </button>
-              <button
-                type="button"
-                onClick={() => applyParagraphBorder('bottom')}
-                className="w-full text-right px-2 py-1 hover:bg-slate-100 rounded font-medium flex items-center justify-between"
-              >
-                <span>خط سفلي مفرد</span>
-                <span className="border-b border-slate-700 w-4 h-3 inline-block" />
-              </button>
-              <button
-                type="button"
-                onClick={() => applyParagraphBorder('double_bottom')}
-                className="w-full text-right px-2 py-1 hover:bg-slate-100 rounded font-medium flex items-center justify-between"
-              >
-                <span>خط سفلي مزدوج</span>
-                <span className="border-b-2 border-double border-slate-700 w-4 h-3 inline-block" />
-              </button>
-              <button
-                type="button"
-                onClick={() => applyParagraphBorder('none')}
-                className="w-full text-right px-2 py-1 hover:bg-rose-50 text-rose-600 rounded font-bold border-t pt-1"
-              >
-                إزالة الحدود ✕
-              </button>
-            </div>
-          )}
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Square className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                    <span className="font-bold text-slate-900 dark:text-slate-100 text-[11.5px] whitespace-nowrap">
+                      الحدود وإطارات النص
+                    </span>
+                  </div>
+                  {activeBorderType !== 'none' && (
+                    <span className="text-[9.5px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold whitespace-nowrap">
+                      نشط
+                    </span>
+                  )}
+                </div>
+
+                {/* Scope Selector Row */}
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                  {(
+                    [
+                      { id: 'inline', label: 'النص المحدد' },
+                      { id: 'paragraph', label: 'الفقرة' },
+                      { id: 'wholeDoc', label: 'الكل' },
+                    ] as const
+                  ).map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => setBorderScope(sc.id)}
+                      className={`flex-1 py-1 px-1.5 rounded-lg text-[10.5px] font-bold transition cursor-pointer whitespace-nowrap ${
+                        borderScope === sc.id
+                          ? 'bg-sky-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Border Presets Grid (2 x 4) */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      { id: 'box', label: 'إطار خارجي كامل', preview: <span className="border-2 w-5 h-3.5 inline-block rounded-2xs" style={{ borderColor }} /> },
+                      { id: 'right', label: 'شريط أيمن (RTL)', preview: <span className="border-r-[3px] bg-sky-50 w-5 h-3.5 inline-block" style={{ borderColor }} /> },
+                      { id: 'bottom', label: 'خط سفلي مفرد', preview: <span className="border-b-2 w-5 h-3 inline-block" style={{ borderColor }} /> },
+                      { id: 'double_bottom', label: 'خط سفلي مزدوج', preview: <span className="border-b-4 border-double w-5 h-3 inline-block" style={{ borderColor }} /> },
+                      { id: 'top', label: 'حد علوي', preview: <span className="border-t-2 w-5 h-3 inline-block" style={{ borderColor }} /> },
+                      { id: 'left', label: 'حد أيسر', preview: <span className="border-l-[3px] w-5 h-3.5 inline-block" style={{ borderColor }} /> },
+                      { id: 'top_bottom', label: 'علوي وسفلي', preview: <span className="border-t-2 border-b-2 w-5 h-3.5 inline-block" style={{ borderColor }} /> },
+                      { id: 'inner', label: 'حدود داخلية', preview: <span className="border-b border-dashed w-5 h-3 inline-block" style={{ borderColor }} /> },
+                    ] as const
+                  ).map((preset) => {
+                    const isActive = activeBorderType === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => applyParagraphBorder(preset.id)}
+                        className={`px-2 py-1.5 rounded-xl border text-[10.5px] font-semibold flex items-center justify-between gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                          isActive
+                            ? 'bg-amber-100 border-amber-500 text-amber-950 font-bold ring-1 ring-amber-400'
+                            : 'bg-slate-50 border-slate-200 hover:bg-sky-50 hover:border-sky-300 text-slate-800'
+                        }`}
+                      >
+                        <span className="truncate">{preset.label}</span>
+                        {preset.preview}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Customization: Color, Width, Radius, Inline Padding */}
+                <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+                  {/* Border Color Row */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-bold text-slate-600 whitespace-nowrap">اللون:</span>
+                    <div className="flex items-center gap-1 flex-wrap justify-end">
+                      {BORDER_COLOR_SWATCHES.map((sw) => (
+                        <button
+                          key={`bcol-${sw.hex}`}
+                          type="button"
+                          onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                          onClick={() => {
+                            setBorderColor(sw.hex);
+                            if (activeBorderType !== 'none') {
+                              applyParagraphBorder(activeBorderType as WordBorderPreset, { color: sw.hex, keepOpen: true });
+                            }
+                          }}
+                          style={{ backgroundColor: sw.hex }}
+                          className={`w-5 h-5 rounded-full border transition cursor-pointer ${
+                            borderColor.toLowerCase() === sw.hex.toLowerCase()
+                              ? 'ring-2 ring-amber-500 ring-offset-1 border-white scale-110'
+                              : 'border-slate-300 hover:scale-105'
+                          }`}
+                          title={sw.name}
+                          aria-label={sw.name}
+                        />
+                      ))}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                        onClick={() => borderCustomColorRef.current?.click()}
+                        className="w-5 h-5 rounded-full border border-slate-300 bg-slate-100 hover:bg-sky-50 flex items-center justify-center cursor-pointer"
+                        title="لون حد مخصص"
+                      >
+                        <Palette className="w-3 h-3 text-slate-700" />
+                      </button>
+                      <input
+                        ref={borderCustomColorRef}
+                        type="color"
+                        value={borderColor}
+                        onChange={(e) => {
+                          const c = e.target.value;
+                          const isFirst = !borderAtomicPreparedRef.current;
+                          borderAtomicPreparedRef.current = true;
+                          setBorderColor(c);
+                          if (activeBorderType !== 'none') {
+                            applyParagraphBorder(activeBorderType as WordBorderPreset, {
+                              color: c,
+                              keepOpen: true,
+                              skipHistorySnapshot: !isFirst,
+                            });
+                          }
+                        }}
+                        className="sr-only"
+                        aria-label="اختيار لون حد مخصص"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Width & Radius Rows */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold text-slate-600 whitespace-nowrap">سماكة:</span>
+                      <div className="flex-1 flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                        {[1, 1.5, 2, 3].map((w) => (
+                          <button
+                            key={`bw-${w}`}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                            onClick={() => {
+                              setBorderWidth(w);
+                              if (activeBorderType !== 'none') {
+                                applyParagraphBorder(activeBorderType as WordBorderPreset, { width: w, keepOpen: true });
+                              }
+                            }}
+                            className={`flex-1 py-0.5 rounded text-[9.5px] font-bold transition cursor-pointer ${
+                              borderWidth === w ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-white'
+                            }`}
+                          >
+                            {w}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <span className="text-[10px] font-bold text-slate-600 whitespace-nowrap">حواف:</span>
+                      <div className="flex-1 flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                        {[0, 4, 6, 10].map((r) => (
+                          <button
+                            key={`br-${r}`}
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                            onClick={() => {
+                              setBorderRadius(r);
+                              if (activeBorderType !== 'none') {
+                                applyParagraphBorder(activeBorderType as WordBorderPreset, { radius: r, keepOpen: true });
+                              }
+                            }}
+                            className={`flex-1 py-0.5 rounded text-[9.5px] font-bold transition cursor-pointer ${
+                              borderRadius === r ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-white'
+                            }`}
+                          >
+                            {r}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Inline Span Padding Controls */}
+                  {borderScope === 'inline' && (
+                    <div className="flex items-center justify-between gap-2 bg-sky-50/70 p-1.5 rounded-lg border border-sky-200/80">
+                      <span className="text-[10px] font-bold text-sky-900 whitespace-nowrap">حشوة الكلمة:</span>
+                      <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5 bg-white p-0.5 rounded border border-sky-200">
+                          {[2, 4, 6].map((px) => (
+                            <button
+                              key={`bpx-${px}`}
+                              type="button"
+                              onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                              onClick={() => {
+                                setInlineBorderPadX(px);
+                                if (activeBorderType !== 'none') {
+                                  applyParagraphBorder(activeBorderType as WordBorderPreset, { padX: px, keepOpen: true });
+                                }
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold cursor-pointer ${
+                                inlineBorderPadX === px ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title={`حشوة أفقية ${px}px`}
+                            >
+                              أفقي {px}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="flex items-center gap-0.5 bg-white p-0.5 rounded border border-sky-200">
+                          {[1, 2].map((py) => (
+                            <button
+                              key={`bpy-${py}`}
+                              type="button"
+                              onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                              onClick={() => {
+                                setInlineBorderPadY(py);
+                                if (activeBorderType !== 'none') {
+                                  applyParagraphBorder(activeBorderType as WordBorderPreset, { padY: py, keepOpen: true });
+                                }
+                              }}
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold cursor-pointer ${
+                                inlineBorderPadY === py ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title={`حشوة رأسية ${py}px`}
+                            >
+                              {py}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Standalone Remove Borders Row */}
+                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onClick={() => applyParagraphBorder('none')}
+                    className={`w-full py-1.5 px-2.5 rounded-lg border font-bold text-[11.5px] flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+                      activeBorderType === 'none'
+                        ? 'bg-slate-100 border-slate-200 text-slate-600'
+                        : 'bg-rose-50 hover:bg-rose-100 border-rose-300 text-rose-700'
+                    }`}
+                  >
+                    <span>إزالة الحدود</span>
+                    <span aria-hidden="true">✕</span>
+                  </button>
+                </div>
+              </div>,
+              document.body
+            )}
         </div>
 
       </div>
@@ -4806,268 +7905,279 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
 
       {/* ================= 5. الأنماط السريعة (STYLES GROUP) ================= */}
-      <div className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => applyHeadingStyle('p')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md font-semibold text-slate-800 text-[11px] transition cursor-pointer"
-          title="عادي (Normal)"
-        >
-          عادي
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => applyHeadingStyle('h1')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md font-bold text-sky-900 text-[11px] transition cursor-pointer"
-          title="عنوان رئيسي (Heading 1)"
-        >
-          عنوان 1
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => applyHeadingStyle('h2')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md font-bold text-indigo-800 text-[11px] transition cursor-pointer"
-          title="عنوان فرعي (Heading 2)"
-        >
-          عنوان 2
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => applyHeadingStyle('h3')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md font-bold text-emerald-800 text-[11px] transition cursor-pointer"
-          title="عنوان ثالث (Heading 3)"
-        >
-          عنوان 3
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => applyHeadingStyle('blockquote')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md font-serif font-semibold italic text-amber-900 text-[11px] transition cursor-pointer"
-          title="اقتباس رسمي مميز"
-        >
-          اقتباس
-        </button>
-        <button
-          type="button"
-          onMouseDown={handleBtnMouseDown}
-          onClick={() => applyHeadingStyle('callout')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 text-sky-900 rounded-md font-semibold text-[11px] transition cursor-pointer"
-          title="صندوق تنبيه / ملحوظة"
-        >
-          💡 تنبيه
-        </button>
+      <div data-home-unwrap="true" className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
+        {/* Compact Unified Styles Dropdown (Always available; replaces inline chips below xl) */}
+        <div className="relative inline-flex items-center shrink-0">
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => toggleDropdown('stylesGallery', e)}
+            className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold home-ribbon-trigger transition cursor-pointer shrink-0 shadow-2xs whitespace-nowrap ${
+              activeDropdown === 'stylesGallery'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+            }`}
+            title="الأنماط الجاهزة والمخصصة (عادي، عناوين، اقتباس، تنبيه، حفظ النمط)"
+          >
+            <Palette className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>الأنماط{customStyles.length > 0 ? ` (${customStyles.length})` : ''}</span>
+            <ChevronDown className={`w-3 h-3 text-slate-500 shrink-0 transition-transform ${activeDropdown === 'stylesGallery' ? 'rotate-180' : ''}`} />
+          </button>
 
-        {customStyles.length > 0 && (
-          <div className="relative inline-flex items-center h-full">
-            <button
-              type="button"
-              onClick={(e) => toggleDropdown('stylesGallery', e)}
-              className={`flex items-center gap-1 px-2 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer ${
-                activeDropdown === 'stylesGallery'
-                  ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                  : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-              }`}
-              title="أنماطي المخصصة المحفوظة"
-            >
-              <Palette className="w-3.5 h-3.5 text-indigo-600" />
-              <span>أنماطي ({customStyles.length})</span>
-              <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
-            </button>
-
-            {activeDropdown === 'stylesGallery' && (
+          {activeDropdown === 'stylesGallery' && typeof document !== 'undefined' &&
+            createPortal(
               <div
-                style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-                className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-60 space-y-1.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+                ref={portalPopoverRef}
+                dir="rtl"
+                data-print-hide="true"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  saveCurrentSelection();
+                  e.stopPropagation();
+                }}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                style={{
+                  ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+                  left: portalCoords.left,
+                  maxHeight: portalCoords.maxHeight,
+                  overflowY: 'auto',
+                }}
+                className="fixed bg-white dark:bg-slate-900 rounded-xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 p-2.5 z-[99999] w-[min(264px,calc(100vw-16px))] space-y-2 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
               >
-                <div className="font-bold text-slate-800 text-[11px] pb-1 border-b flex items-center justify-between">
-                  <span>الأنماط المخصصة المحفوظة:</span>
-                  <Palette className="w-3.5 h-3.5 text-indigo-600" />
+                <div className="font-bold text-slate-800 dark:text-slate-100 text-[11.5px] pb-1.5 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <span>الأنماط السريعة</span>
+                  <Palette className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                 </div>
-                <div className="space-y-1 max-h-48 overflow-y-auto">
-                  {customStyles.map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => {
-                        onApplyCustomStyle?.(st);
-                        setActiveDropdown(null);
-                      }}
-                      className={`w-full text-right p-2 rounded-lg border flex items-center justify-between transition cursor-pointer ${st.cardClass}`}
-                    >
-                      <span className="font-bold">{st.title}</span>
-                      <span className="text-[10px] opacity-80">{st.preview}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
 
-        <button
-          type="button"
-          onClick={onOpenSaveStyle}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-indigo-700 transition cursor-pointer flex items-center gap-1"
-          title="حفظ التنسيق الحالي كنمط جديد مخصص"
-        >
-          <BookmarkPlus className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline text-[11px] font-semibold">حفظ النمط</span>
-        </button>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyHeadingStyle('p')}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-sky-50 hover:border-sky-300 text-slate-800 dark:text-slate-100 font-semibold text-[11.5px] text-right transition cursor-pointer"
+                  >
+                    عادي
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyHeadingStyle('h1')}
+                    className="px-2.5 py-2 rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 hover:bg-sky-100 text-sky-900 dark:text-sky-200 font-extrabold text-[12px] text-right transition cursor-pointer"
+                  >
+                    عنوان 1
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyHeadingStyle('h2')}
+                    className="px-2.5 py-2 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200 font-bold text-[11.5px] text-right transition cursor-pointer"
+                  >
+                    عنوان 2
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyHeadingStyle('h3')}
+                    className="px-2.5 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-200 font-bold text-[11.5px] text-right transition cursor-pointer"
+                  >
+                    عنوان 3
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyHeadingStyle('blockquote')}
+                    className="px-2.5 py-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-900 dark:text-amber-200 font-serif font-semibold italic text-[11.5px] text-right transition cursor-pointer"
+                  >
+                    اقتباس
+                  </button>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => applyHeadingStyle('callout')}
+                    className="px-2.5 py-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100 text-sky-900 dark:text-sky-200 font-semibold text-[11.5px] text-right transition cursor-pointer"
+                  >
+                    💡 تنبيه
+                  </button>
+                </div>
+
+                {customStyles.length > 0 && (
+                  <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700 space-y-1">
+                    <div className="font-bold text-slate-700 dark:text-slate-300 text-[10.5px]">
+                      الأنماط المخصصة المحفوظة ({customStyles.length}):
+                    </div>
+                    <div className="space-y-1 max-h-40 overflow-y-auto">
+                      {customStyles.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                          onMouseDown={handleBtnMouseDown}
+                          onClick={() => {
+                            onApplyCustomStyle?.(st);
+                            setActiveDropdown(null);
+                          }}
+                          className={`w-full text-right p-2 rounded-lg border flex items-center justify-between transition cursor-pointer ${st.cardClass}`}
+                        >
+                          <span className="font-bold">{st.title}</span>
+                          <span className="text-[10px] opacity-80">{st.preview}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => {
+                      setActiveDropdown(null);
+                      onOpenSaveStyle?.();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200 text-[11.5px] font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    title="حفظ التنسيق الحالي كنمط جديد مخصص"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>حفظ النمط الحالي</span>
+                  </button>
+                </div>
+              </div>,
+              document.body
+            )}
+        </div>
+
+        {/* Inline quick style chips visible on wide screens only */}
+        <div className="hidden xl:inline-flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => applyHeadingStyle('p')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg font-semibold text-slate-800 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs"
+            title="عادي (Normal)"
+          >
+            عادي
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => applyHeadingStyle('h1')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg font-semibold text-sky-900 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs"
+            title="عنوان رئيسي (Heading 1)"
+          >
+            عنوان 1
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => applyHeadingStyle('h2')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg font-semibold text-indigo-800 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs"
+            title="عنوان فرعي (Heading 2)"
+          >
+            عنوان 2
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => applyHeadingStyle('h3')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg font-semibold text-emerald-800 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs"
+            title="عنوان ثالث (Heading 3)"
+          >
+            عنوان 3
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => applyHeadingStyle('blockquote')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg font-serif font-semibold italic text-amber-900 text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs"
+            title="اقتباس رسمي مميز"
+          >
+            اقتباس
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={() => applyHeadingStyle('callout')}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 text-sky-900 rounded-lg font-semibold text-[11.5px] transition cursor-pointer shrink-0 shadow-2xs"
+            title="صندوق تنبيه / ملحوظة"
+          >
+            💡 تنبيه
+          </button>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+            onMouseDown={handleBtnMouseDown}
+            onClick={onOpenSaveStyle}
+            className="px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-indigo-700 text-[11.5px] font-semibold transition cursor-pointer flex items-center gap-1.5 shrink-0 shadow-2xs"
+            title="حفظ التنسيق الحالي كنمط جديد مخصص"
+          >
+            <BookmarkPlus className="w-4 h-4 shrink-0" />
+            <span>حفظ النمط</span>
+          </button>
+        </div>
       </div>
 
       <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
 
       {/* ================= 6. التحرير والبحث (EDITING & TOOLS GROUP) ================= */}
-      <div className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
+      <div data-home-unwrap="true" className="flex items-center bg-sky-50/75 border border-sky-200/85 rounded-lg h-[28px] p-0.5 shadow-2xs gap-0.5 shrink-0">
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
           onClick={() => onOpenFindReplace('find')}
-          className="flex items-center gap-1 px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-semibold text-slate-800 transition cursor-pointer"
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
           title="بحث عن كلمة أو نص (Ctrl+F)"
         >
-          <Search className="w-3.5 h-3.5 text-sky-700" />
+          <Search className="w-4 h-4 text-sky-700 shrink-0" />
           <span>بحث</span>
         </button>
         <button
           type="button"
           onMouseDown={handleBtnMouseDown}
           onClick={() => onOpenFindReplace('replace')}
-          className="px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-slate-800 text-[11px] font-semibold transition cursor-pointer"
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-slate-800 text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs"
           title="استبدال الكلمات (Ctrl+H)"
         >
-          استبدال
+          <span>استبدال</span>
         </button>
 
         <button
           type="button"
           onClick={() => onExecCommand('selectAll')}
-          className="flex items-center gap-1 px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 text-slate-800 rounded-md text-[11px] font-semibold transition cursor-pointer"
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 text-slate-800 rounded-lg text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs"
           title="تحديد كافة صفحات ومحتوى المستند بالكامل (Ctrl+A)"
         >
-          <CheckSquare className="w-3.5 h-3.5 text-sky-700" />
+          <CheckSquare className="w-4 h-4 text-sky-700 shrink-0" />
           <span>تحديد الكل</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onRemoveManualPageBreaks}
-          className="flex items-center gap-1 px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 text-slate-800 rounded-md text-[11px] font-semibold transition cursor-pointer"
-          title="إزالة الفواصل اليدوية وتفعيل التدفق التلقائي الكامل بين الصفحات"
-        >
-          <span className="text-teal-700 font-bold">⚡</span>
-          <span>تدفق تلقائي</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleFormattingMarks}
-          className={`flex items-center gap-1 px-2 h-full border rounded-md text-[11px] font-semibold transition cursor-pointer ${
-            docState.showFormattingMarks
-              ? 'bg-amber-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-          }`}
-          title="إظهار/إخفاء علامات التنسيق ونهاية الفقرات (¶)"
-        >
-          <span className="font-mono font-bold text-sky-700">¶</span>
-          <span>علامات (¶)</span>
-        </button>
-
-        <div className="relative inline-flex items-center h-full">
-          <button
-            type="button"
-            onMouseDown={handleBtnMouseDown}
-            onClick={(e) => toggleDropdown('extraSpaces', e)}
-            className={`home-ribbon-trigger flex items-center gap-1 px-2 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-              activeDropdown === 'extraSpaces'
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
-            }`}
-            title="حذف المسافات الزائدة وتنظيف التباعد المتكرر (^w)"
-          >
-            <Eraser className="w-3.5 h-3.5 text-teal-700" />
-            <span>حذف المسافات الزائدة</span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
-          </button>
-
-          {spaceCleanupStatus && (
-            <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg shadow-lg z-[10000] pointer-events-none">
-              {spaceCleanupStatus}
-            </div>
-          )}
-
-          {activeDropdown === 'extraSpaces' && (
-            <div
-              style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-72 space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5 text-right"
-            >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
-                <span className="font-bold text-slate-800 text-[11.5px]">تنظيف المسافات الزائدة (^w)</span>
-                <span className="text-[10px] font-semibold text-sky-700">
-                  النطاق: {spaceCleanupScopeHint === 'selection' ? 'النص المحدد' : 'كامل المستند'}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleCleanupExtraSpaces('normalize')}
-                className="w-full text-right p-2 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 transition cursor-pointer space-y-0.5"
-              >
-                <div className="font-bold text-emerald-900 text-[11.5px]">توحيد المسافات (موصى به)</div>
-                <div className="text-[10px] text-emerald-800/90 leading-snug">
-                  تحويل المسافات المتكررة وعلامات الجدولة إلى مسافة واحدة طبيعية مع الحفاظ على الفقرات والتنسيق.
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleCleanupExtraSpaces('stripAll')}
-                className="w-full text-right p-2 rounded-lg border border-rose-200 bg-rose-50/60 hover:bg-rose-100/80 transition cursor-pointer space-y-0.5"
-              >
-                <div className="font-bold text-rose-900 text-[11.5px]">حذف المسافات بالكامل (وضع ^w)</div>
-                <div className="text-[10px] text-rose-800/90 leading-snug">
-                  إزالة جميع المسافات داخل النطاق المحدد دون مسافة بديلة.
-                </div>
-              </button>
-
-              <div className="pt-1 border-t border-slate-100 flex justify-between items-center">
-                <button
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => {
-                    restoreSelection();
-                    setActiveDropdown(null);
-                    onOpenFindReplace('replace', '^w');
-                  }}
-                  className="text-[10.5px] font-bold text-blue-700 hover:text-blue-900 hover:underline cursor-pointer"
-                >
-                  فتح نافذة البحث والاستبدال (^w)...
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="w-px h-3.5 bg-sky-300/55" />
-
         {/* Live Spell Check Toggle & Custom Dictionary Manager */}
-        <div className="relative inline-flex items-center h-full gap-0.5">
+        <div className="relative inline-flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onMouseDown={handleBtnMouseDown}
             onClick={() => onUpdateDoc({ spellCheckEnabled: docState.spellCheckEnabled === false })}
             aria-pressed={docState.spellCheckEnabled !== false}
-            className={`flex items-center gap-1 px-2 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 shadow-2xs ${
               docState.spellCheckEnabled !== false
-                ? 'bg-gradient-to-b from-emerald-50 to-teal-100 text-emerald-950 border-emerald-400 font-bold shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
+                ? 'bg-gradient-to-b from-emerald-50 to-teal-100 text-emerald-950 border-emerald-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
             title={
               docState.spellCheckEnabled !== false
@@ -5075,25 +8185,26 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                 : 'تفعيل التدقيق الإملائي التلقائي المباشر'
             }
           >
-            <SpellCheck className={`w-3.5 h-3.5 ${docState.spellCheckEnabled !== false ? 'text-emerald-700' : 'text-slate-500'}`} />
+            <SpellCheck className={`w-4 h-4 shrink-0 ${docState.spellCheckEnabled !== false ? 'text-emerald-700' : 'text-slate-500'}`} />
             <span>التدقيق الإملائي</span>
           </button>
           <button
             type="button"
+            data-ribbon-chevron-btn="true"
             onMouseDown={handleBtnMouseDown}
             onClick={(e) => toggleDropdown('spellCheckDict', e)}
-            className={`home-ribbon-trigger px-1.5 h-full rounded-md border flex items-center gap-0.5 text-[10px] font-bold transition cursor-pointer ${
+            className={`home-ribbon-trigger px-1.5 h-[36px] rounded-lg border flex items-center gap-0.5 text-[10.5px] font-bold transition cursor-pointer shrink-0 shadow-2xs ${
               activeDropdown === 'spellCheckDict'
                 ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-700'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-700'
             }`}
             title="إدارة القاموس المخصص للمستخدم"
           >
-            <BookOpen className="w-3 h-3 text-sky-700" />
+            <BookOpen className="w-3.5 h-3.5 text-sky-700 shrink-0" />
             {userDictWords.length > 0 && (
               <span className="font-mono text-[9.5px] text-sky-800">{userDictWords.length}</span>
             )}
-            <ChevronDown className="w-2.5 h-2.5" />
+            <ChevronDown className="w-3 h-3 shrink-0" />
           </button>
 
           {activeDropdown === 'spellCheckDict' && (
@@ -5181,100 +8292,866 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           )}
         </div>
 
-        <div className="w-px h-3.5 bg-sky-300/55" />
-
-        <div className="relative inline-flex items-center h-full">
+        <div className="relative inline-flex items-center shrink-0">
           <button
             type="button"
-            onClick={(e) => toggleDropdown('quickTable', e)}
-            className={`flex items-center gap-1 px-2 h-full rounded-md border text-[11px] font-semibold transition cursor-pointer ${
-              activeDropdown === 'quickTable'
+            onMouseDown={handleBtnMouseDown}
+            onClick={(e) => toggleDropdown('extraSpaces', e)}
+            className={`home-ribbon-trigger flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition cursor-pointer whitespace-nowrap shrink-0 shadow-2xs ${
+              activeDropdown === 'extraSpaces'
                 ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
-                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/70 text-slate-800'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
             }`}
-            title="إدراج جدول ذكي"
+            title="حذف المسافات الزائدة وتنظيف التباعد المتكرر (^w)"
           >
-            <TableIcon className="w-3.5 h-3.5 text-emerald-600" />
-            <span>جدول</span>
-            <ChevronDown className="w-2.5 h-2.5 text-slate-500" />
+            <Eraser className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>حذف المسافات الزائدة</span>
+            <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
           </button>
 
-          {activeDropdown === 'quickTable' && (
+          {spaceCleanupStatus && (
+            <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg shadow-lg z-[10000] pointer-events-none">
+              {spaceCleanupStatus}
+            </div>
+          )}
+
+          {activeDropdown === 'extraSpaces' && (
             <div
               style={{ ...(dropdownCoords.top !== undefined ? { top: dropdownCoords.top } : { bottom: dropdownCoords.bottom, maxHeight: dropdownCoords.maxHeight, overflowY: 'auto' }), right: dropdownCoords.right }}
-              className="fixed bg-white/92 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-3 z-[9999] w-56 space-y-2.5 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5"
+              className="fixed bg-white/95 backdrop-blur-md rounded-xl shadow-[0_12px_32px_-6px_rgba(15,23,42,0.18),0_4px_12px_-2px_rgba(2,132,199,0.12)] border border-sky-200/90 p-2.5 z-[9999] w-72 space-y-2 text-xs home-ribbon-popover animate-in fade-in ring-1 ring-sky-950/5 text-right"
             >
-              <div className="font-bold text-slate-800 text-[11px] pb-1 border-b flex items-center justify-between">
-                <span>إدراج جدول ذكي سداسي:</span>
-                <span className="text-[10px] bg-emerald-50 text-emerald-700 font-bold px-1.5 py-0.5 rounded">{quickTableRows} × {quickTableCols}</span>
+              <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                <span className="font-bold text-slate-800 text-[11.5px]">تنظيف المسافات الزائدة (^w)</span>
+                <span className="text-[10px] font-semibold text-sky-700">
+                  النطاق: {spaceCleanupScopeHint === 'selection' ? 'النص المحدد' : 'كامل المستند'}
+                </span>
               </div>
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>الصفوف:</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={quickTableRows}
-                    onChange={(e) => setQuickTableRows(parseInt(e.target.value) || 1)}
-                    className="w-16 border rounded px-1.5 py-0.5 text-center"
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[11px] font-bold text-slate-600">
-                  <span>الأعمدة:</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={quickTableCols}
-                    onChange={(e) => setQuickTableCols(parseInt(e.target.value) || 1)}
-                    className="w-16 border rounded px-1.5 py-0.5 text-center"
-                  />
-                </div>
-              </div>
+
               <button
                 type="button"
-                onClick={() => {
-                  if (onInsertTable) {
-                    onInsertTable(quickTableRows, quickTableCols);
-                  }
-                  setActiveDropdown(null);
-                }}
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white py-1 rounded text-xs font-bold transition cursor-pointer"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleCleanupExtraSpaces('normalize')}
+                className="w-full text-right p-2 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 transition cursor-pointer space-y-0.5"
               >
-                إدراج ({quickTableRows} × {quickTableCols})
+                <div className="font-bold text-emerald-900 text-[11.5px]">توحيد المسافات (موصى به)</div>
+                <div className="text-[10px] text-emerald-800/90 leading-snug">
+                  تحويل المسافات المتكررة وعلامات الجدولة إلى مسافة واحدة طبيعية مع الحفاظ على الفقرات والتنسيق.
+                </div>
               </button>
+
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleCleanupExtraSpaces('stripAll')}
+                className="w-full text-right p-2 rounded-lg border border-rose-200 bg-rose-50/60 hover:bg-rose-100/80 transition cursor-pointer space-y-0.5"
+              >
+                <div className="font-bold text-rose-900 text-[11.5px]">حذف المسافات بالكامل (وضع ^w)</div>
+                <div className="text-[10px] text-rose-800/90 leading-snug">
+                  إزالة جميع المسافات داخل النطاق المحدد دون مسافة بديلة.
+                </div>
+              </button>
+
+              <div className="pt-1 border-t border-slate-100 flex justify-between items-center">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    restoreSelection();
+                    setActiveDropdown(null);
+                    onOpenFindReplace('replace', '^w');
+                  }}
+                  className="text-[10.5px] font-bold text-blue-700 hover:text-blue-900 hover:underline cursor-pointer"
+                >
+                  فتح نافذة البحث والاستبدال (^w)...
+                </button>
+              </div>
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleFormattingMarks}
+          className={`flex items-center gap-1.5 px-2.5 h-[36px] border rounded-lg text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs ${
+            docState.showFormattingMarks
+              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+              : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
+          }`}
+          title="إظهار/إخفاء علامات التنسيق ونهاية الفقرات (¶)"
+        >
+          <span className="font-mono font-bold text-sky-700">¶</span>
+          <span>علامات (¶)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onRemoveManualPageBreaks}
+          className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 text-slate-800 rounded-lg text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs"
+          title="إزالة الفواصل اليدوية وتفعيل التدفق التلقائي الكامل بين الصفحات"
+        >
+          <span className="text-teal-700 font-bold">⚡</span>
+          <span>تدفق تلقائي</span>
+        </button>
 
         {onInsertPageBreak && (
           <button
             type="button"
             onClick={onInsertPageBreak}
-            className="flex items-center gap-1 px-2 h-full bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/70 rounded-md text-[11px] font-semibold text-slate-800 transition cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 h-[36px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 rounded-lg text-[11.5px] font-semibold text-slate-800 transition cursor-pointer shrink-0 shadow-2xs"
             title="إدراج فاصل صفحات (Ctrl+Enter)"
           >
-            <FilePlus className="w-3.5 h-3.5 text-sky-700" />
-            <span className="hidden lg:inline">فاصل صفحات</span>
-          </button>
-        )}
-
-        {onOpenWordAi && (
-          <button
-            type="button"
-            onMouseDown={handleBtnMouseDown}
-            onClick={onOpenWordAi}
-            className="flex items-center gap-1 px-2.5 h-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 border border-indigo-700 rounded-md text-[11px] font-extrabold text-white shadow-2xs transition active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
-            title="فتح مساعد الذكاء الاصطناعي للصياغة والتنسيق وتنظيف النصوص"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>الذكاء الاصطناعي</span>
+            <FilePlus className="w-4 h-4 text-sky-700 shrink-0" />
+            <span>فاصل صفحات</span>
           </button>
         )}
       </div>
       {extraRow2}
       </div>
+
+      {/* القائمة المنسدلة الموحدة للتباعد (Portal بعرض متجاوب وبدون قص على الموبايل) */}
+      {activeDropdown === 'spacing' && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={portalPopoverRef}
+            dir="rtl"
+            role="dialog"
+            aria-label="إعدادات التباعد"
+            data-print-hide="true"
+            onPointerDown={(e) => {
+              const targetEl = e.target as HTMLElement | null;
+              saveCurrentSelection();
+              if (!targetEl || !['INPUT', 'SELECT', 'LABEL', 'OPTION'].includes(targetEl.tagName)) {
+                e.preventDefault();
+              }
+              e.stopPropagation();
+            }}
+            onMouseDown={(e) => {
+              const targetEl = e.target as HTMLElement | null;
+              if (!targetEl || !['INPUT', 'SELECT', 'LABEL', 'OPTION'].includes(targetEl.tagName)) {
+                e.preventDefault();
+              }
+              e.stopPropagation();
+            }}
+            style={{
+              ...(portalCoords.top !== undefined ? { top: portalCoords.top } : { bottom: portalCoords.bottom }),
+              left: portalCoords.left,
+              maxHeight: portalCoords.maxHeight,
+              overflowY: 'auto',
+            }}
+            className="fixed bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl shadow-[0_14px_36px_-6px_rgba(15,23,42,0.28),0_4px_14px_-2px_rgba(2,132,199,0.16)] border-2 border-sky-300/95 dark:border-slate-700 p-3 z-[99999] w-[min(324px,calc(100vw-16px))] space-y-2 text-xs home-ribbon-popover no-print animate-in fade-in ring-1 ring-sky-950/10 text-right select-none"
+          >
+            {/* Header + Reset */}
+            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200 dark:border-slate-700">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ArrowUpDown className="w-4 h-4 text-sky-700 shrink-0" />
+                <span className="font-bold text-slate-900 dark:text-slate-100 text-[12px]">التباعد</span>
+              </div>
+              <button
+                type="button"
+                onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                onMouseDown={handleBtnMouseDown}
+                onClick={() => handleResetAllSpacing(spacingScope)}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/40 text-slate-700 hover:text-rose-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-[10px] font-bold transition cursor-pointer"
+                title="إعادة ضبط التباعد للقيم القياسية"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>إعادة ضبط</span>
+              </button>
+            </div>
+
+            {/* Scope Selector */}
+            <div className="grid grid-cols-3 gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-[10px] font-bold">
+              {(
+                [
+                  { id: 'selected', label: 'المحدد' },
+                  { id: 'paragraph', label: 'الفقرة' },
+                  { id: 'wholeDoc', label: 'المستند' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                  onClick={() => {
+                    setSpacingScope(item.id);
+                    setLetterSpacingScope(item.id);
+                    setWordSpacingScope(item.id);
+                  }}
+                  className={`py-1 rounded-md text-center cursor-pointer transition ${
+                    spacingScope === item.id
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-white/60'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {/* 1. التباعد بين الكلمات (Word Spacing in px) */}
+            <div className="space-y-1 p-2 rounded-xl bg-amber-50/55 dark:bg-slate-800/70 border border-amber-200/80 dark:border-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800 dark:text-slate-100 text-[11px]">التباعد بين الكلمات</span>
+                <div className="flex items-center gap-1" dir="ltr">
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={-4}
+                    max={40}
+                    value={activeCaretWordSpacing.value}
+                    onPointerDown={() => saveCurrentSelection()}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      if (Number.isFinite(n)) {
+                        applyUnifiedSpacing('wordSpacing', n, {
+                          unit: 'px',
+                          scope: spacingScope,
+                          commit: true,
+                        });
+                      }
+                    }}
+                    className="w-14 text-center font-mono text-[10.5px] font-bold border border-slate-300 dark:border-slate-600 rounded px-1 py-0.5 bg-white dark:bg-slate-900"
+                  />
+                  <span className="text-[10px] font-mono text-slate-500">px</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={-4}
+                max={24}
+                step={0.5}
+                value={Math.max(-4, Math.min(24, activeCaretWordSpacing.value))}
+                onPointerDown={() => {
+                  saveCurrentSelection();
+                  prepareSpacingAtomicOnce();
+                }}
+                onChange={(e) => {
+                  const n = parseFloat(e.target.value);
+                  if (Number.isFinite(n)) {
+                    applyUnifiedSpacing('wordSpacing', n, {
+                      unit: 'px',
+                      scope: spacingScope,
+                      commit: false,
+                    });
+                  }
+                }}
+                onPointerUp={commitPendingSpacingDrag}
+                onTouchEnd={commitPendingSpacingDrag}
+                onPointerCancel={commitPendingSpacingDrag}
+                onBlur={commitPendingSpacingDrag}
+                className="w-full accent-amber-600 cursor-pointer"
+                dir="ltr"
+              />
+            </div>
+
+            {/* 2. التباعد بين الحروف (Letter Spacing) */}
+            <div className="space-y-1 p-2 rounded-xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800 dark:text-slate-100 text-[11px]">التباعد بين الحروف</span>
+                <div className="flex items-center gap-1" dir="ltr">
+                  <input
+                    type="number"
+                    step={activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.25}
+                    min={-2}
+                    max={20}
+                    value={activeCaretLetterSpacing.value}
+                    onPointerDown={() => saveCurrentSelection()}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      if (Number.isFinite(n)) {
+                        applyUnifiedSpacing('letterSpacing', n, {
+                          unit: activeCaretLetterSpacing.unit,
+                          scope: spacingScope,
+                          commit: true,
+                        });
+                      }
+                    }}
+                    className="w-14 text-center font-mono text-[10.5px] font-bold border border-slate-300 dark:border-slate-600 rounded px-1 py-0.5 bg-white dark:bg-slate-900"
+                  />
+                  <span className="text-[10px] font-mono text-slate-500">{activeCaretLetterSpacing.unit}</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={-2}
+                max={activeCaretLetterSpacing.unit === 'em' ? 0.5 : 20}
+                step={activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.25}
+                value={activeCaretLetterSpacing.value}
+                onPointerDown={() => {
+                  saveCurrentSelection();
+                  prepareSpacingAtomicOnce();
+                }}
+                onChange={(e) => {
+                  const n = parseFloat(e.target.value);
+                  if (Number.isFinite(n)) {
+                    applyUnifiedSpacing('letterSpacing', n, {
+                      unit: activeCaretLetterSpacing.unit,
+                      scope: spacingScope,
+                      commit: false,
+                    });
+                  }
+                }}
+                onPointerUp={commitPendingSpacingDrag}
+                onTouchEnd={commitPendingSpacingDrag}
+                onPointerCancel={commitPendingSpacingDrag}
+                onBlur={commitPendingSpacingDrag}
+                className="w-full accent-sky-600 cursor-pointer"
+                dir="ltr"
+              />
+            </div>
+
+            {/* 3. المسافة بين السطور (Line Spacing — works on selected/paragraph/wholeDoc) */}
+            <div className="space-y-1 p-2 rounded-xl border bg-slate-50/90 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700 transition">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800 dark:text-slate-100 text-[11px]">
+                  المسافة بين السطور
+                </span>
+                <div className="flex items-center gap-1" dir="ltr">
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.9}
+                    max={3.5}
+                    value={activeCaretLineSpacing}
+                    onPointerDown={() => saveCurrentSelection()}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      if (Number.isFinite(n)) {
+                        applyUnifiedSpacing('lineSpacing', n, {
+                          scope: spacingScope,
+                          commit: true,
+                        });
+                      }
+                    }}
+                    className="w-14 text-center font-mono text-[10.5px] font-bold border border-slate-300 dark:border-slate-600 rounded px-1 py-0.5 bg-white dark:bg-slate-900"
+                  />
+                  <span className="text-[10px] text-slate-500">×</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={1.0}
+                max={3.0}
+                step={0.05}
+                value={Math.max(1.0, Math.min(3.0, activeCaretLineSpacing))}
+                onPointerDown={() => {
+                  saveCurrentSelection();
+                  prepareSpacingAtomicOnce();
+                }}
+                onChange={(e) => {
+                  const n = parseFloat(e.target.value);
+                  if (Number.isFinite(n)) {
+                    applyUnifiedSpacing('lineSpacing', n, {
+                      scope: spacingScope,
+                      commit: false,
+                    });
+                  }
+                }}
+                onPointerUp={commitPendingSpacingDrag}
+                onTouchEnd={commitPendingSpacingDrag}
+                onPointerCancel={commitPendingSpacingDrag}
+                onBlur={commitPendingSpacingDrag}
+                className="w-full accent-indigo-600 cursor-pointer"
+                dir="ltr"
+              />
+            </div>
+
+            {/* 4. التباعد بين الفقرات (Paragraph Spacing — works on selected/paragraph/wholeDoc) */}
+            <div className="space-y-1 p-2 rounded-xl border bg-slate-50/90 dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700 transition">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800 dark:text-slate-100 text-[11px]">
+                  التباعد بين الفقرات
+                </span>
+                <div className="flex items-center gap-1" dir="ltr">
+                  <input
+                    type="number"
+                    step={1}
+                    min={0}
+                    max={48}
+                    value={activeCaretParagraphSpacingAfter}
+                    onPointerDown={() => saveCurrentSelection()}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      if (Number.isFinite(n)) {
+                        applyUnifiedSpacing('paragraphAfter', n, {
+                          scope: spacingScope,
+                          commit: true,
+                        });
+                      }
+                    }}
+                    className="w-14 text-center font-mono text-[10.5px] font-bold border border-slate-300 dark:border-slate-600 rounded px-1 py-0.5 bg-white dark:bg-slate-900"
+                  />
+                  <span className="text-[10px] font-mono text-slate-500">pt</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={36}
+                step={1}
+                value={Math.max(0, Math.min(36, activeCaretParagraphSpacingAfter))}
+                onPointerDown={() => {
+                  saveCurrentSelection();
+                  prepareSpacingAtomicOnce();
+                }}
+                onChange={(e) => {
+                  const n = parseFloat(e.target.value);
+                  if (Number.isFinite(n)) {
+                    applyUnifiedSpacing('paragraphAfter', n, {
+                      scope: spacingScope,
+                      commit: false,
+                    });
+                  }
+                }}
+                onPointerUp={commitPendingSpacingDrag}
+                onTouchEnd={commitPendingSpacingDrag}
+                onPointerCancel={commitPendingSpacingDrag}
+                onBlur={commitPendingSpacingDrag}
+                className="w-full accent-teal-600 cursor-pointer"
+                dir="ltr"
+              />
+            </div>
+
+            {lineFitFeedback && (
+              <div className="text-[9.5px] font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
+                {lineFitFeedback}
+              </div>
+            )}
+
+            {/* Open Full Advanced Bottom Sheet Button */}
+            <button
+              type="button"
+              onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+              onMouseDown={handleBtnMouseDown}
+              onClick={() => {
+                saveCurrentSelection();
+                setActiveDropdown(null);
+                setShowAdvancedSpacingSheet(true);
+              }}
+              className="w-full py-2 px-3 rounded-xl bg-gradient-to-l from-sky-600 to-blue-700 hover:from-sky-500 hover:to-blue-600 text-white font-bold text-[11.5px] flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span>الإعدادات المتقدمة</span>
+            </button>
+          </div>,
+          document.body
+        )}
+
+      {/* اللوحة السفلية الكاملة لإعدادات التباعد المتقدمة */}
+      {showAdvancedSpacingSheet && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            dir="rtl"
+            data-print-hide="true"
+            className="fixed inset-0 z-[100000] flex items-end justify-center bg-slate-950/35 backdrop-blur-[2px] no-print home-ribbon-popover"
+            onClick={() => setShowAdvancedSpacingSheet(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => {
+                const targetEl = e.target as HTMLElement | null;
+                if (!targetEl || !['INPUT', 'SELECT', 'LABEL', 'OPTION'].includes(targetEl.tagName)) {
+                  e.preventDefault();
+                }
+                e.stopPropagation();
+              }}
+              className="w-full max-w-[540px] max-h-[84vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-t-3xl border-t-2 border-x border-sky-200 dark:border-slate-700 shadow-[0_-16px_48px_rgba(15,23,42,0.28)] px-4 pt-2.5 pb-6 space-y-3 text-xs select-none"
+            >
+              <div className="w-12 h-1.5 rounded-full bg-slate-300 dark:bg-slate-600 mx-auto" />
+
+              {/* Header */}
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+                <div className="flex items-center gap-2 min-w-0">
+                  <SlidersHorizontal className="w-4 h-4 text-sky-700 shrink-0" />
+                  <span className="font-black text-slate-900 dark:text-slate-100 text-[13px]">
+                    الإعدادات المتقدمة للتباعد والاحتواء
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => handleResetAllSpacing(spacingScope)}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 text-[10.5px] font-bold transition cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>إعادة ضبط</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={handleBtnMouseDown}
+                    onClick={() => setShowAdvancedSpacingSheet(false)}
+                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
+                    title="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Scope Selector */}
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'selected', label: 'المحدد' },
+                    { id: 'paragraph', label: 'الفقرة' },
+                    { id: 'wholeDoc', label: 'المستند' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
+                    onClick={() => {
+                      setSpacingScope(item.id);
+                      setLetterSpacingScope(item.id);
+                      setWordSpacingScope(item.id);
+                    }}
+                    className={`py-1.5 rounded-lg text-center cursor-pointer transition ${
+                      spacingScope === item.id
+                        ? 'bg-blue-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-white/70'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Primary 3 Spacing Sliders + Paragraph Before */}
+              <div className="space-y-2.5 p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                {/* التباعد بين الحروف */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800 dark:text-slate-100">التباعد بين الحروف</span>
+                    <div className="flex items-center gap-1" dir="ltr">
+                      <input
+                        type="number"
+                        step={activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.25}
+                        min={-2}
+                        max={20}
+                        value={activeCaretLetterSpacing.value}
+                        onChange={(e) => {
+                          const n = parseFloat(e.target.value);
+                          if (Number.isFinite(n)) {
+                            applyUnifiedSpacing('letterSpacing', n, {
+                              unit: activeCaretLetterSpacing.unit,
+                              scope: spacingScope,
+                              commit: true,
+                            });
+                          }
+                        }}
+                        className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded-md px-1 py-0.5 bg-white"
+                      />
+                      <select
+                        value={activeCaretLetterSpacing.unit}
+                        onChange={(e) => {
+                          const nextUnit = e.target.value === 'em' ? 'em' : 'px';
+                          applyUnifiedSpacing('letterSpacing', activeCaretLetterSpacing.value, {
+                            unit: nextUnit,
+                            scope: spacingScope,
+                            commit: true,
+                          });
+                        }}
+                        className="border border-slate-300 rounded-md px-1 py-0.5 text-[10.5px] font-bold bg-white cursor-pointer"
+                      >
+                        <option value="px">px</option>
+                        <option value="em">em</option>
+                      </select>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={-2}
+                    max={activeCaretLetterSpacing.unit === 'em' ? 0.5 : 20}
+                    step={activeCaretLetterSpacing.unit === 'em' ? 0.02 : 0.25}
+                    value={activeCaretLetterSpacing.value}
+                    onPointerDown={() => {
+                      saveCurrentSelection();
+                      prepareSpacingAtomicOnce();
+                    }}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      if (Number.isFinite(n)) {
+                        applyUnifiedSpacing('letterSpacing', n, {
+                          unit: activeCaretLetterSpacing.unit,
+                          scope: spacingScope,
+                          commit: false,
+                        });
+                      }
+                    }}
+                    onPointerUp={commitPendingSpacingDrag}
+                    onTouchEnd={commitPendingSpacingDrag}
+                    onPointerCancel={commitPendingSpacingDrag}
+                    onBlur={commitPendingSpacingDrag}
+                    className="w-full accent-sky-600 cursor-pointer"
+                    dir="ltr"
+                  />
+                  <p className="text-[9.5px] text-slate-500">
+                    القيمة 0px تحفظ الاتصال القياسي للحروف العربية؛ يمكنك التعديل مباشرة بأي وحدة (px / em).
+                  </p>
+                </div>
+
+                {/* المسافة بين السطور */}
+                <div className="space-y-1 pt-2 border-t border-slate-200/80 dark:border-slate-700">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800 dark:text-slate-100">المسافة بين السطور</span>
+                    <input
+                      type="number"
+                      step={0.05}
+                      min={0.9}
+                      max={3.5}
+                      value={activeCaretLineSpacing}
+                      onChange={(e) => {
+                        const n = parseFloat(e.target.value);
+                        if (Number.isFinite(n)) {
+                          applyUnifiedSpacing('lineSpacing', n, { scope: spacingScope, commit: true });
+                        }
+                      }}
+                      className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded-md px-1 py-0.5 bg-white"
+                      dir="ltr"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={1.0}
+                    max={3.0}
+                    step={0.05}
+                    value={Math.max(1.0, Math.min(3.0, activeCaretLineSpacing))}
+                    onPointerDown={() => {
+                      saveCurrentSelection();
+                      prepareSpacingAtomicOnce();
+                    }}
+                    onChange={(e) => {
+                      const n = parseFloat(e.target.value);
+                      if (Number.isFinite(n)) {
+                        applyUnifiedSpacing('lineSpacing', n, { scope: spacingScope, commit: false });
+                      }
+                    }}
+                    onPointerUp={commitPendingSpacingDrag}
+                    onTouchEnd={commitPendingSpacingDrag}
+                    onPointerCancel={commitPendingSpacingDrag}
+                    onBlur={commitPendingSpacingDrag}
+                    className="w-full accent-indigo-600 cursor-pointer"
+                    dir="ltr"
+                  />
+                  <div className="grid grid-cols-6 gap-1 pt-0.5">
+                    {[1.0, 1.15, 1.5, 2.0, 2.5, 3.0].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onMouseDown={handleBtnMouseDown}
+                        onClick={() => applyUnifiedSpacing('lineSpacing', v, { scope: spacingScope, commit: true })}
+                        className={`py-1 rounded border text-[10px] font-mono font-bold cursor-pointer transition ${
+                          activeCaretLineSpacing === v
+                            ? 'bg-indigo-100 border-indigo-400 text-indigo-900'
+                            : 'bg-white border-slate-200 hover:bg-sky-50 text-slate-700'
+                        }`}
+                      >
+                        {v}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* التباعد بين الفقرات (بعد وقبل) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80 dark:border-slate-700">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">بعد الفقرة (pt)</span>
+                      <input
+                        type="number"
+                        step={1}
+                        min={0}
+                        max={48}
+                        value={activeCaretParagraphSpacingAfter}
+                        onChange={(e) => {
+                          const n = parseFloat(e.target.value);
+                          if (Number.isFinite(n)) {
+                            applyUnifiedSpacing('paragraphAfter', n, { scope: spacingScope, commit: true });
+                          }
+                        }}
+                        className="w-14 text-center font-mono text-[11px] font-bold border border-slate-300 rounded-md px-1 py-0.5 bg-white"
+                        dir="ltr"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={36}
+                      step={1}
+                      value={Math.max(0, Math.min(36, activeCaretParagraphSpacingAfter))}
+                      onPointerDown={() => {
+                        saveCurrentSelection();
+                        prepareSpacingAtomicOnce();
+                      }}
+                      onChange={(e) => {
+                        const n = parseFloat(e.target.value);
+                        if (Number.isFinite(n)) {
+                          applyUnifiedSpacing('paragraphAfter', n, { scope: spacingScope, commit: false });
+                        }
+                      }}
+                      onPointerUp={commitPendingSpacingDrag}
+                      onTouchEnd={commitPendingSpacingDrag}
+                      onPointerCancel={commitPendingSpacingDrag}
+                      onBlur={commitPendingSpacingDrag}
+                      className="w-full accent-teal-600 cursor-pointer"
+                      dir="ltr"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">قبل الفقرة (pt)</span>
+                      <input
+                        type="number"
+                        step={1}
+                        min={0}
+                        max={48}
+                        value={activeCaretParagraphSpacingBefore}
+                        onChange={(e) => {
+                          const n = parseFloat(e.target.value);
+                          if (Number.isFinite(n)) {
+                            applyUnifiedSpacing('paragraphBefore', n, { scope: spacingScope, commit: true });
+                          }
+                        }}
+                        className="w-14 text-center font-mono text-[11px] font-bold border border-slate-300 rounded-md px-1 py-0.5 bg-white"
+                        dir="ltr"
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={36}
+                      step={1}
+                      value={Math.max(0, Math.min(36, activeCaretParagraphSpacingBefore))}
+                      onPointerDown={() => {
+                        saveCurrentSelection();
+                        prepareSpacingAtomicOnce();
+                      }}
+                      onChange={(e) => {
+                        const n = parseFloat(e.target.value);
+                        if (Number.isFinite(n)) {
+                          applyUnifiedSpacing('paragraphBefore', n, { scope: spacingScope, commit: false });
+                        }
+                      }}
+                      onPointerUp={commitPendingSpacingDrag}
+                      onTouchEnd={commitPendingSpacingDrag}
+                      onPointerCancel={commitPendingSpacingDrag}
+                      onBlur={commitPendingSpacingDrag}
+                      className="w-full accent-teal-600 cursor-pointer"
+                      dir="ltr"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Word Spacing Section */}
+              <div className="space-y-2 p-3 rounded-2xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-100">تباعد الكلمات (Word Spacing)</span>
+                  <div className="flex items-center gap-1" dir="ltr">
+                    <input
+                      type="number"
+                      step={activeCaretWordSpacing.unit === 'em' ? 0.05 : 0.5}
+                      min={-4}
+                      max={40}
+                      value={activeCaretWordSpacing.value}
+                      onChange={(e) => {
+                        const n = parseFloat(e.target.value);
+                        if (Number.isFinite(n)) {
+                          applyUnifiedSpacing('wordSpacing', n, {
+                            unit: activeCaretWordSpacing.unit,
+                            scope: spacingScope,
+                            commit: true,
+                          });
+                        }
+                      }}
+                      className="w-16 text-center font-mono text-[11px] font-bold border border-slate-300 rounded-md px-1 py-0.5 bg-white"
+                    />
+                    <select
+                      value={activeCaretWordSpacing.unit}
+                      onChange={(e) => {
+                        const nextUnit = e.target.value as 'px' | 'em' | 'pt';
+                        applyUnifiedSpacing('wordSpacing', activeCaretWordSpacing.value, {
+                          unit: nextUnit,
+                          scope: spacingScope,
+                          commit: true,
+                        });
+                      }}
+                      className="border border-slate-300 rounded-md px-1 py-0.5 text-[10.5px] font-bold bg-white cursor-pointer"
+                    >
+                      <option value="px">px</option>
+                      <option value="pt">pt</option>
+                      <option value="em">em</option>
+                    </select>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={activeCaretWordSpacing.unit === 'em' ? -0.3 : -4}
+                  max={activeCaretWordSpacing.unit === 'em' ? 1 : 20}
+                  step={activeCaretWordSpacing.unit === 'em' ? 0.05 : 0.5}
+                  value={activeCaretWordSpacing.value}
+                  onPointerDown={() => {
+                    saveCurrentSelection();
+                    prepareSpacingAtomicOnce();
+                  }}
+                  onChange={(e) => {
+                    const n = parseFloat(e.target.value);
+                    if (Number.isFinite(n)) {
+                      applyUnifiedSpacing('wordSpacing', n, {
+                        unit: activeCaretWordSpacing.unit,
+                        scope: spacingScope,
+                        commit: false,
+                      });
+                    }
+                  }}
+                  onPointerUp={commitPendingSpacingDrag}
+                  onTouchEnd={commitPendingSpacingDrag}
+                  onPointerCancel={commitPendingSpacingDrag}
+                  onBlur={commitPendingSpacingDrag}
+                  className="w-full accent-amber-600 cursor-pointer"
+                  dir="ltr"
+                />
+                <div className="grid grid-cols-6 gap-1">
+                  {[
+                    { label: '0', val: 0, unit: 'px' as const },
+                    { label: '2px', val: 2, unit: 'px' as const },
+                    { label: '4px', val: 4, unit: 'px' as const },
+                    { label: '6px', val: 6, unit: 'px' as const },
+                    { label: '0.15em', val: 0.15, unit: 'em' as const },
+                    { label: '0.3em', val: 0.3, unit: 'em' as const },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() =>
+                        applyUnifiedSpacing('wordSpacing', preset.val, {
+                          unit: preset.unit,
+                          scope: spacingScope,
+                          commit: true,
+                        })
+                      }
+                      className={`py-1 px-1 rounded border text-[9.5px] font-bold cursor-pointer transition ${
+                        activeCaretWordSpacing.value === preset.val && activeCaretWordSpacing.unit === preset.unit
+                          ? 'bg-amber-100 border-amber-400 text-amber-950'
+                          : 'bg-white border-slate-200 hover:bg-sky-50 text-slate-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* A4 Line Fit & Smart Kashida Merge */}
+              {renderLineFitSection(spacingScope)}
+            </div>
+          </div>,
+          document.body
+        )}
 
     </div>
   );
@@ -5303,10 +9180,13 @@ export const WordHomeTab = React.memo(WordHomeTabComponent, (prev, next) => {
     p.isItalic === n.isItalic &&
     p.isUnderline === n.isUnderline &&
     p.textColor === n.textColor &&
+    p.highlightColor === n.highlightColor &&
     p.paragraphBgColor === n.paragraphBgColor &&
     p.direction === n.direction &&
     p.firstLineIndent === n.firstLineIndent &&
     p.lineSpacing === n.lineSpacing &&
+    p.paragraphSpacingBefore === n.paragraphSpacingBefore &&
+    p.paragraphSpacingAfter === n.paragraphSpacingAfter &&
     p.wordSpacing === n.wordSpacing &&
     p.wordSpacingUnit === n.wordSpacingUnit &&
     p.letterSpacing === n.letterSpacing &&

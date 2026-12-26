@@ -751,40 +751,42 @@ export function useSmartInputSurfaceSwitcher(): SmartInputSurfaceState {
     let willHideHandle: { remove: () => void } | null = null;
     let didHideHandle: { remove: () => void } | null = null;
 
-    try {
-      Keyboard.addListener('keyboardWillShow', (info) => {
-        handleImeShown(info.keyboardHeight || 280, 'native');
-      })
-        .then((h) => {
-          willShowHandle = h;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        Keyboard.addListener('keyboardWillShow', (info) => {
+          handleImeShown(info.keyboardHeight || 280, 'native');
         })
-        .catch(() => {});
+          .then((h) => {
+            willShowHandle = h;
+          })
+          .catch(() => {});
 
-      Keyboard.addListener('keyboardDidShow', (info) => {
-        handleImeShown(info.keyboardHeight || 280, 'native');
-      })
-        .then((h) => {
-          didShowHandle = h;
+        Keyboard.addListener('keyboardDidShow', (info) => {
+          handleImeShown(info.keyboardHeight || 280, 'native');
         })
-        .catch(() => {});
+          .then((h) => {
+            didShowHandle = h;
+          })
+          .catch(() => {});
 
-      Keyboard.addListener('keyboardWillHide', () => {
-        handleImeHidden('native');
-      })
-        .then((h) => {
-          willHideHandle = h;
+        Keyboard.addListener('keyboardWillHide', () => {
+          handleImeHidden('native');
         })
-        .catch(() => {});
+          .then((h) => {
+            willHideHandle = h;
+          })
+          .catch(() => {});
 
-      Keyboard.addListener('keyboardDidHide', () => {
-        handleImeHidden('native');
-      })
-        .then((h) => {
-          didHideHandle = h;
+        Keyboard.addListener('keyboardDidHide', () => {
+          handleImeHidden('native');
         })
-        .catch(() => {});
-    } catch {
-      // Non-Capacitor environment
+          .then((h) => {
+            didHideHandle = h;
+          })
+          .catch(() => {});
+      } catch {
+        // Non-Capacitor environment
+      }
     }
 
     return () => {

@@ -474,7 +474,7 @@ export function calculateUnifiedPaperDimensionsAndScale(
   const direction: 'rtl' | 'ltr' = params.direction === 'ltr' ? 'ltr' : 'rtl';
   const letterSpacing = Number.isFinite(Number(params.letterSpacing)) ? Number(params.letterSpacing) : 0;
   const letterSpacingUnit: 'px' | 'em' = params.letterSpacingUnit === 'em' ? 'em' : 'px';
-  const letterSpacingCss = direction === 'rtl' || letterSpacing === 0 ? '0px' : `${letterSpacing}${letterSpacingUnit}`;
+  const letterSpacingCss = letterSpacing === 0 ? '0px' : `${letterSpacing}${letterSpacingUnit}`;
 
   const paragraphSpacingBeforePt = params.paragraphSpacingBefore ?? 0;
   const paragraphSpacingAfterPt = params.paragraphSpacingAfter ?? 2;
@@ -559,6 +559,88 @@ export function getUsablePageContentHeightPx(metrics: UnifiedPaperMetrics): numb
   // هامش أمان دقيق لا يسرق ارتفاع سطر كامل أسفل الصفحة لأن التشكيل وحروف النزول تستفيد من paddingBottom الفعلي
   const safetyBufferPx = metrics.marginsCm.bottom < 0.15 ? 4 : 2;
   return Math.max(120, Math.floor(effectiveBase) - safetyBufferPx);
+}
+
+export const WORD_EDITOR_FLUSH_SYNC_EVENT = 'office-word-flush-sync';
+
+export function flushWordEditorLiveDomSync(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(WORD_EDITOR_FLUSH_SYNC_EVENT));
+  } catch {}
+}
+
+export interface ReferenceA4LayoutSpec {
+  widthMm: number;
+  heightMm: number;
+  widthCss: string;
+  heightCss: string;
+  printableWidthMm: number;
+  printableWidthCss: string;
+  bodyHeightCss: string;
+  headerHeightCss: string;
+  footerHeightCss: string;
+  paddingTopCss: string;
+  paddingBottomCss: string;
+  paddingLeftCss: string;
+  paddingRightCss: string;
+  fontFamily: string;
+  fontWeight: string;
+  fontSizePt: number;
+  lineSpacing: number;
+  firstLineIndentCss: string;
+  letterSpacingCss: string;
+  wordSpacingCss: string;
+  direction: 'rtl' | 'ltr';
+  textAlign: string;
+}
+
+/**
+ * Single Source of Truth for physical A4 (or active paper) page geometry & typography
+ * shared identically by WordEditor, PrintPreviewModal, PdfPreviewModal, PrintHandler, and PDF Export.
+ */
+export function buildReferenceA4LayoutSpec(metrics: UnifiedPaperMetrics): ReferenceA4LayoutSpec {
+  const printableWidthMm = Math.max(
+    20,
+    Math.round((metrics.widthMm - (metrics.marginsCm.left + metrics.marginsCm.right) * 10) * 1000) / 1000
+  );
+  const direction = metrics.capacity.direction;
+  return {
+    widthMm: metrics.widthMm,
+    heightMm: metrics.heightMm,
+    widthCss: `${metrics.widthMm}mm`,
+    heightCss: `${metrics.heightMm}mm`,
+    printableWidthMm,
+    printableWidthCss: `${printableWidthMm}mm`,
+    bodyHeightCss: `calc(${metrics.heightMm}mm - ${metrics.headerHeightCm + metrics.footerHeightCm}cm)`,
+    headerHeightCss: `${metrics.headerHeightCm}cm`,
+    footerHeightCss: `${metrics.footerHeightCm}cm`,
+    paddingTopCss: `${metrics.bodyPaddingTopCm}cm`,
+    paddingBottomCss: `${metrics.bodyPaddingBottomCm}cm`,
+    paddingLeftCss: `${metrics.marginsCm.left}cm`,
+    paddingRightCss: `${metrics.marginsCm.right}cm`,
+    fontFamily: metrics.capacity.fontFamily,
+    fontWeight: metrics.capacity.fontWeight,
+    fontSizePt: metrics.capacity.fontSizePt,
+    lineSpacing: metrics.capacity.lineSpacing,
+    firstLineIndentCss: metrics.capacity.firstLineIndentCss,
+    letterSpacingCss: metrics.capacity.letterSpacingCss,
+    wordSpacingCss: metrics.capacity.wordSpacingCss,
+    direction,
+    textAlign: metrics.capacity.textAlign,
+  };
+}
+
+/**
+ * Generates exact 1:1 @page rule with margin: 0 (e.g. `@page { size: A4 portrait; margin: 0; }`)
+ */
+export function buildUnifiedAtPageCss(metrics: UnifiedPaperMetrics): string {
+  const orientation = metrics.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const namedCssSizes = new Set<SupportedPaperKey>(['A4', 'A3', 'A5', 'Letter', 'Legal']);
+  const sizeExpr = namedCssSizes.has(metrics.paperSize)
+    ? `${metrics.paperSize} ${orientation}`
+    : `${metrics.widthMm}mm ${metrics.heightMm}mm`;
+  return `@page { size: ${sizeExpr}; margin: 0; }`;
 }
 
 export function resolveWordEffectiveHeaderFooter(
@@ -959,9 +1041,12 @@ export function enforcePdfExportRtlAndAlignment(
     const effectiveDir = resolveEffectiveDir(el);
     const explicitAlign = resolveExplicitAlign(el);
 
+    const existingUnicodeBidi = (el.style.unicodeBidi || '').trim().toLowerCase();
     el.setAttribute('dir', effectiveDir);
     el.style.direction = effectiveDir;
-    el.style.unicodeBidi = 'isolate';
+    if (existingUnicodeBidi !== 'plaintext') {
+      el.style.unicodeBidi = 'isolate';
+    }
 
     if (rawTag === 'ul' || rawTag === 'ol') {
       el.style.listStylePosition = 'outside';
@@ -1014,12 +1099,16 @@ export function enforcePdfExportRtlAndAlignment(
     }
   });
 
-  rootEl.querySelectorAll<HTMLElement>('span, mark, code, strong, b, em, i, u, a').forEach((inlineEl) => {
+  rootEl.querySelectorAll<HTMLElement>('span, mark, code, a').forEach((inlineEl) => {
+    if (inlineEl.classList.contains('spellcheck-error') || inlineEl.hasAttribute('data-spellcheck-error')) {
+      return;
+    }
     const ownDir = (inlineEl.getAttribute('dir') || '').trim().toLowerCase();
     if (ownDir === 'auto') {
       inlineEl.setAttribute('dir', resolveEffectiveDir(inlineEl));
     }
-    if (!inlineEl.style.unicodeBidi) {
+    const existingBidi = (inlineEl.style.unicodeBidi || '').trim().toLowerCase();
+    if (!existingBidi && (ownDir === 'rtl' || ownDir === 'ltr' || inlineEl.tagName === 'A' || inlineEl.hasAttribute('data-inline-border'))) {
       inlineEl.style.unicodeBidi = 'isolate';
     }
   });
@@ -1073,19 +1162,23 @@ function formatPdfExplicitListMarkerText(
   index: number,
   rawListStyleType: string,
   numberingStyleAttr: string,
-  htmlTypeAttr: string
+  htmlTypeAttr: string,
+  bulletCharAttr?: string
 ): string {
   const styleKey = (rawListStyleType || '').trim().toLowerCase();
   const numStyle = (numberingStyleAttr || '').trim().toLowerCase();
   const typeAttr = (htmlTypeAttr || '').trim();
-
-  if (styleKey === 'none') return '';
+  const customBullet = (bulletCharAttr || '').trim();
 
   if (tagName === 'ul') {
+    if (customBullet && customBullet !== 'none') return customBullet;
+    if (styleKey === 'none') return '';
     if (styleKey === 'circle' || typeAttr.toLowerCase() === 'circle') return '◦';
     if (styleKey === 'square' || typeAttr.toLowerCase() === 'square') return '▪';
     return '•';
   }
+
+  if (styleKey === 'none') return '';
 
   const effective = styleKey || numStyle || (
     typeAttr === 'a' ? 'lower-alpha' :
@@ -1134,6 +1227,13 @@ export const PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS = `
     list-style: none !important;
     list-style-type: none !important;
     list-style-image: none !important;
+  }
+  .print-worksheet-content ul[data-bullet-char] > li::before,
+  .preview-word-content ul[data-bullet-char] > li::before,
+  .pdf-preview-word-content ul[data-bullet-char] > li::before,
+  .pdf-word-content ul[data-bullet-char] > li::before {
+    content: none !important;
+    display: none !important;
   }
   .print-worksheet-content ul:not([data-explicit-dir="ltr"]),
   .print-worksheet-content ol:not([data-explicit-dir="ltr"]),
@@ -1242,9 +1342,12 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
     const explicitDirAttr = (blockEl.getAttribute('data-explicit-dir') || blockEl.getAttribute('dir') || '').trim().toLowerCase();
     const isExplicitLtr = explicitDirAttr === 'ltr';
     if (!isExplicitLtr && rootDir === 'rtl') {
+      const existingBidi = (blockEl.style.unicodeBidi || '').trim().toLowerCase();
       blockEl.setAttribute('dir', 'rtl');
       blockEl.style.setProperty('direction', 'rtl', 'important');
-      blockEl.style.setProperty('unicode-bidi', 'isolate', 'important');
+      if (existingBidi !== 'plaintext') {
+        blockEl.style.setProperty('unicode-bidi', 'isolate', 'important');
+      }
 
       const inlineAlign = (blockEl.style.textAlign || blockEl.getAttribute('align') || '').trim().toLowerCase();
       const alignMode = (blockEl.getAttribute('data-align-mode') || '').trim().toLowerCase();
@@ -1283,9 +1386,10 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
     const listIsLtr = explicitListDir === 'ltr' && !listHasArabic;
     const listDir: 'rtl' | 'ltr' = listIsLtr ? 'ltr' : (rootDir === 'rtl' || listHasArabic ? 'rtl' : 'ltr');
 
-    // Read numbering metadata BEFORE clearing CSS list-style-type
+    // Read numbering & custom bullet metadata BEFORE clearing CSS list-style-type
     const rawListStyleType = listEl.style.listStyleType || '';
     const numberingStyleAttr = listEl.getAttribute('data-numbering-style') || '';
+    const bulletCharAttr = listEl.getAttribute('data-bullet-char') || '';
     const htmlTypeAttr = listEl.getAttribute('type') || '';
     const isReversed = listEl.hasAttribute('reversed');
     const parsedStart = parseInt(listEl.getAttribute('start') || '', 10);
@@ -1367,12 +1471,47 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
         return;
       }
 
+      // Strip any redundant leading bullet or number prefix in the text node or inner block to prevent duplication (e.g. "• •")
+      const firstTextNode = Array.from(li.childNodes).find(
+        (n) => n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0
+      ) as Text | undefined;
+      if (firstTextNode) {
+        const trimmedText = (firstTextNode.textContent || '').trim();
+        if (tagName === 'ul') {
+          if (/^[•\-*▪▫■□◆◇●○🔹🔸✔️☑✅⁃]/.test(trimmedText)) {
+            firstTextNode.textContent = (firstTextNode.textContent || '').replace(/^[•\-*▪▫■□◆◇●○🔹🔸✔️☑✅⁃]+\s*/, '');
+          }
+        } else if (tagName === 'ol') {
+          const numPrefixRegex = new RegExp(`^(\\(?\\d+\\)?|[أ-ي]\\-|[أ-ي]\\.)\\s*`);
+          if (numPrefixRegex.test(trimmedText)) {
+            firstTextNode.textContent = (firstTextNode.textContent || '').replace(numPrefixRegex, '');
+          }
+        }
+      }
+
+      const firstElChild = Array.from(li.children).find(
+        (el) => /^(p|div)$/i.test(el.tagName) && !el.matches('[data-word-image-wrapper], [data-word-shape], .word-shape-wrapper, ul, ol, table')
+      ) as HTMLElement | undefined;
+      if (firstElChild && firstElChild.firstChild && firstElChild.firstChild.nodeType === Node.TEXT_NODE) {
+        const elText = (firstElChild.firstChild.textContent || '').trim();
+        if (tagName === 'ul' && /^[•\-*▪▫■□◆◇●○🔹🔸✔️☑✅⁃]/.test(elText)) {
+          firstElChild.firstChild.textContent = (firstElChild.firstChild.textContent || '').replace(/^[•\-*▪▫■□◆◇●○🔹🔸✔️☑✅⁃]+\s*/, '');
+        } else if (tagName === 'ol') {
+          const numPrefixRegex = new RegExp(`^(\\(?\\d+\\)?|[أ-ي]\\-|[أ-ي]\\.)\\s*`);
+          if (numPrefixRegex.test(elText)) {
+            firstElChild.firstChild.textContent = (firstElChild.firstChild.textContent || '').replace(numPrefixRegex, '');
+          }
+        }
+      }
+
+      const liBulletAttr = li.getAttribute('data-bullet-char') || bulletCharAttr;
       const markerText = formatPdfExplicitListMarkerText(
         tagName,
         currentNumber,
         liOwnStyleType || rawListStyleType,
         numberingStyleAttr,
-        htmlTypeAttr
+        htmlTypeAttr,
+        liBulletAttr
       );
       if (!markerText) {
         return;
@@ -1389,7 +1528,10 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
         markerSpan.style.marginRight = '6px';
         markerSpan.style.marginLeft = '0';
       }
-      markerSpan.style.fontWeight = 'inherit';
+      markerSpan.style.fontWeight = tagName === 'ul' && liBulletAttr ? 'normal' : 'inherit';
+      if (tagName === 'ul' && liBulletAttr) {
+        markerSpan.style.fontFamily = '"Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif';
+      }
       markerSpan.style.unicodeBidi = 'isolate';
       markerSpan.textContent = markerText;
 
@@ -1422,6 +1564,423 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
         li.insertBefore(markerSpan, li.firstChild);
       } else {
         li.appendChild(markerSpan);
+      }
+    });
+  });
+}
+
+export const PDF_MATERIALIZED_LIST_MARKERS_CSS = `
+  ol[data-pdf-materialized-list="true"],
+  ul[data-pdf-materialized-list="true"],
+  ol[data-pdf-materialized-list="true"] > li,
+  ul[data-pdf-materialized-list="true"] > li,
+  li[data-pdf-materialized-item="true"] {
+    list-style: none !important;
+    list-style-type: none !important;
+    list-style-image: none !important;
+    overflow: visible !important;
+  }
+  ol[data-pdf-materialized-list="true"] > li,
+  ul[data-pdf-materialized-list="true"] > li,
+  li[data-pdf-materialized-item="true"] {
+    display: block !important;
+    position: relative !important;
+  }
+  ol[data-pdf-materialized-list="true"] > li::marker,
+  ul[data-pdf-materialized-list="true"] > li::marker,
+  li[data-pdf-materialized-item="true"]::marker {
+    content: none !important;
+    display: none !important;
+  }
+  ul[data-pdf-materialized-list="true"][data-bullet-char] > li::before,
+  li[data-pdf-materialized-item="true"]::before {
+    content: none !important;
+    display: none !important;
+  }
+  span[data-pdf-marker="true"] {
+    position: absolute !important;
+    top: 0 !important;
+    display: inline-block !important;
+    white-space: nowrap !important;
+    overflow: visible !important;
+    pointer-events: none !important;
+    user-select: none !important;
+    unicode-bidi: isolate !important;
+    font-variant-numeric: normal !important;
+    letter-spacing: 0px !important;
+    word-spacing: 0px !important;
+    text-indent: 0px !important;
+    line-height: inherit !important;
+    font-weight: inherit !important;
+    font-size: inherit !important;
+    color: inherit !important;
+    z-index: 2 !important;
+  }
+  .preview-word-content,
+  .print-worksheet-content,
+  .pdf-preview-word-content,
+  .pdf-word-content {
+    overflow-x: visible !important;
+  }
+`;
+
+function parsePxFromInlineLength(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return 0;
+  const num = parseFloat(trimmed);
+  if (Number.isNaN(num) || !Number.isFinite(num)) return 0;
+  if (trimmed.endsWith('cm')) return num * 37.795275591;
+  if (trimmed.endsWith('mm')) return num * 3.7795275591;
+  if (trimmed.endsWith('pt')) return num * (96 / 72);
+  if (trimmed.endsWith('em') || trimmed.endsWith('rem')) return num * 16;
+  return num;
+}
+
+/**
+ * Cloned-DOM-only pass for PDF / Print export:
+ * 1. Prevents right-edge RTL clipping by relaxing horizontal overflow: hidden on line/list/body wrappers
+ *    while preserving vertical page-break bounds and A4 (210mm x 297mm) dimensions.
+ * 2. Converts every <ol> / <ul> / <li> inside clonedRoot to list-style: none and materializes the real
+ *    visible number (Arabic-Indic digits in RTL: ١. ٢. ٣. ٤. ٥.) or bullet inside
+ *    <span data-pdf-marker="true"> positioned inside the list's padding-inline-start gutter so
+ *    line-wrapping, spacing, and page breaks stay 100% identical to the live preview without relying on ::marker.
+ * Never mutates the live editor DOM.
+ */
+export function materializeListNumbersForPdf(
+  clonedRoot: HTMLElement | null | undefined,
+  defaultDir: 'rtl' | 'ltr' = 'rtl'
+): void {
+  if (!clonedRoot || typeof clonedRoot.querySelectorAll !== 'function') return;
+  const ownerDoc = clonedRoot.ownerDocument || (typeof document !== 'undefined' ? document : null);
+  if (!ownerDoc) return;
+
+  const rootDir: 'rtl' | 'ltr' =
+    (clonedRoot.getAttribute('dir') || clonedRoot.style.direction || defaultDir).toLowerCase() === 'ltr'
+      ? 'ltr'
+      : 'rtl';
+
+  // Ensure horizontal overflow never clips the right start edge of RTL lines or list markers
+  // while keeping vertical clipping on fixed-height page bodies so page breaks never drift.
+  const relaxHorizontalOverflow = (el: HTMLElement) => {
+    const ov = (el.style.overflow || '').trim().toLowerCase();
+    const ovX = (el.style.overflowX || '').trim().toLowerCase();
+    if (ov === 'hidden' || ov === 'clip' || ovX === 'hidden' || ovX === 'clip') {
+      const ovY = (el.style.overflowY || '').trim().toLowerCase();
+      el.style.setProperty('overflow-x', 'visible', 'important');
+      if (ov === 'hidden' || ov === 'clip' || ovY === 'hidden' || ovY === 'clip') {
+        el.style.setProperty('overflow-y', 'hidden', 'important');
+      }
+    }
+  };
+
+  // Relax direct body wrapper inside A4 sheet clones (e.g. PrintPreviewModal export source body div)
+  Array.from(clonedRoot.children).forEach((child) => {
+    if (child instanceof HTMLElement && !child.hasAttribute('data-page-background-layer')) {
+      const isSheetBody =
+        child.matches('.print-worksheet-content, .preview-word-content, .pdf-preview-word-content, .pdf-word-content') ||
+        Boolean(child.querySelector('ol, ul, li, .preview-word-content, .print-worksheet-content'));
+      if (isSheetBody) {
+        relaxHorizontalOverflow(child);
+      }
+    }
+  });
+
+  clonedRoot
+    .querySelectorAll<HTMLElement>(
+      '.print-worksheet-content, .preview-word-content, .pdf-preview-word-content, .pdf-word-content, [data-doc-editor="true"], [data-word-target="body"]'
+    )
+    .forEach((contentContainer) => {
+      relaxHorizontalOverflow(contentContainer);
+    });
+
+  // Also ensure the cloned root sheet itself doesn't slice horizontal list start margins
+  // when rendering an inner body container directly.
+  if (
+    clonedRoot.matches(
+      '.print-worksheet-content, .preview-word-content, .pdf-preview-word-content, .pdf-word-content'
+    )
+  ) {
+    relaxHorizontalOverflow(clonedRoot);
+  }
+
+  const resolveElementDir = (el: HTMLElement): 'rtl' | 'ltr' => {
+    const explicit = (el.getAttribute('data-explicit-dir') || '').trim().toLowerCase();
+    if (explicit === 'ltr') return 'ltr';
+    if (explicit === 'rtl') return 'rtl';
+    let cur: HTMLElement | null = el;
+    while (cur && cur !== clonedRoot.parentElement) {
+      const d = (cur.getAttribute('data-explicit-dir') || cur.getAttribute('dir') || cur.style.direction || '').trim().toLowerCase();
+      if (d === 'ltr' || d === 'rtl') {
+        return d;
+      }
+      cur = cur.parentElement;
+    }
+    return rootDir;
+  };
+
+  const lists = Array.from(clonedRoot.querySelectorAll<HTMLElement>('ol, ul'));
+  lists.forEach((listEl) => {
+    if (listEl.closest('svg, script, style')) return;
+
+    const tagName = listEl.tagName.toLowerCase() as 'ol' | 'ul';
+    const inheritedDir = resolveElementDir(listEl);
+    const listHasArabic = PDF_RTL_ARABIC_CHAR_REGEX.test(listEl.textContent || '');
+    const isExplicitLtr = (listEl.getAttribute('data-explicit-dir') || '').trim().toLowerCase() === 'ltr';
+    const listDir: 'rtl' | 'ltr' = isExplicitLtr && !listHasArabic
+      ? 'ltr'
+      : (inheritedDir === 'rtl' || listHasArabic ? 'rtl' : 'ltr');
+
+    // Read numbering metadata BEFORE clearing list-style
+    const rawListStyleType = listEl.style.listStyleType || '';
+    const numberingStyleAttr = listEl.getAttribute('data-numbering-style') || '';
+    const bulletCharAttr = listEl.getAttribute('data-bullet-char') || '';
+    const htmlTypeAttr = listEl.getAttribute('type') || '';
+    const isReversed = listEl.hasAttribute('reversed');
+    const parsedStart = parseInt(listEl.getAttribute('start') || '', 10);
+
+    const directItems = Array.from(listEl.children).filter(
+      (child): child is HTMLLIElement => child.tagName.toLowerCase() === 'li'
+    );
+
+    const countedItems = directItems.filter((li) => li.getAttribute('data-flow-part') !== 'cont');
+    const countedLength = countedItems.length;
+    const startNumber = !Number.isNaN(parsedStart)
+      ? parsedStart
+      : (isReversed ? countedLength : 1);
+
+    // Pre-scan max numeric value to reserve exact padding-inline-start so numbers never clip
+    let maxNumberAbs = Math.abs(startNumber);
+    if (tagName === 'ol') {
+      let scanIdx = startNumber;
+      directItems.forEach((li) => {
+        if (li.getAttribute('data-flow-part') === 'cont') return;
+        const valAttr = li.getAttribute('value');
+        if (valAttr !== null && valAttr.trim() !== '') {
+          const parsedVal = parseInt(valAttr, 10);
+          if (!Number.isNaN(parsedVal)) scanIdx = parsedVal;
+        }
+        if (Math.abs(scanIdx) > maxNumberAbs) maxNumberAbs = Math.abs(scanIdx);
+        scanIdx += isReversed ? -1 : 1;
+      });
+    }
+
+    const minGutterPx =
+      tagName === 'ul'
+        ? (bulletCharAttr ? 28 : 24)
+        : (maxNumberAbs >= 100 ? 40 : maxNumberAbs >= 10 ? 32 : 24);
+
+    const existingPadPx = parsePxFromInlineLength(
+      listDir === 'rtl'
+        ? (listEl.style.paddingRight || listEl.style.paddingInlineStart)
+        : (listEl.style.paddingLeft || listEl.style.paddingInlineStart)
+    );
+    const gutterPx = Math.max(minGutterPx, Math.round(existingPadPx));
+    const markerGapPx = 6;
+    const markerWidthPx = Math.max(14, gutterPx - markerGapPx);
+
+    // Convert <ol>/<ul> to list-style: none and ensure overflow: visible
+    listEl.setAttribute('data-pdf-materialized-list', 'true');
+    listEl.style.setProperty('list-style', 'none', 'important');
+    listEl.style.setProperty('list-style-type', 'none', 'important');
+    listEl.style.setProperty('list-style-image', 'none', 'important');
+    listEl.style.setProperty('overflow', 'visible', 'important');
+    listEl.style.setProperty('overflow-x', 'visible', 'important');
+    listEl.style.setProperty('position', 'relative');
+
+    if (listDir === 'rtl') {
+      listEl.style.setProperty('padding-right', `${gutterPx}px`, 'important');
+      listEl.style.setProperty('padding-inline-start', `${gutterPx}px`, 'important');
+    } else {
+      listEl.style.setProperty('padding-left', `${gutterPx}px`, 'important');
+      listEl.style.setProperty('padding-inline-start', `${gutterPx}px`, 'important');
+    }
+
+    let runningIndex = startNumber;
+
+    directItems.forEach((li) => {
+      const liOwnStyleType = li.style.listStyleType || '';
+      const isContinuationFragment = li.getAttribute('data-flow-part') === 'cont';
+
+      // Convert <li> to list-style: none + block with relative anchor so ::marker is never needed
+      li.setAttribute('data-pdf-materialized-item', 'true');
+      li.style.setProperty('list-style', 'none', 'important');
+      li.style.setProperty('list-style-type', 'none', 'important');
+      li.style.setProperty('list-style-image', 'none', 'important');
+      li.style.setProperty('display', 'block', 'important');
+      li.style.setProperty('position', 'relative', 'important');
+      li.style.setProperty('overflow', 'visible', 'important');
+      li.style.setProperty('overflow-x', 'visible', 'important');
+      li.style.setProperty('text-indent', '0px', 'important');
+
+      if (isContinuationFragment) {
+        return;
+      }
+
+      if (tagName === 'ol') {
+        const liValueAttr = li.getAttribute('value');
+        if (liValueAttr !== null && liValueAttr.trim() !== '') {
+          const parsedVal = parseInt(liValueAttr, 10);
+          if (!Number.isNaN(parsedVal)) {
+            runningIndex = parsedVal;
+          }
+        }
+      }
+
+      const currentNumber = runningIndex;
+      runningIndex += isReversed ? -1 : 1;
+
+      // Avoid duplicate markers if already materialized
+      if (
+        li.querySelector(
+          ':scope > [data-pdf-marker="true"], :scope > p > [data-pdf-marker="true"], :scope > div > [data-pdf-marker="true"], :scope > [data-pdf-list-marker], :scope > p > [data-pdf-list-marker], :scope > div > [data-pdf-list-marker]'
+        )
+      ) {
+        return;
+      }
+
+      // Compute visible marker text (strictly Arabic-Indic digits for RTL <ol> numeric styles)
+      const liBulletAttr = li.getAttribute('data-bullet-char') || bulletCharAttr;
+      const effectiveStyle = (liOwnStyleType || rawListStyleType || numberingStyleAttr || '').trim().toLowerCase();
+      let markerText = '';
+      if (tagName === 'ol') {
+        if (effectiveStyle === 'none') {
+          markerText = '';
+        } else if (
+          listDir === 'rtl' &&
+          !['lower-alpha', 'lower-latin', 'upper-alpha', 'upper-latin', 'lower-roman', 'upper-roman', 'decimal-leading-zero'].includes(effectiveStyle)
+        ) {
+          markerText = `${toArabicIndicDigits(currentNumber)}.`;
+        } else {
+          markerText = formatPdfExplicitListMarkerText(
+            'ol',
+            currentNumber,
+            liOwnStyleType || rawListStyleType,
+            numberingStyleAttr,
+            htmlTypeAttr,
+            liBulletAttr
+          );
+        }
+      } else {
+        markerText = formatPdfExplicitListMarkerText(
+          'ul',
+          currentNumber,
+          liOwnStyleType || rawListStyleType,
+          numberingStyleAttr,
+          htmlTypeAttr,
+          liBulletAttr
+        );
+      }
+
+      if (!markerText) {
+        return;
+      }
+
+      // Prevent duplicate markers when list item text already starts with a redundant bullet/number + punctuation
+      const stripRedundantPrefix = (textNode: Text | null | undefined) => {
+        if (!textNode) return;
+        const raw = textNode.textContent || '';
+        const trimmed = raw.trimStart();
+        if (!trimmed) return;
+        if (tagName === 'ul') {
+          if (/^[•·▪▫■□◆◇●○◦🔹🔸✔️✔☑✅⁃]+\s+/.test(trimmed)) {
+            textNode.textContent = raw.replace(/^\s*[•·▪▫■□◆◇●○◦🔹🔸✔️✔☑✅⁃]+\s+/, '');
+          }
+        } else if (tagName === 'ol') {
+          const dupNumRegex = /^\s*(?:\(?[0-9٠-٩]+\)|[0-9٠-٩]+[.\-)]|[أ-ي][.\-)])\s+/;
+          if (dupNumRegex.test(raw)) {
+            textNode.textContent = raw.replace(dupNumRegex, '');
+          }
+        }
+      };
+
+      const firstTextNode = Array.from(li.childNodes).find(
+        (n) => n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0
+      ) as Text | undefined;
+      stripRedundantPrefix(firstTextNode);
+
+      const firstLeadingBlock = Array.from(li.children).find(
+        (el) => /^(p|div)$/i.test(el.tagName) && !el.matches('[data-word-image-wrapper], [data-word-shape], .word-shape-wrapper, ul, ol, table')
+      ) as HTMLElement | undefined;
+
+      // Determine insertion target: if <li> opens with a <p>/<div>, anchor inside it for exact baseline parity
+      let insertTarget: HTMLElement = li;
+      let hasLeadingInline = false;
+      for (const childNode of Array.from(li.childNodes)) {
+        if (childNode.nodeType === Node.TEXT_NODE) {
+          if ((childNode.textContent || '').trim().length > 0) {
+            hasLeadingInline = true;
+            break;
+          }
+        } else if (childNode.nodeType === Node.ELEMENT_NODE) {
+          const childEl = childNode as HTMLElement;
+          if (firstLeadingBlock && childEl === firstLeadingBlock) {
+            insertTarget = firstLeadingBlock;
+            if (firstLeadingBlock.firstChild && firstLeadingBlock.firstChild.nodeType === Node.TEXT_NODE) {
+              stripRedundantPrefix(firstLeadingBlock.firstChild as Text);
+            }
+            break;
+          }
+          hasLeadingInline = true;
+          break;
+        }
+      }
+
+      if (insertTarget !== li) {
+        insertTarget.style.setProperty('position', 'relative', 'important');
+        insertTarget.style.setProperty('overflow', 'visible', 'important');
+        insertTarget.style.setProperty('overflow-x', 'visible', 'important');
+        insertTarget.style.setProperty('text-indent', '0px', 'important');
+        insertTarget.style.setProperty('padding-right', '0px', 'important');
+        insertTarget.style.setProperty('padding-left', '0px', 'important');
+      }
+
+      const targetPadTop = parsePxFromInlineLength(insertTarget.style.paddingTop);
+
+      const markerSpan = ownerDoc.createElement('span');
+      markerSpan.setAttribute('data-pdf-marker', 'true');
+      markerSpan.setAttribute('dir', listDir);
+      markerSpan.setAttribute('aria-hidden', 'false');
+      markerSpan.style.setProperty('position', 'absolute', 'important');
+      markerSpan.style.setProperty('top', `${Math.max(0, Math.round(targetPadTop))}px`, 'important');
+      if (listDir === 'rtl') {
+        markerSpan.style.setProperty('right', `-${gutterPx}px`, 'important');
+        markerSpan.style.setProperty('left', 'auto', 'important');
+        markerSpan.style.setProperty('text-align', 'left', 'important');
+      } else {
+        markerSpan.style.setProperty('left', `-${gutterPx}px`, 'important');
+        markerSpan.style.setProperty('right', 'auto', 'important');
+        markerSpan.style.setProperty('text-align', 'right', 'important');
+      }
+      markerSpan.style.setProperty('width', `${markerWidthPx}px`, 'important');
+      markerSpan.style.setProperty('display', 'inline-block', 'important');
+      markerSpan.style.setProperty('white-space', 'nowrap', 'important');
+      markerSpan.style.setProperty('overflow', 'visible', 'important');
+      markerSpan.style.setProperty('pointer-events', 'none', 'important');
+      markerSpan.style.setProperty('unicode-bidi', 'isolate', 'important');
+      markerSpan.style.setProperty('font-variant-numeric', 'normal', 'important');
+      markerSpan.style.setProperty('letter-spacing', '0px', 'important');
+      markerSpan.style.setProperty('word-spacing', '0px', 'important');
+      markerSpan.style.setProperty('text-indent', '0px', 'important');
+      markerSpan.style.setProperty('line-height', 'inherit', 'important');
+      if (tagName === 'ul' && liBulletAttr) {
+        markerSpan.style.setProperty('font-weight', 'normal', 'important');
+        markerSpan.style.setProperty('font-family', '"Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif', 'important');
+      } else {
+        markerSpan.style.setProperty('font-weight', li.style.fontWeight || 'inherit', 'important');
+        if (li.style.fontFamily) {
+          markerSpan.style.setProperty('font-family', li.style.fontFamily, 'important');
+        }
+        if (li.style.color) {
+          markerSpan.style.setProperty('color', li.style.color, 'important');
+        }
+      }
+      markerSpan.textContent = markerText;
+
+      if (hasLeadingInline || insertTarget.firstChild) {
+        insertTarget.insertBefore(markerSpan, insertTarget.firstChild);
+      } else {
+        insertTarget.appendChild(markerSpan);
       }
     });
   });
@@ -1830,6 +2389,14 @@ export function buildUnifiedWordContentCss(
   } = metrics.capacity;
   const headingTopPt = Math.max(6, paragraphSpacingBeforePt + 6);
   const fontWeightNum = Math.min(900, Math.max(100, parseInt(fontWeight, 10) || 400));
+  const weightStrokePx =
+    fontWeightNum <= 400
+      ? 0
+      : Math.min(0.55, Math.round(((fontWeightNum - 400) / 500) * 0.55 * 100) / 100);
+  const weightStrokeCss =
+    weightStrokePx > 0
+      ? `-webkit-text-stroke: ${weightStrokePx}px currentColor; paint-order: stroke fill;`
+      : '';
 
   return `
     ${scopeSelector},
@@ -1862,10 +2429,11 @@ export function buildUnifiedWordContentCss(
       font-family: ${fontFamily};
       font-weight: ${fontWeight};
       font-variation-settings: "wght" ${fontWeightNum};
+      ${weightStrokeCss}
       font-size: ${fontSizePt}pt;
       line-height: ${lineSpacing} !important;
       word-spacing: ${wordSpacingCss};
-      letter-spacing: ${direction === 'rtl' ? '0px' : letterSpacingCss};
+      letter-spacing: ${letterSpacingCss};
       font-variant-ligatures: normal common-ligatures contextual;
       font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
       text-align: ${textAlign};
@@ -1897,6 +2465,10 @@ export function buildUnifiedWordContentCss(
       direction: ${direction};
       unicode-bidi: isolate;
     }
+    ${scopeSelector} [style*="unicode-bidi: plaintext"],
+    ${scopeSelector} [style*="unicode-bidi:plaintext"] {
+      unicode-bidi: plaintext;
+    }
     ${scopeSelector} p:empty {
       min-height: 1.3em;
     }
@@ -1927,7 +2499,7 @@ export function buildUnifiedWordContentCss(
       unicode-bidi: isolate;
     }
     ${scopeSelector} p[style*="justify"],
-    ${scopeSelector} li[style*="justify"] {
+    ${scopeSelector} li[style*="justify"]:not([data-kashida]):not([data-canva-kashida="true"]):not([data-kashida-list-compat="true"]) {
       text-justify: inter-word;
       text-align-last: ${direction === 'rtl' ? 'right' : 'left'};
     }
@@ -1937,10 +2509,11 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} p[data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
     ${scopeSelector} p[data-canva-kashida="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
     ${scopeSelector} p[data-kashida-isolated="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
-    ${scopeSelector} [data-kashida="auto"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
-    ${scopeSelector} [data-kashida="low"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
-    ${scopeSelector} [data-kashida="medium"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
-    ${scopeSelector} [data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
+    ${scopeSelector} p[data-kashida-list-compat="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="auto"]:not(li):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="low"]:not(li):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="medium"]:not(li):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} [data-kashida="high"]:not(li):not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
       display: block !important;
       clear: both !important;
       text-indent: 0 !important;
@@ -1949,15 +2522,37 @@ export function buildUnifiedWordContentCss(
       text-align-last: ${direction === 'rtl' ? 'right' : 'left'};
       unicode-bidi: isolate !important;
     }
+    ${scopeSelector} li[data-kashida="auto"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} li[data-kashida="low"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} li[data-kashida="medium"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} li[data-kashida="high"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} li[data-canva-kashida="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} li[data-kashida-isolated="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]),
+    ${scopeSelector} li[data-kashida-list-compat="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
+      display: list-item !important;
+      list-style-position: outside !important;
+      clear: both !important;
+      text-indent: 0 !important;
+      text-align: justify !important;
+      text-justify: kashida !important;
+      text-align-last: ${direction === 'rtl' ? 'right' : 'left'} !important;
+      unicode-bidi: isolate !important;
+    }
+    ${scopeSelector} ol[data-explicit-dir="ltr"] > li[data-kashida]:not([data-kashida="none"]),
+    ${scopeSelector} ul[data-explicit-dir="ltr"] > li[data-kashida]:not([data-kashida="none"]),
+    ${scopeSelector} li[dir="ltr"][data-kashida]:not([data-kashida="none"]) {
+      text-align: justify !important;
+      text-align-last: left !important;
+    }
     ${scopeSelector} [data-line-fit="reflow_pull"],
     ${scopeSelector} [data-line-fit="fit_stretch_shrink"] {
       unicode-bidi: isolate !important;
       font-variant-ligatures: normal common-ligatures contextual;
       font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
     }
-    ${scopeSelector} [dir="rtl"] [data-line-fit],
-    ${scopeSelector} [data-line-fit][dir="rtl"] {
-      letter-spacing: 0px !important;
+    ${scopeSelector} [dir="rtl"] [data-line-fit]:not([data-custom-spacing="true"]),
+    ${scopeSelector} [data-line-fit][dir="rtl"]:not([data-custom-spacing="true"]) {
+      letter-spacing: 0px;
     }
     ${scopeSelector} [data-line-fit="fit_stretch_shrink"][data-line-fit-full="true"]:not([data-align-mode="center"]):not([style*="text-align: center"]):not([style*="text-align:center"]) {
       text-align: justify !important;
@@ -2019,6 +2614,56 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} ul {
       list-style-type: disc;
     }
+    ${scopeSelector} ul[data-bullet-char] {
+      list-style: none !important;
+      list-style-type: none !important;
+      list-style-image: none !important;
+    }
+    ${scopeSelector} ul[data-bullet-char]:not([data-explicit-dir="ltr"]) {
+      padding-right: 28px;
+      padding-left: 0;
+    }
+    ${scopeSelector} ul[data-bullet-char][data-explicit-dir="ltr"] {
+      padding-left: 28px;
+      padding-right: 0;
+    }
+    ${scopeSelector} ul[data-bullet-char] > li {
+      list-style: none !important;
+      list-style-type: none !important;
+      position: relative;
+    }
+    ${scopeSelector} ul[data-bullet-char]:not([data-explicit-dir="ltr"]) > li:not([data-flow-part="cont"])::before {
+      content: var(--bullet-char, "•");
+      position: absolute;
+      right: -1.45em;
+      top: 0;
+      width: 1.3em;
+      text-align: center;
+      line-height: inherit;
+      font-style: normal;
+      font-weight: normal;
+      letter-spacing: 0px;
+      unicode-bidi: isolate;
+      font-family: "Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif;
+    }
+    ${scopeSelector} ul[data-bullet-char][data-explicit-dir="ltr"] > li:not([data-flow-part="cont"])::before {
+      content: var(--bullet-char, "•");
+      position: absolute;
+      left: -1.45em;
+      top: 0;
+      width: 1.3em;
+      text-align: center;
+      line-height: inherit;
+      font-style: normal;
+      font-weight: normal;
+      letter-spacing: 0px;
+      unicode-bidi: isolate;
+      font-family: "Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif;
+    }
+    ${scopeSelector} ul[data-bullet-char] > li[data-flow-part="cont"]::before {
+      content: none !important;
+      display: none !important;
+    }
     ${scopeSelector} ol[data-explicit-dir="ltr"],
     ${scopeSelector} ul[data-explicit-dir="ltr"] {
       direction: ltr !important;
@@ -2051,11 +2696,25 @@ export function buildUnifiedWordContentCss(
       list-style-type: none !important;
       content: none !important;
     }
-    ${scopeSelector} span,
+    ${scopeSelector} span:not(.spellcheck-error):not([data-spellcheck-error]),
     ${scopeSelector} mark,
     ${scopeSelector} code {
       overflow: visible;
+    }
+    ${scopeSelector} span[dir]:not(.spellcheck-error):not([data-spellcheck-error]),
+    ${scopeSelector} mark,
+    ${scopeSelector} code {
       unicode-bidi: isolate;
+    }
+    ${scopeSelector} span[data-inline-border="true"] {
+      display: inline;
+      box-decoration-break: clone;
+      -webkit-box-decoration-break: clone;
+      letter-spacing: 0px;
+      unicode-bidi: isolate;
+      word-break: normal;
+      overflow-wrap: break-word;
+      box-sizing: border-box;
     }
     ${scopeSelector} [data-newspaper-columns] {
       display: block !important;
@@ -2169,13 +2828,24 @@ export function buildUnifiedWordContentCss(
       max-width: 100% !important;
       box-sizing: border-box !important;
     }
+    ${scopeSelector} .word-shape-visual svg path,
+    ${scopeSelector} .word-shape-visual svg rect,
+    ${scopeSelector} .word-shape-visual svg circle,
+    ${scopeSelector} .word-shape-visual svg ellipse,
+    ${scopeSelector} .word-shape-visual svg polygon,
+    ${scopeSelector} .word-shape-visual svg polyline,
+    ${scopeSelector} .word-shape-visual svg line {
+      vector-effect: non-scaling-stroke;
+    }
     ${scopeSelector} .word-shape-text {
       outline: none;
       box-sizing: border-box !important;
       word-break: normal !important;
       overflow-wrap: break-word !important;
       max-width: 100% !important;
-      unicode-bidi: isolate;
+      direction: rtl;
+      unicode-bidi: plaintext;
+      letter-spacing: 0px !important;
     }
     ${scopeSelector} table {
       max-width: 100% !important;
@@ -2205,7 +2875,8 @@ export function buildUnifiedWordContentCss(
       break-inside: avoid !important;
       page-break-inside: avoid !important;
     }
-    ${scopeSelector} strong, ${scopeSelector} b, ${scopeSelector} h1, ${scopeSelector} h2, ${scopeSelector} h3 { font-weight: ${Number(fontWeight) >= 700 ? '800' : '700'}; }
+    ${scopeSelector} strong:not([data-font-weight]):not([style*="font-weight"]), ${scopeSelector} b:not([data-font-weight]):not([style*="font-weight"]), ${scopeSelector} h1:not([data-font-weight]):not([style*="font-weight"]), ${scopeSelector} h2:not([data-font-weight]):not([style*="font-weight"]), ${scopeSelector} h3:not([data-font-weight]):not([style*="font-weight"]) { font-weight: ${Number(fontWeight) >= 700 ? '800' : '700'}; }
+    ${scopeSelector} [data-font-weight] { paint-order: stroke fill; }
     ${scopeSelector} em, ${scopeSelector} i { font-style: italic; }
     ${scopeSelector} u { text-decoration: underline; }
     ${scopeSelector} a.word-hyperlink,
@@ -2222,7 +2893,7 @@ export function buildUnifiedWordContentCss(
     ${scopeSelector} a.word-hyperlink-canva { color: #6d28d9; }
     ${scopeSelector} a.word-hyperlink-file { color: #0f766e; }
     ${scopeSelector} a.word-hyperlink-internal { color: #b45309; text-decoration-style: dashed; }
-    ${scopeSelector} .no-print, ${scopeSelector} .word-hyperlink-popover, ${scopeSelector} .word-hyperlink-badge, ${scopeSelector} button { display: none !important; }
+    ${scopeSelector} .no-print, ${scopeSelector} .word-hyperlink-popover, ${scopeSelector} .word-hyperlink-badge, ${scopeSelector} .shape-selection-overlay, ${scopeSelector} .shape-resize-handle, ${scopeSelector} .image-selection-overlay, ${scopeSelector} .image-resize-handle, ${scopeSelector} [data-print-margin-guide="true"], ${scopeSelector} [data-preview-guide="true"], ${scopeSelector} [data-print-hide="true"], ${scopeSelector} button { display: none !important; }
     ${HANDWRITING_FONT_CSS_SELECTORS.map(
       (fam) => `${scopeSelector} [style*="${fam}"]`
     ).join(',\n    ')},
@@ -2255,9 +2926,12 @@ function getMeasurementSandbox(metrics: UnifiedPaperMetrics): HTMLElement | null
     document.head.appendChild(styleEl);
   }
 
-  const sandboxWidthPx = Math.max(100, Math.round(metrics.printableWidthPx));
+  const sandboxWidthMm = Math.max(
+    20,
+    Math.round((metrics.widthMm - (metrics.marginsCm.left + metrics.marginsCm.right) * 10) * 1000) / 1000
+  );
   const sandboxStyleHash = [
-    sandboxWidthPx,
+    sandboxWidthMm,
     metrics.capacity.fontFamily,
     metrics.capacity.fontWeight,
     metrics.capacity.fontSizePt,
@@ -2290,9 +2964,9 @@ function getMeasurementSandbox(metrics: UnifiedPaperMetrics): HTMLElement | null
       #word-page-measurement-sandbox {
         display: flow-root !important;
         position: relative !important;
-        width: ${sandboxWidthPx}px !important;
-        min-width: ${sandboxWidthPx}px !important;
-        max-width: ${sandboxWidthPx}px !important;
+        width: ${sandboxWidthMm}mm !important;
+        min-width: ${sandboxWidthMm}mm !important;
+        max-width: ${sandboxWidthMm}mm !important;
         padding: 0 !important;
         margin: 0 !important;
         border: 0 !important;
@@ -2328,18 +3002,20 @@ function getMeasurementSandbox(metrics: UnifiedPaperMetrics): HTMLElement | null
     measurementSandboxHost.appendChild(measurementSandbox);
   }
 
-  measurementSandbox.style.setProperty('width', `${sandboxWidthPx}px`, 'important');
-  measurementSandbox.style.setProperty('min-width', `${sandboxWidthPx}px`, 'important');
-  measurementSandbox.style.setProperty('max-width', `${sandboxWidthPx}px`, 'important');
+  const sandboxLetterSpacing =
+    metrics.capacity.direction === 'rtl' ? '0px' : (metrics.capacity.letterSpacingCss || '0px');
+  measurementSandbox.style.setProperty('width', `${sandboxWidthMm}mm`, 'important');
+  measurementSandbox.style.setProperty('min-width', `${sandboxWidthMm}mm`, 'important');
+  measurementSandbox.style.setProperty('max-width', `${sandboxWidthMm}mm`, 'important');
   measurementSandbox.style.direction = metrics.capacity.direction || 'rtl';
   measurementSandbox.style.textAlign = metrics.capacity.textAlign || 'right';
   measurementSandbox.style.fontFamily = metrics.capacity.fontFamily || "'Amiri', serif";
   measurementSandbox.style.fontWeight = metrics.capacity.fontWeight || '400';
   measurementSandbox.style.fontVariationSettings = `"wght" ${Math.min(900, Math.max(100, parseInt(metrics.capacity.fontWeight || '400', 10) || 400))}`;
   measurementSandbox.style.fontSize = `${metrics.capacity.fontSizePt || 14}pt`;
-  measurementSandbox.style.lineHeight = `${metrics.capacity.lineSpacing || 1.6}`;
+  measurementSandbox.style.lineHeight = `${metrics.capacity.lineSpacing || 1.15}`;
   measurementSandbox.style.wordSpacing = metrics.capacity.wordSpacingCss || '0px';
-  measurementSandbox.style.letterSpacing = metrics.capacity.letterSpacingCss || '0px';
+  measurementSandbox.style.letterSpacing = sandboxLetterSpacing;
   (measurementSandbox.style as any).webkitTextSizeAdjust = '100%';
   (measurementSandbox.style as any).textSizeAdjust = '100%';
   return measurementSandbox;
@@ -2375,7 +3051,9 @@ function buildBlockMeasureSignature(metrics: UnifiedPaperMetrics, wrapperOpen: s
       ? `${document.fonts.status}:${document.fonts.size}`
       : 'ssr';
   return [
-    Math.round(metrics.printableWidthPx),
+    metrics.widthMm,
+    metrics.marginsCm.left,
+    metrics.marginsCm.right,
     metrics.capacity.fontFamily,
     metrics.capacity.fontWeight,
     metrics.capacity.fontSizePt,
@@ -4922,6 +5600,24 @@ export function isKashidaExcludedBlock(rawLine: string, tagName?: string): boole
   ) {
     return true;
   }
+  // دعم وضع التوافق للفقرات التي تبدأ بأرقام أو نقاط (مثل 1-، 1.، (1)، •، ✓، -) أو عناصر <li>
+  const isListItem = Boolean(tagName && /^li$/i.test(tagName));
+  const listPrefixMatch = clean.match(
+    /^(?:[•·▪■●○✓✔◆◇▸▹►◄—–\-*]+\s*|\(?\s*[\d٠-٩]{1,3}\s*[\)\.\-–—:]\s*|\(?\s*(?:أ|ب|ج|د|هـ|و|ز|ح|ط|ي)\s*[\)\.\-–—:]\s*)/
+  );
+  const bodyAfterPrefix = listPrefixMatch ? clean.slice(listPrefixMatch[0].length).trim() : clean;
+  const hasListPrefix = isListItem || Boolean(listPrefixMatch);
+
+  if (hasListPrefix) {
+    const bodyWords = bodyAfterPrefix.split(/\s+/).filter(Boolean);
+    const hasArabicWords = /[\u0621-\u064A]{2,}/.test(bodyAfterPrefix);
+    // اسمح بالكشيدة للفقرات المرقّمة والمنقّطة التي تحتوي نصاً عربياً حقيقياً، مع استثناء السطور القصيرة جداً أو الرقمية المحضة
+    if (!hasArabicWords || bodyWords.length < 3 || bodyAfterPrefix.length < 16) {
+      return true;
+    }
+    return false;
+  }
+
   // العناوين القصيرة جداً أو التي تنتهي بنقطتين وعدد كلماتها قليل
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length <= 5 || clean.length < 34) return true;

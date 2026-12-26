@@ -37,6 +37,11 @@ import { DocumentTemplatesModal } from './components/WordEditor/DocumentTemplate
 import { InsertTableModal, TableInsertOptions } from './components/WordEditor/InsertTableModal';
 import { DocumentTemplateLibrary } from './components/DocumentTemplateLibrary';
 import { LocalDocumentsModal } from './components/LocalDocumentsModal';
+import {
+  DocumentScannerModal,
+  type ScannerCaretAnchorInfo,
+  type ScannerInsertMode,
+} from './components/WordEditor/DocumentScannerModal';
 import { PdfPreviewModal } from './components/PdfPreviewModal';
 import { AppPermissionsModal } from './components/AppPermissionsModal';
 import { ShareDocumentModal } from './components/ShareDocumentModal';
@@ -148,7 +153,8 @@ import {
   mergeLinkedFlowHtml,
   MANUAL_PAGE_BREAK_HTML,
   formatPaperDimensionsLabel,
-  buildUnifiedWordPdfOptions
+  buildUnifiedWordPdfOptions,
+  flushWordEditorLiveDomSync
 } from './utils/paperDimensions';
 import { PdfExportOptions } from './types';
 import { ShapeCatalogItem, createShapeUid } from './utils/shapeCatalog';
@@ -1202,7 +1208,10 @@ export default function App() {
       return 'docked';
     }
   });
+  const [customKeyboardStripHeight, setCustomKeyboardStripHeight] = useState<number>(0);
   const [isLocalDocsModalOpen, setIsLocalDocsModalOpen] = useState(false);
+  const [isScannerModalOpen, setIsScannerModalOpen] = useState(false);
+  const [scannerCaretAnchor, setScannerCaretAnchor] = useState<ScannerCaretAnchorInfo | null>(null);
   const [localDocsInitialTab, setLocalDocsInitialTab] = useState<'tools' | 'saved' | 'history'>('tools');
   const openLocalDocsModal = useCallback((tab: 'tools' | 'saved' | 'history' = 'tools') => {
     setLocalDocsInitialTab(tab);
@@ -1375,13 +1384,50 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  const handleOpenPrintPreview = () => {
+  const handleOpenPrintPreview = async () => {
+    flushWordEditorLiveDomSync();
+    if (mode === 'word') {
+      const freshHtml = collectLinkedBodyHtml();
+      if (freshHtml && freshHtml !== wordStateRef.current.contentHtml) {
+        const updated = { ...wordStateRef.current, contentHtml: freshHtml };
+        wordStateRef.current = updated;
+        setWordState(updated);
+      }
+    }
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
     setIsPrintPreviewOpen(true);
   };
 
-  const handleTriggerDirectPrint = () => {
+  const handleOpenPdfExportModal = async () => {
+    flushWordEditorLiveDomSync();
     if (mode === 'word') {
-      printWordDocument(wordState);
+      const freshHtml = collectLinkedBodyHtml();
+      if (freshHtml && freshHtml !== wordStateRef.current.contentHtml) {
+        const updated = { ...wordStateRef.current, contentHtml: freshHtml };
+        wordStateRef.current = updated;
+        setWordState(updated);
+      }
+    }
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+    setIsPdfModalOpen(true);
+  };
+
+  const handleTriggerDirectPrint = async () => {
+    flushWordEditorLiveDomSync();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
+    if (mode === 'word') {
+      const freshHtml = collectLinkedBodyHtml();
+      const docToPrint =
+        freshHtml && freshHtml !== wordStateRef.current.contentHtml
+          ? { ...wordStateRef.current, contentHtml: freshHtml }
+          : wordStateRef.current;
+      printWordDocument(docToPrint);
     } else {
       printExcelDocument(excelState.title, currentSheet, {
         orientation: 'landscape',
@@ -1395,16 +1441,35 @@ export default function App() {
 
   // PDF Export Handler with Page Settings (Margins, Orientation, Paper Size)
   const handleExportPdf = async (options?: PdfExportOptions, customFilename?: string) => {
+    flushWordEditorLiveDomSync();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
     if (mode === 'word') {
-      await exportWordAsPdf(wordState, options || buildUnifiedWordPdfOptions(wordState), customFilename || wordState.title || 'مستند.pdf');
+      const freshHtml = collectLinkedBodyHtml();
+      const docToExport =
+        freshHtml && freshHtml !== wordStateRef.current.contentHtml
+          ? { ...wordStateRef.current, contentHtml: freshHtml }
+          : wordStateRef.current;
+      await exportWordAsPdf(docToExport, options || buildUnifiedWordPdfOptions(docToExport), customFilename || docToExport.title || 'مستند.pdf');
     } else {
       await exportExcelAsPdf(excelState.title, currentSheet, options, customFilename);
     }
   };
 
   const handleExportPdfWithOptions = async (options: PdfExportOptions, customFilename: string, mergedDoc?: WordDocumentState) => {
+    flushWordEditorLiveDomSync();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready.catch(() => {});
+    }
     if (mode === 'word') {
-      await exportWordAsPdf(mergedDoc || wordState, options, customFilename);
+      const baseDoc = mergedDoc || wordStateRef.current;
+      const freshHtml = mergedDoc ? baseDoc.contentHtml : collectLinkedBodyHtml();
+      const docToExport =
+        !mergedDoc && freshHtml && freshHtml !== baseDoc.contentHtml
+          ? { ...baseDoc, contentHtml: freshHtml }
+          : baseDoc;
+      await exportWordAsPdf(docToExport, options, customFilename);
     } else {
       await exportExcelAsPdf(excelState.title, currentSheet, options, customFilename);
     }
@@ -1435,10 +1500,12 @@ export default function App() {
 
   // Unified Android Back Button Hardware Listener & Exit Manager
   useEffect(() => {
-    let backHandle: { remove: () => void } | null = null;
+    if (!Capacitor.isNativePlatform()) return;
+    let isDisposed = false;
+    let backHandle: { remove: () => Promise<void> } | null = null;
 
     try {
-      CapacitorApp.addListener('backButton', () => {
+      void CapacitorApp.addListener('backButton', () => {
         // 1. Close active modals sequentially first before exit prompt
         if (isCrashRecoveryOpen) {
           setIsCrashRecoveryOpen(false);
@@ -1470,6 +1537,10 @@ export default function App() {
         }
         if (isPdfPreviewReaderOpen) {
           setIsPdfPreviewReaderOpen(false);
+          return;
+        }
+        if (isScannerModalOpen) {
+          setIsScannerModalOpen(false);
           return;
         }
         if (isLocalDocsModalOpen) {
@@ -1540,16 +1611,21 @@ export default function App() {
         // 2. If at root workspace, trigger Android Exit Confirmation Modal!
         setIsAndroidExitModalOpen(true);
       }).then((h) => {
-        backHandle = h;
+        if (isDisposed) {
+          void h.remove().catch(() => {});
+        } else {
+          backHandle = h;
+        }
       }).catch((err) => {
         console.warn('Capacitor backButton listener notice:', err);
       });
     } catch {}
 
     return () => {
+      isDisposed = true;
       if (backHandle) {
         try {
-          backHandle.remove();
+          void backHandle.remove().catch(() => {});
         } catch {}
       }
     };
@@ -1562,6 +1638,7 @@ export default function App() {
     isPrintPreviewOpen,
     isPdfModalOpen,
     isPdfPreviewReaderOpen,
+    isScannerModalOpen,
     isLocalDocsModalOpen,
     isTemplatesModalOpen,
     isImageModalOpen,
@@ -1699,7 +1776,10 @@ export default function App() {
   }, [wordState.contentHtml, wordState.zoom, wordState.paperSize, wordState.orientation, mode, calculateCumulativeHeight]);
 
   const collectLinkedBodyHtml = useCallback((customChunks?: string[], manualBreakOverride?: boolean[]) => {
-    const metrics = calculateUnifiedPaperDimensionsAndScale(wordStateRef.current);
+    const metrics = calculateUnifiedPaperDimensionsAndScale({
+      ...wordStateRef.current,
+      zoom: 100,
+    });
     const currentMeta = calculateUnifiedDocumentPagesWithMeta(wordStateRef.current.contentHtml, metrics);
     let chunks = customChunks;
     if (!chunks) {
@@ -1751,14 +1831,35 @@ export default function App() {
       }
       return;
     }
-    if (command === 'paste' && mode === 'word') {
+    if ((command === 'copy' || command === 'cut' || command === 'paste') && mode === 'word') {
       const activeEl = document.activeElement as HTMLElement | null;
       const isHeaderOrFooter =
         activeEl?.id === 'word-header-editable' ||
         activeEl?.id === 'word-footer-editable' ||
         Boolean(activeEl?.closest('[data-word-target="header"], [data-word-target="footer"]'));
       if (!isHeaderOrFooter) {
-        setWordLastAction({ id: Date.now(), type: 'clipboard', action: 'paste' });
+        setWordLastAction({ id: Date.now(), type: 'clipboard', action: command });
+        return;
+      }
+      if (command === 'copy' || command === 'cut') {
+        try {
+          const selText = (window.getSelection()?.toString() || '').replace(/\r\n?/g, '\n').replace(/[\u200B\uFEFF]/g, '');
+          if (selText) {
+            try {
+              localStorage.setItem('word_internal_clipboard', selText);
+              localStorage.removeItem('word_internal_clipboard_html');
+            } catch {}
+            navigator.clipboard?.writeText(selText).catch(() => {});
+          }
+          document.execCommand(command);
+          if (command === 'cut') {
+            if (activeEl?.id === 'word-header-editable') {
+              setWordState((prev) => ({ ...prev, headerText: activeEl.innerText }));
+            } else if (activeEl?.id === 'word-footer-editable') {
+              setWordState((prev) => ({ ...prev, footerText: activeEl.innerText }));
+            }
+          }
+        } catch {}
         return;
       }
       navigator.clipboard?.readText().then((clipText) => {
@@ -2238,6 +2339,7 @@ export default function App() {
     let appListenerHandle: { remove: () => Promise<void> } | null = null;
 
     const setupAndroidLifecycle = async () => {
+      if (!Capacitor.isNativePlatform()) return;
       try {
         appListenerHandle = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
           if (!isActive) {
@@ -3797,6 +3899,84 @@ export default function App() {
         case 'zoomReset':
           handleUpdateWordState({ zoom: 100 });
           break;
+        case 'lineSpacing_1':
+          handleUpdateWordState({ lineSpacing: 1.0 });
+          setLastSavedText('تم ضبط تباعد الأسطر: مفرد (1.0) ✓');
+          setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 1800);
+          break;
+        case 'lineSpacing_2':
+          handleUpdateWordState({ lineSpacing: 2.0 });
+          setLastSavedText('تم ضبط تباعد الأسطر: مزدوج (2.0) ✓');
+          setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 1800);
+          break;
+        case 'replace': {
+          const replaceBtn = document.querySelector('[title*="استبدال"]') as HTMLElement | null;
+          if (replaceBtn) {
+            replaceBtn.click();
+          } else {
+            const findBtn = document.querySelector('[title*="بحث"]') as HTMLElement | null;
+            if (findBtn) findBtn.click();
+          }
+          break;
+        }
+        case 'toggleDirection': {
+          const { hostEl, activeParagraph } = resolveAndRestoreWordRange(true);
+          if (hostEl && activeParagraph) {
+            setWordHistory((prev) => [...prev.slice(-35), wordStateRef.current]);
+            setWordRedoStack([]);
+            const curDir = (activeParagraph.getAttribute('dir') || activeParagraph.style.direction || 'rtl').toLowerCase();
+            const nextDir = curDir === 'ltr' ? 'rtl' : 'ltr';
+            activeParagraph.setAttribute('dir', nextDir);
+            activeParagraph.style.direction = nextDir;
+            activeParagraph.style.textAlign = nextDir === 'rtl' ? 'right' : 'left';
+            const nextFullHtml = collectLinkedBodyHtml();
+            setWordState((prev) => ({ ...prev, contentHtml: nextFullHtml }));
+            hostEl.dispatchEvent(
+              new CustomEvent('word-editor-virtual-action', {
+                detail: { action: 'sync', forceRepaginate: true },
+                cancelable: true,
+              })
+            );
+            setLastSavedText(nextDir === 'rtl' ? 'تم تبديل اتجاه الفقرة إلى RTL ✓' : 'تم تبديل اتجاه الفقرة إلى LTR ✓');
+            setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 1800);
+          }
+          break;
+        }
+        case 'quickMenu': {
+          setWordActiveTab('home');
+          setLastSavedText('القائمة السريعة نشطة (Alt + Q)');
+          setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 1600);
+          break;
+        }
+        case 'nextBlock':
+        case 'prevBlock': {
+          const { hostEl, activeParagraph } = resolveAndRestoreWordRange(false);
+          if (hostEl) {
+            const blocks = Array.from(
+              hostEl.querySelectorAll('p, h1, h2, h3, h4, li, blockquote, tr')
+            ) as HTMLElement[];
+            if (blocks.length > 0) {
+              const curIdx = activeParagraph ? blocks.indexOf(activeParagraph) : 0;
+              const targetIdx =
+                action === 'nextBlock'
+                  ? Math.min(blocks.length - 1, Math.max(0, curIdx + 1))
+                  : Math.max(0, curIdx - 1);
+              const target = blocks[targetIdx];
+              if (target) {
+                target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                const r = document.createRange();
+                r.selectNodeContents(target);
+                r.collapse(true);
+                const sel = window.getSelection();
+                if (sel) {
+                  sel.removeAllRanges();
+                  sel.addRange(r);
+                }
+              }
+            }
+          }
+          break;
+        }
         case 'openShortcutsModal':
           setIsShortcutsModalOpen(true);
           break;
@@ -3979,12 +4159,18 @@ export default function App() {
         case 'excelAutoSum':
           handleExcelAutoSum('SUM');
           break;
+        case 'excelFormatCells':
+          setExcelActiveTab('home');
+          activateRibbons();
+          setLastSavedText('تم فتح أدوات تنسيق الخلايا والأرقام ✓');
+          setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 1800);
+          break;
         case 'excelTab_home':
         case 'excelTab_insert':
         case 'excelTab_formulas':
         case 'excelTab_data':
         case 'excelTab_view':
-        case 'excelTab_data_layout':
+        case 'excelTab_layout':
         case 'excelTab_file': {
           const tab = action.replace('excelTab_', '') as ExcelRibbonTab;
           setExcelActiveTab(tab);
@@ -5204,9 +5390,14 @@ export default function App() {
     const onPrepareAtomicHistory = () => {
       pushSingleWordHyperlinkUndo();
     };
+    const onOpenPdfParityPreview = () => {
+      void wordActionsRef.current.handleOpenPrintPreview();
+    };
     window.addEventListener('word-prepare-atomic-history', onPrepareAtomicHistory);
+    window.addEventListener('word-open-pdf-parity-preview', onOpenPdfParityPreview);
     return () => {
       window.removeEventListener('word-prepare-atomic-history', onPrepareAtomicHistory);
+      window.removeEventListener('word-open-pdf-parity-preview', onOpenPdfParityPreview);
     };
   }, [pushSingleWordHyperlinkUndo]);
 
@@ -6172,10 +6363,151 @@ export default function App() {
   const handleOpenWordDocCb = useCallback(() => wordActionsRef.current.handleOpenDocument(undefined, 'word'), []);
   const handleOpenXlsxDocCb = useCallback(() => wordActionsRef.current.handleOpenDocument('.xlsx,.xls,.csv', 'excel'), []);
   const handleOpenPdfDocCb = useCallback(() => wordActionsRef.current.handleOpenDocument('.pdf', 'word'), []);
+  const captureScannerCaretAnchorCb = useCallback(() => {
+    captureWordCaretSnapshot(true);
+    const snap = savedWordCaretSnapshotRef.current;
+    if (!snap) {
+      setScannerCaretAnchor({
+        pageIndex: 0,
+        pageId: 'page-1',
+        paragraphId: null,
+        selectedText: '',
+        isCollapsed: true,
+      });
+      return;
+    }
+    const pageIdAttr =
+      snap.hostEl?.getAttribute('data-page-id') ||
+      snap.hostEl?.closest('[data-page-id]')?.getAttribute('data-page-id') ||
+      `page-${snap.pageIndex + 1}`;
+    const paraEl = snap.activeParagraph;
+    const paragraphId =
+      paraEl?.id ||
+      paraEl?.getAttribute('data-paragraph-id') ||
+      paraEl?.getAttribute('data-block-id') ||
+      null;
+    setScannerCaretAnchor({
+      pageIndex: snap.pageIndex,
+      pageId: pageIdAttr,
+      paragraphId,
+      selectedText: snap.selectedText || '',
+      isCollapsed: snap.isCollapsed,
+    });
+  }, [captureWordCaretSnapshot]);
+
+  const handleOpenScannerCb = useCallback(() => {
+    captureScannerCaretAnchorCb();
+    setIsScannerModalOpen(true);
+  }, [captureScannerCaretAnchorCb]);
+
+  const handleInsertScanResultCb = useCallback(
+    (html: string, insertMode: ScannerInsertMode) => {
+      const cleanHtml = (html || '').trim();
+      if (!cleanHtml) return;
+
+      // Single Undo/Redo snapshot before modifying document
+      setWordHistory((prev) => [...prev.slice(-35), wordStateRef.current]);
+      setWordRedoStack([]);
+
+      const targetPageIdx = savedWordCaretSnapshotRef.current?.pageIndex ?? 0;
+      let insertedAtCaret = false;
+
+      if (insertMode === 'merge' || insertMode === 'replace') {
+        const { hostEl, range } = resolveAndRestoreWordRange(true);
+        if (hostEl && range && hostEl.contains(range.startContainer)) {
+          try {
+            const temp = document.createElement('div');
+            temp.innerHTML = cleanHtml;
+            const frag = document.createDocumentFragment();
+            let lastNode: Node | null = null;
+            while (temp.firstChild) {
+              lastNode = frag.appendChild(temp.firstChild);
+            }
+            if (insertMode === 'replace') {
+              range.deleteContents();
+            } else if (!range.collapsed) {
+              range.collapse(false);
+            }
+            range.insertNode(frag);
+            if (lastNode) {
+              const afterRange = document.createRange();
+              afterRange.setStartAfter(lastNode);
+              afterRange.collapse(true);
+              const sel = window.getSelection();
+              if (sel) {
+                sel.removeAllRanges();
+                sel.addRange(afterRange);
+              }
+            }
+            const nextFullHtml = collectLinkedBodyHtml();
+            setWordState((prev) => ({
+              ...prev,
+              contentHtml: nextFullHtml,
+            }));
+            insertedAtCaret = true;
+          } catch {
+            insertedAtCaret = false;
+          }
+        }
+      }
+
+      if (!insertedAtCaret) {
+        setWordState((prev) => {
+          const existing = (prev.contentHtml || '').trim();
+          const hasRealContent =
+            existing
+              .replace(/<[^>]+>/g, '')
+              .replace(/&nbsp;/g, ' ')
+              .trim().length > 0 || /<(img|table)\b/i.test(existing);
+          const nextHtml =
+            insertMode === 'newPage' && hasRealContent
+              ? `${existing}\n${MANUAL_PAGE_BREAK_HTML}\n${cleanHtml}`
+              : hasRealContent
+              ? `${existing}\n${cleanHtml}`
+              : cleanHtml;
+          return {
+            ...prev,
+            contentHtml: nextHtml,
+          };
+        });
+      }
+
+      setMode('word');
+      setLastSavedText(
+        insertMode === 'newPage'
+          ? 'تم إدراج المسح الضوئي في صفحة A4 جديدة ✓'
+          : insertMode === 'replace'
+          ? 'تم استبدال النص المحدد بنتيجة الماسح الضوئي ✓'
+          : 'تم دمج محتوى الماسح الضوئي عند موضع المؤشر ✓'
+      );
+      window.setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2600);
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const targetBodyEl =
+            (document.querySelector(
+              `[data-word-target="body"][data-page-index="${targetPageIdx}"]`
+            ) as HTMLElement | null) ||
+            (document.querySelector('[data-word-target="body"]') as HTMLElement | null);
+          if (targetBodyEl) {
+            targetBodyEl.dispatchEvent(
+              new CustomEvent('word-editor-virtual-action', {
+                detail: { action: 'sync', forceRepaginate: true },
+                cancelable: true,
+              })
+            );
+          }
+        });
+      });
+    },
+    [collectLinkedBodyHtml, resolveAndRestoreWordRange]
+  );
   const handleOpenLocalStorageCb = useCallback(() => openLocalDocsModal('saved'), [openLocalDocsModal]);
   const handleOpenSaveAsCb = useCallback(() => setIsSaveAsOpen(true), []);
   const handleExportDocCb = useCallback(() => exportToWordDoc(wordStateRef.current), []);
-  const handleOpenPdfModalCb = useCallback(() => setIsPdfModalOpen(true), []);
+  const handleOpenPdfModalCb = useCallback(() => {
+    void handleOpenPdfExportModal();
+  }, [handleOpenPdfExportModal]);
   const handleOpenPrintPreviewCb = useCallback(() => wordActionsRef.current.handleOpenPrintPreview(), []);
   const handleOpenShareModalCb = useCallback(() => setIsShareModalOpen(true), []);
   const handleOpenPermissionsModalCb = useCallback(() => setIsAppPermissionsOpen(true), []);
@@ -6503,6 +6835,7 @@ export default function App() {
             onOpenDocument={handleOpenWordDocCb}
             onOpenXlsxDocument={handleOpenXlsxDocCb}
             onOpenPdfDocument={handleOpenPdfDocCb}
+            onOpenScanner={handleOpenScannerCb}
             onOpenLocalStorage={handleOpenLocalStorageCb}
             onSaveDocument={handleQuickSave}
             onSaveAsDocument={handleOpenSaveAsCb}
@@ -6549,7 +6882,7 @@ export default function App() {
             onClearCell={() => handleUpdateSelectedCell({ value: '', formula: undefined })}
             onExportXlsx={() => exportToExcelXLSX(excelState)}
             onExportCsv={() => setIsCsvModalOpen(true)}
-            onExportPdf={() => setIsPdfModalOpen(true)}
+            onExportPdf={handleOpenPdfExportModal}
             onPrint={handleOpenPrintPreview}
             onSaveDocument={handleQuickSave}
             onSaveAsDocument={() => setIsSaveAsOpen(true)}
@@ -6799,6 +7132,7 @@ export default function App() {
         onInsertShapeHtml={handleInsertWordShapeHtmlCb}
         onBeforeOpenShapes={handleBeforeOpenShapesCb}
         onKeyboardLayoutModeChange={setCustomKeyboardLayoutMode}
+        onKeyboardStripHeightChange={setCustomKeyboardStripHeight}
       />
       {!isFullscreen && !isUnifiedTopBar && !areBarsHidden && (mode === 'word' ? wordBottomRibbonHeight : excelBottomRibbonHeight) > 0 && (
         <div
@@ -6811,7 +7145,7 @@ export default function App() {
         <div
           aria-hidden="true"
           className="shrink-0 w-full no-print"
-          style={{ height: '6.75cm', minHeight: '255px' }}
+          style={{ height: `${customKeyboardStripHeight > 0 ? customKeyboardStripHeight : 268}px` }}
         />
       )}
       {!isFullscreen && (
@@ -6891,7 +7225,7 @@ export default function App() {
           }
         }}
         onQuickSave={handleQuickSave}
-        onOpenPrintPreview={() => setIsPrintPreviewOpen(true)}
+        onOpenPrintPreview={handleOpenPrintPreview}
       />
 
       {/* Advanced CSV Export Modal */}
@@ -6988,6 +7322,16 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Document Scanner & Offline/Cloud OCR Modal */}
+      <DocumentScannerModal
+        isOpen={isScannerModalOpen}
+        onClose={() => setIsScannerModalOpen(false)}
+        isDarkMode={isDarkMode}
+        caretAnchor={scannerCaretAnchor}
+        onCaptureAnchor={captureScannerCaretAnchorCb}
+        onInsertScan={handleInsertScanResultCb}
+      />
 
       {/* Local Storage Documents Manager Modal */}
       <LocalDocumentsModal

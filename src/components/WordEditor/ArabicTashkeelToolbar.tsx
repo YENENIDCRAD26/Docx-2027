@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Sparkles, Eraser } from 'lucide-react';
 
 interface ArabicTashkeelToolbarProps {
@@ -10,7 +10,18 @@ export const ArabicTashkeelToolbar: React.FC<ArabicTashkeelToolbarProps> = ({
   onInsertHaraka,
   className = ''
 }) => {
+  const lastTapRef = useRef<{ id: string; at: number }>({ id: '', at: 0 });
+  const shouldAllowTap = (id: string, windowMs = 180) => {
+    const now = performance.now();
+    if (lastTapRef.current.id === id && now - lastTapRef.current.at < windowMs) {
+      return false;
+    }
+    lastTapRef.current = { id, at: now };
+    return true;
+  };
+
   const addTashkeel = (haraka: string) => {
+    if (!shouldAllowTap(`haraka:${haraka}`, 180)) return;
     if (onInsertHaraka) {
       onInsertHaraka(haraka);
       return;
@@ -99,14 +110,7 @@ export const ArabicTashkeelToolbar: React.FC<ArabicTashkeelToolbarProps> = ({
             type="button"
             tabIndex={-1}
             onMouseDown={(e) => e.preventDefault()}
-            onPointerDown={(e) => {
-              if (e.pointerType === 'mouse' && e.button !== 0) return;
-              e.preventDefault();
-              e.stopPropagation();
-              addTashkeel(item.char);
-            }}
-            onClick={(e) => {
-              if (e.detail !== 0) return;
+            onClick={() => {
               addTashkeel(item.char);
             }}
             className="bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:border-amber-400 px-2 py-0.5 rounded-lg text-sm sm:text-base font-bold text-amber-900 dark:text-amber-200 transition cursor-pointer active:scale-95 shrink-0 shadow-2xs font-serif touch-manipulation select-none"
@@ -121,14 +125,8 @@ export const ArabicTashkeelToolbar: React.FC<ArabicTashkeelToolbarProps> = ({
         type="button"
         tabIndex={-1}
         onMouseDown={(e) => e.preventDefault()}
-        onPointerDown={(e) => {
-          if (e.pointerType === 'mouse' && e.button !== 0) return;
-          e.preventDefault();
-          e.stopPropagation();
-          removeAllTashkeel();
-        }}
-        onClick={(e) => {
-          if (e.detail !== 0) return;
+        onClick={() => {
+          if (!shouldAllowTap('clear-tashkeel', 250)) return;
           removeAllTashkeel();
         }}
         className="mr-auto flex items-center gap-1 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/60 px-2 py-1 rounded-lg text-[10.5px] font-bold transition cursor-pointer shrink-0 touch-manipulation select-none"

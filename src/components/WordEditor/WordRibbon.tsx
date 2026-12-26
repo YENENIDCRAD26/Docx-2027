@@ -159,7 +159,8 @@ import {
   ArrowUpDown,
   Maximize2,
   Minimize2,
-  MousePointerClick
+  MousePointerClick,
+  ScanLine
 } from 'lucide-react';
 import {
   ActiveWordImageFormatState,
@@ -243,6 +244,7 @@ interface WordRibbonProps {
   onQuickInsertSyncSummary?: () => void;
   onOpenXlsxDocument?: () => void;
   onOpenPdfDocument?: () => void;
+  onOpenScanner?: () => void;
   onOpenLocalStorage?: () => void;
   onToggleUnifiedTopBar?: () => void;
   onBottomHeightChange?: (heightPx: number) => void;
@@ -1548,6 +1550,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
   onQuickInsertSyncSummary,
   onOpenXlsxDocument,
   onOpenPdfDocument,
+  onOpenScanner,
   onOpenLocalStorage,
   onToggleUnifiedTopBar,
   onBottomHeightChange,
@@ -3906,7 +3909,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
       {/* شريط التبويبات السفلي المدمج */}
       <div
         onMouseDown={handleRibbonButtonMouseDown}
-        className="flex items-center bg-gradient-to-b from-blue-950/95 via-slate-900/90 to-blue-900/80 border-b border-blue-800/80 rounded-t-2xl px-2.5 h-[34px] min-h-[34px] overflow-x-auto scrollbar-none gap-1.5 text-[11.5px] font-bold"
+        className="flex items-center bg-gradient-to-b from-blue-950/95 via-slate-900/90 to-blue-900/80 border-b border-blue-800/80 rounded-t-2xl px-2.5 h-[34px] min-h-[34px] overflow-x-auto overflow-y-hidden touch-pan-x scrollbar-none gap-1.5 text-[11.5px] font-bold"
       >
         {ribbonTabs.map((t) => {
           const isActive = activeTab === t.id;
@@ -3978,8 +3981,16 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
       {!isRibbonCollapsed && (
         <div
           data-ribbon-two-row-content="true"
+          data-ribbon-active-tab={activeTab}
           onMouseDown={handleRibbonButtonMouseDown}
-          className="ribbon-two-row-panel relative bg-gradient-to-b from-sky-100 via-sky-50 to-blue-100 border-b border-sky-300/80 px-2 w-full overflow-visible text-slate-800 text-[11.5px] shadow-xs"
+          onWheel={(e) => {
+            const target = e.target as HTMLElement | null;
+            const row = target?.closest('.ribbon-scroll-row') as HTMLElement | null;
+            if (row && row.scrollWidth > row.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+              row.scrollLeft -= e.deltaY;
+            }
+          }}
+          className="ribbon-two-row-panel relative bg-gradient-to-b from-sky-100 via-sky-50 to-blue-100 border-b border-sky-300/80 px-2 w-full overflow-y-auto overflow-x-hidden text-slate-800 text-[11.5px] shadow-xs"
         >
           {/* ================= FILE TAB (ملف) - سطرين ================= */}
           {activeTab === 'file' && (
@@ -4027,6 +4038,18 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
                   >
                     <FileText className="w-3.5 h-3.5 text-rose-600" />
                     <span>فتح PDF</span>
+                  </button>
+                )}
+
+                {onOpenScanner && (
+                  <button
+                    type="button"
+                    onClick={onOpenScanner}
+                    className="flex items-center gap-1 px-2.5 h-[28px] bg-sky-600 hover:bg-sky-700 text-white rounded-lg font-bold text-[11px] shadow-2xs transition active:scale-95 cursor-pointer shrink-0"
+                    title="اسكنر ذكي / مسح ضوئي للأوراق واستخراج النص (يعمل بدون إنترنت وباتصال)"
+                  >
+                    <ScanLine className="w-3.5 h-3.5" />
+                    <span>اسكنر ذكي</span>
                   </button>
                 )}
 
@@ -4201,55 +4224,19 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
               }}
               onOpenSaveStyle={() => setShowSaveStyleModal(true)}
               onAddNewPage={onAddNewPage}
-              onInsertTable={onInsertTable}
               formatPainterActive={formatPainterActive}
               onToggleFormatPainter={handleToggleFormatPainter}
               onApplyFormatPainter={applyFormatPainterToSelection}
-              onOpenWordAi={() => onOpenWordAi?.('rewrite')}
               extraRow2={
                 <>
                   <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
-                  {onInsertImage && (
-                    <button
-                      type="button"
-                      onClick={onInsertImage}
-                      className="flex items-center gap-1 px-2.5 h-[28px] bg-[#eef3f9] hover:bg-sky-100/80 border border-slate-300/80 text-slate-800 rounded-lg font-semibold text-[11px] shadow-2xs transition active:scale-95 cursor-pointer shrink-0"
-                      title="إدراج صورة في المستند"
-                    >
-                      <ImageIcon className="w-3.5 h-3.5 text-sky-700" />
-                      <span>صورة</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => onUpdateDoc({ orientation: docState.orientation === 'landscape' ? 'portrait' : 'landscape' })}
-                    className={`flex items-center gap-1 text-[11px] px-2.5 h-[28px] rounded-lg border shadow-2xs transition active:scale-95 shrink-0 cursor-pointer ${
-                      docState.orientation === 'landscape'
-                        ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 border-amber-400 text-amber-950 font-bold'
-                        : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800 font-semibold'
-                    }`}
-                    title="تبديل اتجاه الصفحة (عمودي / أفقي)"
+                  <div
+                    data-ribbon-badge="true"
+                    className="flex items-center gap-1 text-[11px] text-emerald-800 font-bold bg-emerald-50/95 px-2.5 h-[36px] rounded-lg border border-emerald-200/90 shrink-0 whitespace-nowrap"
                   >
-                    <span>{docState.orientation === 'landscape' ? 'أفقي' : 'عمودي'}</span>
-                  </button>
-
-                  <div className="flex items-center gap-1 text-[10.5px] text-emerald-800 font-bold bg-emerald-50/90 px-2.5 h-[28px] rounded-lg border border-emerald-200/90 shrink-0">
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                     <span>محفوظ ✓</span>
                   </div>
-
-                  {onPrint && (
-                    <button
-                      type="button"
-                      onClick={onPrint}
-                      className="flex items-center gap-1 px-2.5 h-[28px] bg-sky-700 hover:bg-sky-800 text-white rounded-lg text-[11px] font-bold shadow-2xs transition active:scale-95 shrink-0 cursor-pointer"
-                      title="طباعة وإعداد الصفحة"
-                    >
-                      <Printer className="w-3.5 h-3.5" />
-                      <span>طباعة</span>
-                    </button>
-                  )}
                 </>
               }
             />

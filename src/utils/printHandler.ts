@@ -6,18 +6,20 @@ import {
   resolveWordDocumentMetrics,
   resolveWordEffectiveHeaderFooter,
   buildUnifiedWordContentCss,
+  buildReferenceA4LayoutSpec,
+  buildUnifiedAtPageCss,
+  sanitizeWordHtmlForExportAndPreview,
   calculateUnifiedDocumentPagesWithMeta,
   computePageNumberMap,
   formatPageNumberLabel,
   ensureDocumentFontsLoaded,
   extractDocumentFontNames,
   enforcePdfExportRtlAndAlignment,
-  CSS_PX_PER_CM,
   UnifiedPaperMetrics,
 } from './paperDimensions';
-import { stripSpellcheckMarkupFromHtml } from './wordHtmlNormalizer';
 import { getPageBorderDecoratorHtml } from '../components/WordEditor/PageBorderDecorator';
 import { resolvePageBackground } from './pageBackgroundConfig';
+import { captureUnifiedWordA4PageCanvases } from './fileHandlers';
 
 export interface PrintOptions {
   paperSize?: string;
@@ -131,16 +133,19 @@ export function buildUnifiedPrintWorksheetDomTree(
     showHeader: options?.showHeader,
     showFooter: options?.showFooter,
   });
-  const unifiedMetrics =
-    options?.precomputedMetrics ||
-    resolveWordDocumentMetrics(wordDoc, {
-      paperSize: options?.paperSize,
-      orientation: options?.orientation,
-      margins: options?.margins,
-      customMargins: options?.customMargins,
-      showHeader,
-      showFooter,
-    });
+    const baseMetrics =
+      options?.precomputedMetrics ||
+      resolveWordDocumentMetrics(wordDoc, {
+        paperSize: options?.paperSize,
+        orientation: options?.orientation,
+        zoom: 100,
+        margins: options?.margins,
+        customMargins: options?.customMargins,
+        showHeader,
+        showFooter,
+      });
+    const unifiedMetrics = baseMetrics.zoom === 100 ? baseMetrics : { ...baseMetrics, zoom: 100 };
+    const refLayout = buildReferenceA4LayoutSpec(unifiedMetrics);
 
   const isGrayscale = options?.colorMode === 'grayscale';
   const headerText = options?.headerText !== undefined ? options.headerText : (wordDoc.headerText || '');
@@ -148,13 +153,13 @@ export function buildUnifiedPrintWorksheetDomTree(
   const watermarkText = options?.watermarkText ?? wordDoc.watermarkText;
   const pageBgColor = resolvePageBackground(wordDoc).baseColor;
   const textColor = isGrayscale ? '#000000' : (wordDoc.textColor || '#000000');
-  const direction = unifiedMetrics.capacity.direction;
+  const direction = refLayout.direction;
 
   const allPagesHtml =
     options?.precomputedPages && options.precomputedPages.length > 0
       ? options.precomputedPages
       : calculateUnifiedDocumentPagesWithMeta(
-          normalizeHtmlFontFamilies(stripSpellcheckMarkupFromHtml(wordDoc.contentHtml || '')),
+          normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(wordDoc.contentHtml || '')),
           unifiedMetrics
         ).pages;
   const safePages = allPagesHtml.length > 0 ? allPagesHtml : ['<p><br></p>'];
@@ -169,16 +174,6 @@ export function buildUnifiedPrintWorksheetDomTree(
     selectedPageIndices = parsePrintPageRange(options.customPageRange, safePages.length);
   }
 
-  const widthPx = unifiedMetrics.widthPx;
-  const heightPx = unifiedMetrics.heightPx;
-  const headerAreaPx = unifiedMetrics.headerHeightPx;
-  const footerAreaPx = unifiedMetrics.footerHeightPx;
-  const bodyAreaPx = Math.max(100, heightPx - headerAreaPx - footerAreaPx);
-  const marginLeftPx = unifiedMetrics.marginsPx.left;
-  const marginRightPx = unifiedMetrics.marginsPx.right;
-  const headerTopPadPx = unifiedMetrics.showBorders
-    ? Math.round(0.35 * CSS_PX_PER_CM)
-    : Math.round(0.15 * CSS_PX_PER_CM);
   const numberingPos = wordDoc.pageNumbering?.position || 'bottom-center';
 
   const worksheet = document.createElement('div');
@@ -212,13 +207,14 @@ export function buildUnifiedPrintWorksheetDomTree(
     sheetEl.className = 'print-page-sheet';
     sheetEl.setAttribute('dir', direction);
     sheetEl.style.position = 'relative';
-    sheetEl.style.width = `${unifiedMetrics.widthPx}px`;
-    sheetEl.style.height = `${unifiedMetrics.heightPx}px`;
-    sheetEl.style.minHeight = `${unifiedMetrics.heightPx}px`;
-    sheetEl.style.maxHeight = `${unifiedMetrics.heightPx}px`;
+    sheetEl.style.width = refLayout.widthCss;
+    sheetEl.style.height = refLayout.heightCss;
+    sheetEl.style.minHeight = refLayout.heightCss;
+    sheetEl.style.maxHeight = refLayout.heightCss;
     sheetEl.style.backgroundColor = pageBgColor;
     sheetEl.style.color = textColor;
     sheetEl.style.boxSizing = 'border-box';
+    sheetEl.style.border = 'none';
     sheetEl.style.padding = '0';
     sheetEl.style.margin = '0 auto';
     sheetEl.style.display = 'flex';
@@ -275,21 +271,40 @@ export function buildUnifiedPrintWorksheetDomTree(
       </div>
     ` : '');
 
-    const bodyHeightCalc = `calc(${unifiedMetrics.heightCm}cm - ${unifiedMetrics.headerHeightCm + unifiedMetrics.footerHeightCm}cm)`;
-    const fontWeightNum = Math.min(900, Math.max(100, parseInt(unifiedMetrics.capacity.fontWeight || '400', 10) || 400));
+    const bodyHeightCalc = refLayout.bodyHeightCss;
+    const fontWeightNum = Math.min(900, Math.max(100, parseInt(refLayout.fontWeight || '400', 10) || 400));
+    const weightStrokePx =
+      fontWeightNum <= 400
+        ? 0
+        : Math.min(0.55, Math.round(((fontWeightNum - 400) / 500) * 0.55 * 100) / 100);
+    const weightStrokeCss =
+      weightStrokePx > 0
+        ? ` -webkit-text-stroke: ${weightStrokePx}px currentColor; paint-order: stroke fill;`
+        : '';
     sheetEl.innerHTML = `
       ${borderDecoratorHtml}
       ${watermarkHtml}
       ${headerHtml}
-      <div dir="${direction}" class="print-worksheet-content max-w-none break-words" style="width: 100%; height: ${bodyHeightCalc}; min-height: ${bodyHeightCalc}; max-height: ${bodyHeightCalc}; padding-top: ${unifiedMetrics.bodyPaddingTopCm}cm; padding-bottom: ${unifiedMetrics.bodyPaddingBottomCm}cm; padding-left: ${unifiedMetrics.marginsCm.left}cm; padding-right: ${unifiedMetrics.marginsCm.right}cm; box-sizing: border-box; overflow: hidden; position: relative; z-index: 10; flex-shrink: 0; color: ${textColor}; font-family: ${unifiedMetrics.capacity.fontFamily}; font-weight: ${unifiedMetrics.capacity.fontWeight}; font-variation-settings: 'wght' ${fontWeightNum}; font-size: ${unifiedMetrics.capacity.fontSizePt}pt; line-height: ${unifiedMetrics.capacity.lineSpacing}; text-align: ${unifiedMetrics.capacity.textAlign}; direction: ${direction}; unicode-bidi: isolate; word-spacing: ${unifiedMetrics.capacity.wordSpacingCss}; letter-spacing: ${direction === 'rtl' ? '0px' : unifiedMetrics.capacity.letterSpacingCss}; font-variant-ligatures: normal common-ligatures contextual; font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1; overflow-wrap: break-word; word-break: normal; white-space: normal;">
+      <div dir="${direction}" class="print-worksheet-content max-w-none break-words" style="width: 100%; height: ${bodyHeightCalc}; min-height: ${bodyHeightCalc}; max-height: ${bodyHeightCalc}; padding-top: ${refLayout.paddingTopCss}; padding-bottom: ${refLayout.paddingBottomCss}; padding-left: ${refLayout.paddingLeftCss}; padding-right: ${refLayout.paddingRightCss}; box-sizing: border-box; overflow: hidden; position: relative; z-index: 10; flex-shrink: 0; color: ${textColor}; font-family: ${refLayout.fontFamily}; font-weight: ${refLayout.fontWeight}; font-variation-settings: 'wght' ${fontWeightNum};${weightStrokeCss} font-size: ${refLayout.fontSizePt}pt; line-height: ${refLayout.lineSpacing}; text-align: ${refLayout.textAlign}; direction: ${direction}; unicode-bidi: isolate; word-spacing: ${refLayout.wordSpacingCss}; letter-spacing: ${refLayout.letterSpacingCss}; font-variant-ligatures: normal common-ligatures contextual; font-feature-settings: 'kern' 1, 'liga' 1, 'calt' 1; overflow-wrap: break-word; word-break: normal; white-space: normal;">
         ${rawPageHtml}
       </div>
       ${footerHtml}
     `;
 
-    // Strip any editable or interactive UI artifacts inside body
-    sheetEl.querySelectorAll('[contenteditable], button, .no-print, .ui-floating-tools').forEach((el) => {
-      if (el.tagName === 'BUTTON' || el.classList.contains('no-print') || el.classList.contains('ui-floating-tools')) {
+    // Strip any editable or interactive UI artifacts inside body without shifting layout
+    sheetEl.querySelectorAll('[contenteditable], button, .no-print, .ui-floating-tools, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, [data-print-margin-guide="true"], [data-preview-guide="true"], [data-word-caret="1"]').forEach((el) => {
+      if (
+        el.tagName === 'BUTTON' ||
+        el.classList.contains('no-print') ||
+        el.classList.contains('ui-floating-tools') ||
+        el.classList.contains('shape-selection-overlay') ||
+        el.classList.contains('shape-resize-handle') ||
+        el.classList.contains('image-selection-overlay') ||
+        el.classList.contains('image-resize-handle') ||
+        el.getAttribute('data-print-margin-guide') === 'true' ||
+        el.getAttribute('data-preview-guide') === 'true' ||
+        el.getAttribute('data-word-caret') === '1'
+      ) {
         el.remove();
       } else {
         el.removeAttribute('contenteditable');
@@ -317,10 +332,7 @@ export function buildUnifiedPrintWorksheetDomTree(
   <title>${escapeHtmlText(wordDoc.title || 'مستند وورد')}</title>
   ${linksHtml}
   <style>
-    @page {
-      size: ${unifiedMetrics.widthMm}mm ${unifiedMetrics.heightMm}mm;
-      margin: 0 !important;
-    }
+    ${buildUnifiedAtPageCss(unifiedMetrics)}
 
     ${fontFaceCss}
 
@@ -335,12 +347,13 @@ export function buildUnifiedPrintWorksheetDomTree(
       padding: 0 !important;
       background: ${pageBgColor} !important;
       color: ${textColor};
-      font-family: ${unifiedMetrics.capacity.fontFamily};
-      font-weight: ${unifiedMetrics.capacity.fontWeight};
-      font-size: ${unifiedMetrics.capacity.fontSizePt}pt;
-      line-height: ${unifiedMetrics.capacity.lineSpacing};
+      font-family: ${refLayout.fontFamily};
+      font-weight: ${refLayout.fontWeight};
+      font-size: ${refLayout.fontSizePt}pt;
+      line-height: ${refLayout.lineSpacing};
       direction: ${direction};
-      text-align: ${unifiedMetrics.capacity.textAlign};
+      text-align: ${refLayout.textAlign};
+      letter-spacing: ${refLayout.letterSpacingCss};
       -webkit-text-size-adjust: 100% !important;
       text-size-adjust: 100% !important;
     }
@@ -352,10 +365,11 @@ export function buildUnifiedPrintWorksheetDomTree(
     }
 
     .print-page-sheet {
-      width: ${unifiedMetrics.widthCm}cm;
-      height: ${unifiedMetrics.heightCm}cm;
+      width: ${refLayout.widthCss};
+      height: ${refLayout.heightCss};
       margin: 0 auto;
       position: relative;
+      border: none;
       overflow: hidden;
       page-break-inside: avoid;
       break-inside: avoid;
@@ -365,7 +379,7 @@ export function buildUnifiedPrintWorksheetDomTree(
 
     @media print {
       html, body {
-        width: ${unifiedMetrics.widthMm}mm !important;
+        width: ${refLayout.widthCss} !important;
         margin: 0 !important;
         padding: 0 !important;
         background: transparent !important;
@@ -373,6 +387,7 @@ export function buildUnifiedPrintWorksheetDomTree(
       .print-page-sheet {
         margin: 0 !important;
         box-shadow: none !important;
+        border: none !important;
       }
     }
 
@@ -413,15 +428,41 @@ export async function customDocumentPrintHandler(
 ): Promise<boolean> {
   try {
     const docFontNames = extractDocumentFontNames(wordDoc);
-    await ensureDocumentFontsLoaded(docFontNames, 2500);
+    await Promise.all([
+      ensureDocumentFontsLoaded(docFontNames, 2500).catch(() => {}),
+      typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
+    ]);
 
     const unifiedMetrics = resolveWordDocumentMetrics(wordDoc, {
       paperSize: options?.paperSize,
       orientation: options?.orientation,
+      zoom: 100,
       margins: options?.margins,
       customMargins: options?.customMargins,
     });
-      const { fullHtml } = buildUnifiedPrintWorksheetDomTree(wordDoc, options);
+    const refLayout = buildReferenceA4LayoutSpec(unifiedMetrics);
+
+    const capturedPages = await captureUnifiedWordA4PageCanvases(wordDoc, options as any);
+    const pagesImgHtml = capturedPages.map(({ canvas }) => {
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+      return `<div style="width: ${unifiedMetrics.widthMm}mm; height: ${unifiedMetrics.heightMm}mm; page-break-after: always; break-after: page; margin: 0; padding: 0; overflow: hidden; box-sizing: border-box;"><img src="${dataUrl}" style="width: 100%; height: 100%; display: block; object-fit: cover;" /></div>`;
+    }).join('');
+
+    const escapeHtml = (str: string) => str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const fullHtml = `<!DOCTYPE html>
+<html dir="rtl" lang="ar">
+<head>
+  <meta charset="utf-8">
+  <title>${escapeHtml(wordDoc.title || 'مستند')}</title>
+  <style>
+    @page { size: ${unifiedMetrics.widthMm}mm ${unifiedMetrics.heightMm}mm; margin: 0; }
+    body { margin: 0; padding: 0; background: white; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  </style>
+</head>
+<body>
+  ${pagesImgHtml}
+</body>
+</html>`;
 
     const androidPrintBridge = (window as unknown as {
       AndroidPrintBridge?: { printHtml?: (html: string, title: string) => void };
@@ -441,8 +482,8 @@ export async function customDocumentPrintHandler(
       iframe.style.position = 'fixed';
       iframe.style.left = '-99999px';
       iframe.style.top = '0';
-      iframe.style.width = `${unifiedMetrics.widthPx}px`;
-      iframe.style.height = `${unifiedMetrics.heightPx}px`;
+      iframe.style.width = refLayout.widthCss;
+      iframe.style.height = refLayout.heightCss;
       iframe.style.border = '0';
       iframe.style.visibility = 'hidden';
       iframe.style.pointerEvents = 'none';

@@ -34,6 +34,9 @@ export class AndroidShortcutEngine {
     'م': 'l',                                             // Left Align (Ctrl + L / م)
     'ت': 'j',                                             // Justify Align (Ctrl + J / ت)
     'ن': 'k',                                             // Hyperlink (Ctrl + K / ن)
+    'ا': 'h', 'أ': 'h',                                   // Replace (Ctrl + H / ا، أ)
+    'ي': 'd',                                             // Toggle Direction (Alt + D / ي)
+    'ض': 'q',                                             // Quick Menu (Alt + Q / ض)
   };
 
   public static getMappedKey(rawKey: string): string {
@@ -53,6 +56,7 @@ export class AndroidShortcutEngine {
     a: 'selectAll',
     s: 'save',
     f: 'find',
+    h: 'replace',
     p: 'print',
     k: 'link',
     e: 'alignCenter',
@@ -74,12 +78,17 @@ export class AndroidShortcutEngine {
       selectAll: 'تحديد الكل (Ctrl + A)',
       save: 'حفظ المستند (Ctrl + S)',
       find: 'بحث (Ctrl + F)',
+      replace: 'بحث واستبدال (Ctrl + H)',
       print: 'طباعة ومعاينة (Ctrl + P)',
       link: 'إدراج رابط (Ctrl + K)',
       alignCenter: 'توسيط (Ctrl + E)',
       alignRight: 'محاذاة لليمين (Ctrl + R)',
       alignLeft: 'محاذاة لليسار (Ctrl + L)',
       alignJustify: 'ضبط كلي (Ctrl + J)',
+      toggleDirection: 'تبديل اتجاه الفقرة (Alt + D)',
+      quickMenu: 'القائمة السريعة (Alt + Q)',
+      nextBlock: 'الفقرة التالية (Alt + ↓)',
+      prevBlock: 'الفقرة السابقة (Alt + ↑)',
       pageBreak: 'فاصل صفحات (Ctrl + Enter)',
       delete: 'حذف المحدد (Delete)',
       excelAutoSum: 'جمع تلقائي (Alt + =)',
@@ -89,12 +98,31 @@ export class AndroidShortcutEngine {
       zoomIn: 'تكبير العرض (+)',
       zoomOut: 'تصغير العرض (-)',
       zoomReset: 'ضبط العرض 100%',
+      lineSpacing_1: 'تباعد أسطر مفرد (Ctrl + 1)',
+      lineSpacing_2: 'تباعد أسطر مزدوج (Ctrl + 2)',
+      excelHideColumns: 'إخفاء العمود المحدد',
+      excelUnhideColumns: 'إظهار الأعمدة المخفية',
+      excelTab_home: 'تبويب الصفحة الرئيسية (Alt + H)',
+      excelTab_insert: 'تبويب إدراج (Alt + N)',
+      excelTab_formulas: 'تبويب الصيغ (Alt + M)',
+      excelTab_data: 'تبويب بيانات (Alt + A)',
+      excelTab_view: 'تبويب عرض (Alt + W)',
+      excelTab_layout: 'تبويب تخطيط الصفحة (Alt + P)',
+      excelTab_file: 'تبويب ملف (Alt + F)',
+      uppercaseInserted: 'حرف كبير (Shift)',
       openShortcutsModal: 'دليل الاختصارات (F1)',
     };
     return labels[action] || action;
   }
 
-  public static getShortcutHintForChar(char: string): string | null {
+  public static getShortcutHintForChar(char: string, mode: AppMode = 'word'): string | null {
+    const clean = (char || '').trim();
+    if (clean === '1' || clean === '١') return mode === 'excel' ? 'خلايا 1' : 'مفرد 1';
+    if (clean === '2' || clean === '٢') return mode === 'word' ? 'مزدوج 2' : null;
+    if (clean === '0' || clean === '٠') return 'ضبط 0';
+    if (clean === '+' || clean === '=') return 'تكبير +';
+    if (clean === '-') return 'تصغير -';
+
     const mapped = this.getMappedKey(char);
     const hints: Record<string, string> = {
       b: 'عريض B',
@@ -108,6 +136,7 @@ export class AndroidShortcutEngine {
       a: 'تحديد A',
       s: 'حفظ S',
       f: 'بحث F',
+      h: 'استبدال H',
       p: 'طباعة P',
       k: 'رابط K',
       e: 'توسيط E',
@@ -116,6 +145,40 @@ export class AndroidShortcutEngine {
       j: 'ضبط J',
     };
     return hints[mapped] || null;
+  }
+
+  public static getAltShortcutHintForChar(char: string, mode: AppMode = 'word'): string | null {
+    const clean = (char || '').trim();
+    const mapped = this.getMappedKey(clean);
+    if (mapped === 's' || clean === 'س') return 'حفظ S';
+    if (mode === 'word') {
+      if (mapped === 'd' || clean === 'ي') return 'اتجاه D';
+      if (mapped === 'q' || clean === 'ض') return 'قائمة Q';
+      if (mapped === 'f' || clean === 'ب') return 'ملف F';
+      if (mapped === 'p' || clean === 'ح') return 'تخطيط P';
+      return null;
+    }
+    if (mode === 'excel') {
+      if (clean === '=' || clean === '+') return 'جمع =';
+      const excelAltHints: Record<string, string> = {
+        h: 'رئيسية H',
+        ا: 'رئيسية H',
+        n: 'إدراج N',
+        ى: 'إدراج N',
+        m: 'صيغ M',
+        ة: 'صيغ M',
+        a: 'بيانات A',
+        ش: 'بيانات A',
+        w: 'عرض W',
+        ص: 'عرض W',
+        p: 'تخطيط P',
+        ح: 'تخطيط P',
+        f: 'ملف F',
+        ب: 'ملف F',
+      };
+      return excelAltHints[clean] || excelAltHints[mapped] || null;
+    }
+    return null;
   }
 
   private static executeCtrlMappedKey(
@@ -245,6 +308,36 @@ export class AndroidShortcutEngine {
         this.lastHandledAt = performance.now();
         return true;
       }
+      if (mode === 'word') {
+        if (mappedKey === 'd' || rawKey === 'ي') {
+          e.preventDefault();
+          e.stopPropagation();
+          onAction('toggleDirection');
+          this.lastHandledAt = performance.now();
+          return true;
+        }
+        if (mappedKey === 'q' || rawKey === 'ض') {
+          e.preventDefault();
+          e.stopPropagation();
+          onAction('quickMenu');
+          this.lastHandledAt = performance.now();
+          return true;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          onAction('nextBlock');
+          this.lastHandledAt = performance.now();
+          return true;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          onAction('prevBlock');
+          this.lastHandledAt = performance.now();
+          return true;
+        }
+      }
       if (e.key === 'Enter' && mode === 'excel') {
         e.preventDefault();
         e.stopPropagation();
@@ -266,8 +359,8 @@ export class AndroidShortcutEngine {
           ش: 'excelTab_data',
           w: 'excelTab_view',
           ص: 'excelTab_view',
-          p: 'excelTab_data_layout',
-          ح: 'excelTab_data_layout',
+          p: 'excelTab_layout',
+          ح: 'excelTab_layout',
           f: 'excelTab_file',
           ب: 'excelTab_file',
         };
@@ -359,6 +452,22 @@ export class AndroidShortcutEngine {
         this.lastHandledAt = performance.now();
         return true;
       }
+      if (mode === 'word') {
+        if (mappedKey === 'd' || rawData === 'ي') {
+          e.preventDefault();
+          e.stopPropagation();
+          onAction('toggleDirection');
+          this.lastHandledAt = performance.now();
+          return true;
+        }
+        if (mappedKey === 'q' || rawData === 'ض') {
+          e.preventDefault();
+          e.stopPropagation();
+          onAction('quickMenu');
+          this.lastHandledAt = performance.now();
+          return true;
+        }
+      }
       if (mode === 'excel') {
         const excelAltTabMap: Record<string, string> = {
           '=': 'excelAutoSum',
@@ -373,8 +482,8 @@ export class AndroidShortcutEngine {
           ش: 'excelTab_data',
           w: 'excelTab_view',
           ص: 'excelTab_view',
-          p: 'excelTab_data_layout',
-          ح: 'excelTab_data_layout',
+          p: 'excelTab_layout',
+          ح: 'excelTab_layout',
           f: 'excelTab_file',
           ب: 'excelTab_file',
         };

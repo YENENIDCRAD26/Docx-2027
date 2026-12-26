@@ -1,6 +1,11 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PaperSize, WordDocumentState } from '../types';
 import { resolveFontStack } from './excelCalculations';
+import {
+  stripKashidaBidiAndStrayDiacritics,
+  reassembleSplitArabicWords,
+  normalizeBracketsPunctuationAndParagraphs,
+} from './pdfArabicNormalizer';
 
 /**
  * High-precision PDF text & structure extractor tuned for Arabic (RTL), Presentation Forms,
@@ -247,7 +252,7 @@ export function repairArabicVisualLigatureSwaps(
       .replace(/(^|[\s(\[«"'])أال(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1ألا')
       .replace(/(^|[\s(\[«"'])ولال(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1وللا')
       .replace(/(^|[\s(\[وبلكف])(محاو|تحوي|تعدي|تسهي|معام|مراس|احتما|اتصا|تساؤ|مشغو|مدخو|توصي|بطو|مؤه|تشكي|مداو|مقو)الت(?=\s|$|[،؛.!؟:\)\]»"'])/g, '$1$2لات')
-      .replace(/(^|[\s(\[وبلكف])(الحق|الفت|الئق|الزم|كالم|بالغ|عالج|سالح)(?=اً|ا|\s|$|[،؛.!؟:\)\]»"'])/g, (_m, p1, word) => {
+      .replace(/(^|[\s(\[وبلكف])(الحق|الفت|الئق|الزم|كالم|بالغ)(?=اً|ا|\s|$|[،؛.!؟:\)\]»"'])/g, (_m, p1, word) => {
         const rep = word.replace(/ال/g, 'لا');
         return `${p1}${rep}`;
       })
@@ -301,19 +306,17 @@ function repairVisualLtrArabicLineIfReversed(text: string): string {
  * to the right side of numeric dates (e.g. "2026/10/4و" -> "و2026/10/4").
  */
 function repairRtlTokenArtifacts(text: string, forceLamAlefContext: boolean = false): string {
-  let out = repairVisualLtrArabicLineIfReversed(text)
-    // Collapse giant decorative Kashida / tatweel lines (> 8) so mobile editors don't overflow
-    .replace(/\u0640{9,}/g, 'ــــــــ')
-    // Collapse stray spaces around numeric date slashes/hyphens inside multi-segment dates/refs, NOT leading list item "1 - 2026"
+  let out = repairVisualLtrArabicLineIfReversed(text);
+  out = stripKashidaBidiAndStrayDiacritics(out, {
+    stripKashidaAndBidi: true,
+    stripStrayDiacritics: true,
+  });
+  // Collapse stray spaces around numeric date slashes/hyphens inside multi-segment dates/refs, NOT leading list item "1 - 2026"
+  out = out
     .replace(/(?!^\s*[0-9\u0660-\u0669]{1,3}\s*[\-\/]\s+)([0-9\u0660-\u0669])\s*([\/\-])\s*(?=[0-9\u0660-\u0669])/g, '$1$2')
     // Fix conjunction "و" serialized at right end of date/number inside a single PDF token
     .replace(/(^|[\s(\[])(\d{1,4}(?:[\/\-\.]\d{1,4})+)(و)(?=\s|$|[مهمـ،.:\)])/g, '$1$3$2')
-    // Tighten spaces before Arabic punctuation and inside parenthesis pairs
-    .replace(/\s+([،؛.!؟:])/g, '$1')
-    .replace(/([(\[«])\s+/g, '$1')
-    .replace(/\s+([)\]»])/g, '$1')
     // Repair well-known Arabic Amiri TJ kerning splits right before medial/final 'ي'
-    .replace(/(^|[\s(\[])ر\s+يال(?=\s|$|[،.:\)])/g, '$1ريال')
     .replace(/(^|[\s(\[وبلكف])عر\s+(يض(?:ة|تين|ةً)?)(?=\s|$|[،.:\)])/g, '$1عر$2')
     .replace(/(^|[\s(\[وبلكف])صر\s+(يح(?:اً|ا)?)(?=\s|$|[،.:\)])/g, '$1صر$2')
     .replace(/(^|[\s(\[وبلكف])مصار\s+(يف(?:هم|ها|ه)?)(?=\s|$|[،.:\)])/g, '$1مصار$2')
@@ -326,7 +329,13 @@ function repairRtlTokenArtifacts(text: string, forceLamAlefContext: boolean = fa
     .replace(/(^|[\s(\[وبلكف])تغر\s+(يم(?:ه|هم|ها)?)(?=\s|$|[،.:\)])/g, '$1تغر$2')
     .replace(/(^|[\s(\[وبلكف])(ال)?جر\s+(ياني)(?=\s|$|[،.:\)])/g, '$1$2جر$3');
 
+  out = reassembleSplitArabicWords(out);
   out = repairArabicVisualLigatureSwaps(out, forceLamAlefContext);
+  out = normalizeBracketsPunctuationAndParagraphs(out, {
+    fixBrackets: true,
+    fixPunctuation: true,
+    splitParagraphs: false,
+  });
   return out;
 }
 
@@ -1977,8 +1986,13 @@ export function buildEditableHtmlFromPdfLines(
 
       // Compute block horizontal indentation & first-line indent from original PDF coordinates
       const pStyles: string[] = [];
+      if (dir === 'rtl') {
+        pStyles.push('direction: rtl', 'unicode-bidi: plaintext', 'letter-spacing: 0px');
+      }
       if (effectiveAlign !== defaultAlign) {
         pStyles.push(`text-align: ${effectiveAlign}`);
+      } else if (dir === 'rtl') {
+        pStyles.push('text-align: right');
       }
 
       if (effectiveAlign !== 'center' && (effectiveAlign === defaultAlign || effectiveAlign === 'justify')) {

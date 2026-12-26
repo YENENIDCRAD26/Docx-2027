@@ -161,29 +161,30 @@ body {
   width: 100% !important;
   max-width: 100% !important;
   min-width: 0;
+  contain: style;
   -webkit-text-size-adjust: 100% !important;
   text-size-adjust: 100% !important;
 }
 
-[data-doc-editor="true"],
+:where([data-doc-editor="true"],
 .word-page-editor,
 .document-page,
 .preview-word-content,
 .pdf-word-content,
 .print-worksheet-content,
 .print-page-sheet,
-.print-preview-export-sheet {
+.print-preview-export-sheet) {
   letter-spacing: var(--letter-spacing, 0px);
   font-variant-ligatures: normal common-ligatures contextual;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
   text-rendering: auto;
 }
 
-[data-doc-editor="true"][dir="rtl"],
+:where([data-doc-editor="true"][dir="rtl"],
 [data-doc-editor="true"] [dir="rtl"],
 .preview-word-content[dir="rtl"],
 .pdf-word-content[dir="rtl"],
-.print-worksheet-content[dir="rtl"] {
+.print-worksheet-content[dir="rtl"]):not([data-custom-spacing="true"]) {
   letter-spacing: 0px;
   font-variant-ligatures: normal common-ligatures contextual;
   font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
@@ -254,6 +255,19 @@ body {
 .print-worksheet-content p,
 .print-worksheet-content li {
   unicode-bidi: isolate;
+}
+
+.word-page-editor [style*="unicode-bidi: plaintext"],
+.word-page-editor [style*="unicode-bidi:plaintext"],
+.preview-word-content [style*="unicode-bidi: plaintext"],
+.preview-word-content [style*="unicode-bidi:plaintext"],
+.pdf-preview-word-content [style*="unicode-bidi: plaintext"],
+.pdf-preview-word-content [style*="unicode-bidi:plaintext"],
+.pdf-word-content [style*="unicode-bidi: plaintext"],
+.pdf-word-content [style*="unicode-bidi:plaintext"],
+.print-worksheet-content [style*="unicode-bidi: plaintext"],
+.print-worksheet-content [style*="unicode-bidi:plaintext"] {
+  unicode-bidi: plaintext;
 }
 
 [data-doc-editor="true"] p:empty,
@@ -407,6 +421,76 @@ body {
   list-style-type: disc;
 }
 
+[data-doc-editor="true"] ul[data-bullet-char] {
+  list-style: none !important;
+  list-style-type: none !important;
+  list-style-image: none !important;
+}
+
+[data-doc-editor="true"] ul[data-bullet-char]:not([data-explicit-dir="ltr"]) {
+  padding-right: 28px;
+  padding-left: 0;
+}
+
+[data-doc-editor="true"] ul[data-bullet-char][data-explicit-dir="ltr"] {
+  padding-left: 28px;
+  padding-right: 0;
+}
+
+[data-doc-editor="true"] ul[data-bullet-char] > li {
+  list-style: none !important;
+  list-style-type: none !important;
+  position: relative;
+}
+
+[data-doc-editor="true"] ul[data-bullet-char]:not([data-explicit-dir="ltr"]) > li:not([data-flow-part="cont"])::before {
+  content: var(--bullet-char, "•");
+  position: absolute;
+  right: -1.45em;
+  top: 0;
+  width: 1.3em;
+  text-align: center;
+  line-height: inherit;
+  font-style: normal;
+  font-weight: normal;
+  letter-spacing: 0px;
+  unicode-bidi: isolate;
+  pointer-events: none;
+  font-family: "Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif;
+}
+
+[data-doc-editor="true"] ul[data-bullet-char][data-explicit-dir="ltr"] > li:not([data-flow-part="cont"])::before {
+  content: var(--bullet-char, "•");
+  position: absolute;
+  left: -1.45em;
+  top: 0;
+  width: 1.3em;
+  text-align: center;
+  line-height: inherit;
+  font-style: normal;
+  font-weight: normal;
+  letter-spacing: 0px;
+  unicode-bidi: isolate;
+  pointer-events: none;
+  font-family: "Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif;
+}
+
+[data-doc-editor="true"] ul[data-bullet-char] > li[data-flow-part="cont"]::before {
+  content: none !important;
+  display: none !important;
+}
+
+[data-doc-editor="true"] span[data-inline-border="true"] {
+  display: inline;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  letter-spacing: 0px;
+  unicode-bidi: isolate;
+  word-break: normal;
+  overflow-wrap: break-word;
+  box-sizing: border-box;
+}
+
 [data-doc-editor="true"] li {
   display: list-item !important;
   clear: both !important;
@@ -427,17 +511,42 @@ body {
   text-align: left;
 }
 
-[data-doc-editor="true"] p[style*="justify"],
-[data-doc-editor="true"] li[style*="justify"] {
+[data-doc-editor="true"] p[style*="justify"]:not([data-kashida]):not([data-canva-kashida="true"]):not([data-kashida-list-compat="true"]),
+[data-doc-editor="true"] li[style*="justify"]:not([data-kashida]):not([data-canva-kashida="true"]):not([data-kashida-list-compat="true"]) {
   text-justify: inter-word;
   text-align-last: right;
+}
+
+[data-doc-editor="true"] li[data-kashida="auto"]:not([data-align-mode="center"]),
+[data-doc-editor="true"] li[data-kashida="low"]:not([data-align-mode="center"]),
+[data-doc-editor="true"] li[data-kashida="medium"]:not([data-align-mode="center"]),
+[data-doc-editor="true"] li[data-kashida="high"]:not([data-align-mode="center"]),
+[data-doc-editor="true"] li[data-canva-kashida="true"]:not([data-align-mode="center"]),
+[data-doc-editor="true"] li[data-kashida-list-compat="true"]:not([data-align-mode="center"]) {
+  display: list-item !important;
+  list-style-position: outside !important;
+  text-indent: 0 !important;
+  text-align: justify !important;
+  text-justify: kashida !important;
+  text-align-last: right !important;
+  unicode-bidi: isolate !important;
+}
+
+[data-doc-editor="true"] p[data-kashida-list-compat="true"]:not([data-align-mode="center"]) {
+  text-indent: 0 !important;
+  text-align: justify !important;
+  text-justify: kashida !important;
+  text-align-last: right !important;
+  unicode-bidi: isolate !important;
 }
 
 [data-doc-editor="true"][dir="ltr"] p[style*="justify"],
 [data-doc-editor="true"][dir="ltr"] li[style*="justify"],
 [data-doc-editor="true"] p[dir="ltr"][style*="justify"],
-[data-doc-editor="true"] li[dir="ltr"][style*="justify"] {
-  text-align-last: left;
+[data-doc-editor="true"] li[dir="ltr"][style*="justify"],
+[data-doc-editor="true"] ol[data-explicit-dir="ltr"] > li[data-kashida]:not([data-kashida="none"]),
+[data-doc-editor="true"] ul[data-explicit-dir="ltr"] > li[data-kashida]:not([data-kashida="none"]) {
+  text-align-last: left !important;
 }
 
 [data-doc-editor="true"] [data-align-mode="center"],
@@ -643,8 +752,8 @@ body {
 [data-preview-sheet="true"] {
   box-sizing: border-box !important;
   background-color: #ffffff;
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.1);
+  border: none;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 4px rgba(0, 0, 0, 0.05), 0 8px 22px -6px rgba(0, 0, 0, 0.1);
   margin: 0 auto !important;
   position: relative !important;
   direction: rtl !important;
@@ -674,18 +783,18 @@ body {
 .dark .document-page {
   background-color: #1e293b !important;
   color: #f8fafc !important;
-  border: 1px solid rgba(255, 255, 255, 0.09) !important;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35) !important;
+  border: none !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 2px 12px rgba(0, 0, 0, 0.35) !important;
 }
 
 /* تحسين وضع العرض المستمر وإخفاء فواصل الصفحات (Seamless Continuous View) */
 .no-page-breaks .page-container,
 .no-page-breaks-group .page-container {
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08), inset 0 -1px 0 rgba(203, 213, 225, 0.45) !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;
   border-radius: 0 !important;
-  border-bottom: 1px dashed rgba(203, 213, 225, 0.45) !important;
+  border: none !important;
 }
 
 .editor-page {
@@ -1307,19 +1416,33 @@ button[class*="simulation"] {
 .ribbon-touch-optimize button,
 .ribbon-touch-optimize [role="button"],
 .ribbon-scroll-row button,
+.home-ribbon-popover button,
 .table-floating-toolbar button,
-.image-floating-toolbar button {
+.image-floating-toolbar button,
+[data-keyboard-bottom-bar="true"] button,
+[data-keyboard-prediction-bar="true"] button,
+[data-shortcuts-deck="true"] button,
+[data-diacritic-popup="true"] button,
+[data-arabic-longpress-key="true"] {
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
 }
 
 @media (max-width: 768px), (pointer: coarse) {
   .ribbon-touch-optimize button,
   .ribbon-touch-optimize [role="button"],
+  .home-ribbon-popover button,
   header button,
   nav button,
-  .overflow-x-auto button {
+  .overflow-x-auto button,
+  [data-keyboard-bottom-bar="true"] button,
+  [data-keyboard-prediction-bar="true"] button,
+  [data-shortcuts-deck="true"] button,
+  [data-diacritic-popup="true"] button {
     touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
   }
 }
 
@@ -1328,7 +1451,7 @@ button[class*="simulation"] {
    ========================================================================= */
 @page {
   size: A4 portrait;
-  margin: 0 !important;
+  margin: 0;
 }
 
 @media print {
@@ -1453,10 +1576,12 @@ button[class*="simulation"] {
   .word-hyperlink-popover,
   .word-hyperlink-badge,
   .word-hyperlink-tooltip,
+  .home-ribbon-popover,
   .shape-selection-overlay,
   .image-selection-overlay,
   .shape-resize-handle,
   .image-resize-handle,
+  [data-shape-gallery-portal="true"],
   [data-hyperlink-ui="true"],
   [data-print-hide="true"] {
     display: none !important;
@@ -1475,6 +1600,42 @@ button[class*="simulation"] {
     border-radius: 0 !important;
     text-decoration: underline !important;
   }
+}
+
+/* Vector Shape Geometry Isolation & RTL Text Protection */
+.word-shape-wrapper {
+  break-inside: avoid;
+  page-break-inside: avoid;
+  max-width: 100%;
+  box-sizing: border-box;
+  touch-action: none;
+  transform-origin: center center;
+}
+
+.word-shape-wrapper[data-editing-shape-text="true"] {
+  touch-action: auto;
+}
+
+.word-shape-visual svg path,
+.word-shape-visual svg rect,
+.word-shape-visual svg circle,
+.word-shape-visual svg ellipse,
+.word-shape-visual svg polygon,
+.word-shape-visual svg polyline,
+.word-shape-visual svg line {
+  vector-effect: non-scaling-stroke;
+}
+
+.word-shape-text {
+  letter-spacing: 0px !important;
+  direction: rtl;
+  unicode-bidi: plaintext;
+  overflow-wrap: break-word;
+  word-break: normal;
+  touch-action: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
 }
 
 /* Screen-only subtle indicator for linked Word/Excel/Canva/Internal hyperlinks (does not affect pagination metrics or print) */
@@ -1531,23 +1692,24 @@ button[class*="simulation"] {
 }
 
 /* =========================================================================
-   11. توسيع ارتفاع سطري شريط الأدوات السفلي لجميع التبويبات إلى 2.5cm (~94.5px)
+   11. توسيع ارتفاع شريط الأدوات السفلي لجميع التبويبات إلى 2.5cm مع تمرير أفقي سلس ومطابقة بطاقات «الرئيسية» مع «إدراج»
    ========================================================================= */
 .ribbon-two-row-panel {
   height: 2.5cm !important;
   min-height: 2.5cm !important;
+  max-height: 2.5cm !important;
   box-sizing: border-box !important;
   display: flex !important;
   flex-direction: column !important;
-  justify-content: space-evenly !important;
+  justify-content: flex-start !important;
   align-items: stretch !important;
-  padding-top: 2px !important;
-  padding-bottom: 2px !important;
-  overflow: visible !important;
-}
-
-.ribbon-two-row-panel:has(.ribbon-scroll-row:nth-of-type(3)) {
-  height: auto !important;
+  padding: 4px 8px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  touch-action: pan-x pan-y !important;
+  -webkit-overflow-scrolling: touch !important;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin !important;
 }
 
 .ribbon-two-row-panel > .ribbon-tab-content-group,
@@ -1556,130 +1718,218 @@ button[class*="simulation"] {
 .ribbon-two-row-panel > .review-toolbar,
 .ribbon-two-row-panel > .design-toolbar,
 .ribbon-two-row-panel > div,
-.ribbon-two-row-panel > div > .design-toolbar {
-  height: 100% !important;
+.ribbon-two-row-panel > div > .design-toolbar,
+.ribbon-two-row-panel [data-word-home-grid="true"] {
+  height: auto !important;
   min-height: 0 !important;
   box-sizing: border-box !important;
   display: flex !important;
   flex-direction: column !important;
-  justify-content: space-evenly !important;
+  justify-content: flex-start !important;
   align-items: stretch !important;
-  gap: 0 !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
+  gap: 4px !important;
+  padding: 0 !important;
   width: 100% !important;
   overflow: visible !important;
 }
 
 .ribbon-two-row-panel .ribbon-scroll-row {
-  height: 1.15cm !important;
-  min-height: 1.15cm !important;
-  max-height: 1.25cm !important;
+  height: 1.08cm !important;
+  min-height: 38px !important;
+  max-height: 1.15cm !important;
   flex: 0 0 auto !important;
   display: flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
   align-items: center !important;
+  justify-content: flex-start !important;
   gap: 6px !important;
   width: 100% !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
+  padding: 0 2px !important;
   box-sizing: border-box !important;
   overflow-x: auto !important;
   overflow-y: hidden !important;
   white-space: nowrap !important;
   scrollbar-width: none !important;
-  -webkit-overflow-scrolling: touch;
+  -webkit-overflow-scrolling: touch !important;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x !important;
+  contain: none !important;
 }
 
-/* أزرار وحقول وقوائم السطرين بارتفاع مريح للمس ومتوسط عمودياً داخل 1.25cm لكل سطر */
-.ribbon-two-row-panel .ribbon-scroll-row > button,
-.ribbon-two-row-panel .ribbon-scroll-row > label,
-.ribbon-two-row-panel .ribbon-scroll-row > select,
-.ribbon-two-row-panel .ribbon-scroll-row > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-.ribbon-two-row-panel .ribbon-scroll-row > div > button,
-.ribbon-two-row-panel .ribbon-scroll-row > div > select,
-.ribbon-two-row-panel .ribbon-scroll-row > div > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > button,
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div > button,
+.ribbon-two-row-panel .ribbon-scroll-row::-webkit-scrollbar {
+  display: none !important;
+}
+
+/* أزرار وحقول وقوائم التبويبات الأخرى بارتفاع مريح للمس ومتوسط عمودياً */
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > label,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > select,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div > select,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div > input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div > button,
 .ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row > button,
 .ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row > .insert-dropdown-container > button,
 .ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row > div > button,
 .ribbon-two-row-panel .insert-ribbon-container .ribbon-scroll-row .insert-dropdown-trigger,
-.ribbon-two-row-panel .ribbon-toolbar-row .ribbon-scroll-row .toolbar-btn,
-.ribbon-two-row-panel .ribbon-toolbar-row .ribbon-scroll-row .toolbar-dropdown {
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-toolbar-row .ribbon-scroll-row .toolbar-btn,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-toolbar-row .ribbon-scroll-row .toolbar-dropdown {
   height: 36px !important;
   min-height: 36px !important;
-  max-height: 38px !important;
+  max-height: 36px !important;
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
   padding-inline: 10px !important;
+  border-radius: 8px !important;
   font-size: 11.5px !important;
+  font-weight: 600 !important;
   line-height: 1.1 !important;
   box-sizing: border-box !important;
 }
 
-/* مجموعات الأزرار المدمجة (Segmented groups) داخل السطرين */
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[26px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[28px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[30px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[32px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[26px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[28px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[30px]"]:not(.hidden),
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[32px]"]:not(.hidden) {
+/* مجموعات الأزرار المدمجة في التبويبات الأخرى */
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[26px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[28px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[30px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[32px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[26px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[28px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[30px]"]:not(.hidden),
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[32px]"]:not(.hidden) {
   height: 36px !important;
   min-height: 36px !important;
-  max-height: 38px !important;
+  max-height: 36px !important;
   display: inline-flex !important;
   align-items: center !important;
   box-sizing: border-box !important;
 }
 
 @media (min-width: 768px) {
-  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[26px]"].hidden.md\:flex,
-  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[28px]"].hidden.md\:flex,
-  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[30px]"].hidden.md\:flex,
-  .ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[32px]"].hidden.md\:flex {
+  .ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[26px]"].hidden.md\:flex,
+  .ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[28px]"].hidden.md\:flex,
+  .ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[30px]"].hidden.md\:flex,
+  .ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[32px]"].hidden.md\:flex {
     height: 36px !important;
     min-height: 36px !important;
-    max-height: 38px !important;
+    max-height: 36px !important;
     display: inline-flex !important;
     align-items: center !important;
     box-sizing: border-box !important;
   }
 }
 
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[26px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[28px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[30px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > div[class*="h-[32px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[26px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[28px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[30px]"] > button,
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div[class*="h-[32px]"] > button {
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[26px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[28px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[30px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > div[class*="h-[32px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[26px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[28px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[30px]"] > button,
+.ribbon-two-row-panel:not([data-ribbon-active-tab="home"]) .ribbon-scroll-row > .toolbar-group > div[class*="h-[32px]"] > button {
   height: 100% !important;
   min-height: 0 !important;
   max-height: none !important;
   padding-inline: 8px !important;
 }
 
-/* تكبير طفيف وواضح للأيقونات داخل أزرار السطرين دون تشويه القوائم المنبثقة */
+/* بطاقات أزرار تبويب «الرئيسية» داخل السطرين الأفقيين مع التمرير السلس RTL ومطابقة 100% لتبويب «إدراج» */
+.ribbon-two-row-panel [data-word-home-grid="true"] [data-home-unwrap="true"]:not(.hidden) {
+  display: contents !important;
+}
+
+@media (min-width: 768px) {
+  .ribbon-two-row-panel [data-word-home-grid="true"] [data-home-unwrap="true"].hidden.md\:flex {
+    display: contents !important;
+  }
+}
+
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > .w-px,
+.ribbon-two-row-panel [data-word-home-grid="true"] [data-home-unwrap="true"] > .w-px {
+  width: 1px !important;
+  height: 20px !important;
+  flex-shrink: 0 !important;
+  margin-inline: 2px !important;
+}
+
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row div.relative.inline-flex:not([data-home-unwrap="true"]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  flex-shrink: 0 !important;
+}
+
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > [data-home-unwrap="true"] > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > div.relative > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > div.relative > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > [data-home-unwrap="true"] > div.relative > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > div.relative > div:not(.home-ribbon-popover) > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > [data-home-unwrap="true"] > div.relative > div:not(.home-ribbon-popover) > button,
+.ribbon-two-row-panel [data-word-home-grid="true"] [data-ribbon-badge="true"] {
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 36px !important;
+  padding-inline: 10px !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-radius: 8px !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  line-height: 1.1 !important;
+  white-space: nowrap !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+  flex-shrink: 0 !important;
+  box-sizing: border-box !important;
+}
+
+.ribbon-two-row-panel [data-word-home-grid="true"] [data-ribbon-chevron-btn="true"] {
+  height: 36px !important;
+  min-height: 36px !important;
+  max-height: 36px !important;
+  min-width: 28px !important;
+  padding-inline: 7px !important;
+  border-radius: 8px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 4px !important;
+  flex-shrink: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* توحيد حجم الأيقونات داخل بطاقات التبويبات السفلية (15px للأيقونة و12px للأسهم) */
 .ribbon-two-row-panel .ribbon-scroll-row > button svg,
 .ribbon-two-row-panel .ribbon-scroll-row > div > button svg,
 .ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > button svg,
-.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div > button svg {
+.ribbon-two-row-panel .ribbon-scroll-row > .toolbar-group > div > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > [data-home-unwrap="true"] > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > div.relative > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > div.relative > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > [data-home-unwrap="true"] > div.relative > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > div.relative > div:not(.home-ribbon-popover) > button svg,
+.ribbon-two-row-panel [data-word-home-grid="true"] .ribbon-scroll-row > [data-home-unwrap="true"] > [data-home-unwrap="true"] > div.relative > div:not(.home-ribbon-popover) > button svg {
   width: 15px !important;
   height: 15px !important;
-  flex-shrink: 0;
+  flex-shrink: 0 !important;
 }
 
-/* الحفاظ على أبعاد الأيقونات الصغيرة للأسهم داخل القوائم المنسدلة */
 .ribbon-two-row-panel .ribbon-scroll-row button svg.w-2\.5,
-.ribbon-two-row-panel .ribbon-scroll-row button svg.w-3 {
+.ribbon-two-row-panel .ribbon-scroll-row button svg.w-3,
+.ribbon-two-row-panel [data-word-home-grid="true"] [data-ribbon-chevron-btn="true"] svg {
   width: 12px !important;
   height: 12px !important;
 }
@@ -1687,10 +1937,12 @@ button[class*="simulation"] {
 /* منع تضخيم القوائم المنسدلة والعناصر العائمة داخل التبويب */
 .ribbon-two-row-panel .insert-dropdown-menu button,
 .ribbon-two-row-panel .insert-popup-menu button,
+.ribbon-two-row-panel .home-ribbon-popover button,
 .ribbon-two-row-panel [role="menu"] button {
   height: auto !important;
   min-height: 0 !important;
   max-height: none !important;
 }
+
 
 

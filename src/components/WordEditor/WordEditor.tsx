@@ -21,6 +21,8 @@ import { memoryManager } from '../../utils/memoryManager';
 import { addClipboardHistoryItem } from '../../utils/clipboardHistory';
 import { 
   resolveWordDocumentMetrics,
+  buildReferenceA4LayoutSpec,
+  buildUnifiedAtPageCss,
   buildUnifiedWordContentCss,
   calculateUnifiedDocumentPagesWithMeta,
   reassembleLinkedDocumentHtml,
@@ -48,6 +50,7 @@ import {
   getHyperlinkSyncLabelAr,
   getHyperlinkTypeLabelAr,
   sanitizeHyperlinkUrl,
+  WORD_EDITOR_FLUSH_SYNC_EVENT,
 } from '../../utils/paperDimensions';
 import {
   unwrapPageFlowContainer,
@@ -61,6 +64,13 @@ import {
   pdfImportSessionManager,
   PdfRecoverySession
 } from '../../utils/pdfTextExtractor';
+import {
+  analyzePdfArabicText,
+  buildFinalNormalizedPdfTextAndHtml,
+  looksLikeCorruptedArabicPdfText,
+  type PdfNormalizationAnalysis,
+  type PdfNormalizationDiffItem,
+} from '../../utils/pdfArabicNormalizer';
 import { 
   Plus, 
   Trash2, 
@@ -93,9 +103,12 @@ import {
   Link2,
   ExternalLink,
   Copy,
-  Edit3
+  Edit3,
+  Lock,
+  Unlock,
+  AlertTriangle
 } from 'lucide-react';
-import { getShapeCatalogItem, createShapeUid } from '../../utils/shapeCatalog';
+import { getShapeCatalogItem, createShapeUid, type ShapeControlPoint } from '../../utils/shapeCatalog';
 import { InlineImageCanvasOverlay } from './InlineImageCanvasOverlay';
 import {
   ActiveWordImageFormatState,
@@ -611,17 +624,33 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     left: number;
     width: number;
     height: number;
+    naturalWidthPx: number;
+    naturalHeightPx: number;
     rotationDeg: number;
     isFree: boolean;
     hasText: boolean;
     canEditText: boolean;
+    shapeId: string;
+    aspectLocked: boolean;
     fillColor: string;
     strokeColor: string;
+    strokeWidth: number;
+    strokeStyle: 'solid' | 'dashed' | 'double';
+    textColor: string;
+    textAlign: 'right' | 'center' | 'left';
     wrapMode: string;
+    ctrlHandle?: { leftPct: number; topPct: number; label: string } | null;
   } | null>(null);
+  const [showShapeStylePanel, setShowShapeStylePanel] = useState(false);
+  const [shapeWidthInput, setShapeWidthInput] = useState('');
+  const [shapeHeightInput, setShapeHeightInput] = useState('');
   const [shapeRotateReadout, setShapeRotateReadout] = useState<number | null>(null);
+  const [isEditingShapeText, setIsEditingShapeText] = useState(false);
+  const shapeDragRafRef = useRef<number | null>(null);
+  const shapeDragPendingEventRef = useRef<{ clientX: number; clientY: number; shiftKey: boolean } | null>(null);
   const shapeDragSessionRef = useRef<{
-    type: 'move-free' | 'move-flow' | 'resize' | 'rotate';
+    type: 'move-free' | 'move-flow' | 'resize' | 'rotate' | 'ctrl';
+    pointerId?: number;
     handle?: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e';
     shapeEl: HTMLDivElement;
     visualEl: HTMLElement | null;
@@ -630,6 +659,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     startWidth: number;
     startHeight: number;
     startVisualHeight: number;
+    naturalRatio: number;
+    aspectLocked: boolean;
     startLeft: number;
     startTop: number;
     centerX?: number;
@@ -705,6 +736,28 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     targetNode?: HTMLElement;
   }>({ show: false, x: 0, y: 0, word: '', suggestions: [] });
 
+  // Interactive PDF Arabic Normalization & Diff Review Modal State (قائمة مراجعة الفروقات)
+  const pdfCaretAnchorRef = useRef<{
+    pageIdx: number;
+    range: Range | null;
+    mode: 'paste' | 'selection' | 'document';
+  }>({ pageIdx: 0, range: null, mode: 'paste' });
+  const [pdfReviewModal, setPdfReviewModal] = useState<{
+    isOpen: boolean;
+    mode: 'paste' | 'selection' | 'document';
+    rawHtml: string;
+    rawText: string;
+    analysis: PdfNormalizationAnalysis | null;
+    diffItems: PdfNormalizationDiffItem[];
+  }>({
+    isOpen: false,
+    mode: 'paste',
+    rawHtml: '',
+    rawText: '',
+    analysis: null,
+    diffItems: [],
+  });
+
   useEffect(() => {
     const handleDictUpdate = (ev: Event) => {
       const detail = (ev as CustomEvent<{ word?: string; action?: string }>).detail;
@@ -765,8 +818,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     containers.forEach((container) => {
       unwrapSpellcheckSpansInContainer(container);
 
-      // Reset any non-zero inline letter-spacing on RTL/Arabic blocks inside document pages
-      if (container.style.letterSpacing && container.style.letterSpacing !== '0px' && container.style.letterSpacing !== 'normal') {
+      // Reset any stray non-zero inline letter-spacing on RTL/Arabic blocks (preserving user custom spacing)
+      if (
+        container.style.letterSpacing &&
+        container.style.letterSpacing !== '0px' &&
+        container.style.letterSpacing !== 'normal' &&
+        !container.hasAttribute('data-custom-spacing') &&
+        container.style.getPropertyPriority('letter-spacing') !== 'important'
+      ) {
         const containerDir = container.getAttribute('dir') || docState.direction || 'rtl';
         if (containerDir !== 'ltr') {
           container.style.letterSpacing = '0px';
@@ -774,6 +833,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
       const styledEls = container.querySelectorAll('[style*="letter-spacing"]') as NodeListOf<HTMLElement>;
       styledEls.forEach((el) => {
+        if (
+          el.hasAttribute('data-custom-spacing') ||
+          Boolean(el.closest('[data-custom-spacing="true"]')) ||
+          el.style.getPropertyPriority('letter-spacing') === 'important'
+        ) {
+          return;
+        }
         const elDir = el.getAttribute('dir') || el.closest('[dir]')?.getAttribute('dir') || docState.direction || 'rtl';
         const txt = el.textContent || '';
         const hasArabic = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(txt);
@@ -888,9 +954,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
     let cancelled = false;
     const runSpellPass = () => {
-      if (cancelled || !isSpellCheckActive || isUpdatingFromState.current) return;
+      if (cancelled || !isSpellCheckActive || isUpdatingFromState.current || isComposingRef.current) return;
       const sel = window.getSelection();
-      const activeCaretNode = sel && sel.rangeCount > 0 ? sel.getRangeAt(0).startContainer : null;
+      // Never split/wrap DOM text nodes while the user has an active text selection
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) return;
+      const activeRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+      const activeCaretNode = activeRange ? activeRange.startContainer : null;
+      const activeEndNode = activeRange ? activeRange.endContainer : null;
 
       const containers = new Set<HTMLElement>();
       if (editorRef.current) containers.add(editorRef.current);
@@ -905,7 +975,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         let n: Node | null;
         while ((n = walker.nextNode()) && textNodes.length < 320) {
           if (n.nodeType !== Node.TEXT_NODE || !n.nodeValue?.trim()) continue;
-          if (n === activeCaretNode) continue;
+          if (n === activeCaretNode || n === activeEndNode) continue;
           const parent = n.parentElement;
           if (!parent) continue;
           if (
@@ -1083,11 +1153,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const effectiveShowFooter = docState.showFooter !== false;
 
+  const editorZoom = typeof docState.zoom === 'number' && docState.zoom > 0 ? docState.zoom : 100;
+  const editorScale = editorZoom / 100;
+
+  // Pagination & typography metrics always computed strictly from unscaled physical A4 (or active paper) dimensions (zoom: 100)
   const paperMetrics = useMemo(() => {
     return resolveWordDocumentMetrics(docState, {
       paperSize: effectivePaperSize,
       orientation: docState.orientation,
-      zoom: docState.zoom,
+      zoom: 100,
       margins: effectiveMargins,
       customMargins: effectiveCustomMargins,
       showHeader: effectiveShowHeader,
@@ -1096,7 +1170,6 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [
     effectivePaperSize,
     docState.orientation,
-    docState.zoom,
     effectiveMargins,
     effectiveCustomMargins,
     effectiveShowHeader,
@@ -1118,6 +1191,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     docState.textAlign,
     docState.direction,
   ]);
+
+  const refLayout = useMemo(() => buildReferenceA4LayoutSpec(paperMetrics), [paperMetrics]);
 
   const isLandscape = paperMetrics.isLandscape;
   const pageWidthCm = paperMetrics.widthCm;
@@ -1240,25 +1315,49 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     return { fullHtml: temp.innerHTML, text };
   }, [unifiedPages, manualBreakAfter, editorRef]);
 
-  const writeRichClipboardPayload = async (htmlText: string, plainText: string) => {
+  const persistInternalClipboard = (htmlText: string, plainText: string): string => {
+    const cleanPlain = (plainText || '').replace(/\r\n?/g, '\n').replace(/[\u200B\uFEFF]/g, '');
     try {
-      if (plainText) {
-        localStorage.setItem('word_internal_clipboard', plainText);
-        addClipboardHistoryItem(plainText, 'word');
+      if (cleanPlain) {
+        localStorage.setItem('word_internal_clipboard', cleanPlain);
+        addClipboardHistoryItem(cleanPlain, 'word');
       }
-      if (htmlText) {
+      if (htmlText && htmlText.trim()) {
         localStorage.setItem('word_internal_clipboard_html', htmlText);
       } else {
         localStorage.removeItem('word_internal_clipboard_html');
       }
     } catch {}
+    return cleanPlain;
+  };
+
+  const extractCleanSelectionPayload = (range: Range | null, selection: Selection | null): { htmlPayload: string; plainText: string } => {
+    const rawText = selection ? selection.toString() : '';
+    const plainText = rawText.replace(/\r\n?/g, '\n').replace(/[\u200B\uFEFF]/g, '');
+    let htmlPayload = '';
+    if (range && !range.collapsed) {
+      try {
+        const wrap = document.createElement('div');
+        wrap.appendChild(range.cloneContents());
+        wrap.querySelectorAll('[data-word-caret="1"]').forEach((n) => n.remove());
+        unwrapSpellcheckSpansInContainer(wrap);
+        htmlPayload = wrap.innerHTML;
+      } catch {}
+    }
+    return { htmlPayload, plainText };
+  };
+
+  const writeRichClipboardPayload = async (htmlText: string, plainText: string, skipLocalPersist = false) => {
+    const cleanPlain = skipLocalPersist
+      ? (plainText || '').replace(/\r\n?/g, '\n').replace(/[\u200B\uFEFF]/g, '')
+      : persistInternalClipboard(htmlText, plainText);
 
     try {
-      if (htmlText && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      if (htmlText && htmlText.trim() && navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
         await navigator.clipboard.write([
           new ClipboardItem({
             'text/html': new Blob([htmlText], { type: 'text/html' }),
-            'text/plain': new Blob([plainText || ''], { type: 'text/plain' }),
+            'text/plain': new Blob([cleanPlain || ''], { type: 'text/plain' }),
           }),
         ]);
         return;
@@ -1266,8 +1365,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     } catch {}
 
     try {
-      if (plainText && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(plainText);
+      if (cleanPlain && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cleanPlain);
       }
     } catch {}
   };
@@ -1303,18 +1402,20 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         await writeRichClipboardPayload(fullHtml, text);
       } else {
         const { selection, range } = restoreNonCollapsedSelectionIfNeeded();
-        const text = selection ? selection.toString() : '';
-        let htmlPayload = '';
-        if (range && !range.collapsed) {
-          const wrap = document.createElement('div');
-          wrap.appendChild(range.cloneContents());
-          htmlPayload = wrap.innerHTML;
-        }
+        const { htmlPayload, plainText } = extractCleanSelectionPayload(range, selection);
+        if (!plainText && !htmlPayload) return;
+        persistInternalClipboard(htmlPayload, plainText);
+        let execCopyOk = false;
         try {
-          document.execCommand('copy');
-        } catch {}
-        if (text || htmlPayload) {
-          await writeRichClipboardPayload(htmlPayload, text);
+          execCopyOk = document.execCommand('copy');
+        } catch {
+          execCopyOk = false;
+        }
+        if (!execCopyOk) {
+          await writeRichClipboardPayload(htmlPayload, plainText, true);
+        } else {
+          // Ensure system clipboard also receives clean rich payload when supported
+          writeRichClipboardPayload(htmlPayload, plainText, true).catch(() => {});
         }
       }
     } catch (e) {
@@ -1326,7 +1427,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     try {
       if (isAllPagesSelected) {
         const { fullHtml, text } = buildFullDocumentCopyPayload();
-        await writeRichClipboardPayload(fullHtml, text);
+        persistInternalClipboard(fullHtml, text);
 
         handleDeselectAll();
         isUpdatingFromState.current = true;
@@ -1342,18 +1443,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         setTimeout(() => {
           isUpdatingFromState.current = false;
         }, 70);
+        await writeRichClipboardPayload(fullHtml, text, true);
       } else {
         const { selection, range } = restoreNonCollapsedSelectionIfNeeded();
-        const selText = selection ? selection.toString() : '';
-        let htmlPayload = '';
-        if (range && !range.collapsed) {
-          const wrap = document.createElement('div');
-          wrap.appendChild(range.cloneContents());
-          htmlPayload = wrap.innerHTML;
-        }
-        if (selText || htmlPayload) {
-          await writeRichClipboardPayload(htmlPayload, selText);
-        }
+        const { htmlPayload, plainText } = extractCleanSelectionPayload(range, selection);
+        if (!plainText && !htmlPayload) return;
+        // Persist synchronously BEFORE mutating DOM so selection is never lost to an async await
+        persistInternalClipboard(htmlPayload, plainText);
         let execCutOk = false;
         try {
           execCutOk = document.execCommand('cut');
@@ -1367,6 +1463,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           selection.addRange(range);
         }
         handleInput();
+        await writeRichClipboardPayload(htmlPayload, plainText, true);
       }
     } catch (e) {
       console.error(e);
@@ -1511,13 +1608,44 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 el.style.setProperty('text-justify', 'kashida');
                 el.style.setProperty('text-align-last', 'right');
               } else {
-                el.style.wordSpacing = '';
-                el.style.letterSpacing = '';
+                const hasCustomSpacing = el.hasAttribute('data-custom-spacing');
+                if (!hasCustomSpacing && el.style.getPropertyPriority('word-spacing') !== 'important') {
+                  el.style.wordSpacing = '';
+                }
+                const hasRtlText = el.getAttribute('dir') === 'rtl' || /[\u0600-\u06FF]/.test(el.textContent || '');
+                if (hasRtlText) {
+                  el.setAttribute('dir', 'rtl');
+                  el.style.direction = 'rtl';
+                  el.style.unicodeBidi = 'plaintext';
+                  if (
+                    !hasCustomSpacing &&
+                    el.style.getPropertyPriority('letter-spacing') !== 'important' &&
+                    !el.style.letterSpacing
+                  ) {
+                    el.style.letterSpacing = '0px';
+                  }
+                } else if (
+                  !hasCustomSpacing &&
+                  el.style.letterSpacing !== '0px' &&
+                  el.style.getPropertyPriority('letter-spacing') !== 'important'
+                ) {
+                  el.style.letterSpacing = '';
+                }
               }
-              if (el.style.marginTop && parseFloat(el.style.marginTop) > 12) {
+              if (
+                !el.hasAttribute('data-custom-spacing') &&
+                el.style.getPropertyPriority('margin-top') !== 'important' &&
+                el.style.marginTop &&
+                parseFloat(el.style.marginTop) > 12
+              ) {
                 el.style.marginTop = '';
               }
-              if (el.style.marginBottom && parseFloat(el.style.marginBottom) > 12) {
+              if (
+                !el.hasAttribute('data-custom-spacing') &&
+                el.style.getPropertyPriority('margin-bottom') !== 'important' &&
+                el.style.marginBottom &&
+                parseFloat(el.style.marginBottom) > 12
+              ) {
                 el.style.marginBottom = '';
               }
               if (['flex', 'grid', 'inline-block', 'inline-flex', 'inline-grid'].includes(el.style.display)) {
@@ -2014,9 +2142,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [placeCaretAtLogicalOffset]);
 
   const savedSelectionRef = useRef<Range | null>(null);
+  const isDeletingRef = useRef<boolean>(false);
 
   const saveExactRange = useCallback(() => {
-    if (isComposingRef.current) return;
+    if (isComposingRef.current || isDeletingRef.current) return;
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0) {
       try {
@@ -2036,12 +2165,29 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   useEffect(() => {
     if (typeof document === 'undefined' || isReadMode) return;
+    let selectionSaveRaf: number | null = null;
     const onSelectionChange = () => {
-      if (isComposingRef.current) return;
-      saveExactRange();
+      if (isComposingRef.current || isDeletingRef.current) return;
+      const sel = window.getSelection();
+      // Preserve non-collapsed text selections immediately for instant toolbar actions
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        if (selectionSaveRaf !== null) {
+          cancelAnimationFrame(selectionSaveRaf);
+          selectionSaveRaf = null;
+        }
+        saveExactRange();
+        return;
+      }
+      // Coalesce collapsed caret updates during fast typing into a single animation frame
+      if (selectionSaveRaf !== null) cancelAnimationFrame(selectionSaveRaf);
+      selectionSaveRaf = requestAnimationFrame(() => {
+        selectionSaveRaf = null;
+        saveExactRange();
+      });
     };
     document.addEventListener('selectionchange', onSelectionChange);
     return () => {
+      if (selectionSaveRaf !== null) cancelAnimationFrame(selectionSaveRaf);
       document.removeEventListener('selectionchange', onSelectionChange);
     };
   }, [isReadMode, saveExactRange]);
@@ -2262,6 +2408,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   const lastInputTypeRef = useRef<string>('');
   const pendingIsDeleteOpRef = useRef<boolean>(false);
   const lastAlignCaretAtRef = useRef<number>(0);
+  const lastEnterTimeRef = useRef<number>(0);
+  const isHandlingEnterRef = useRef<boolean>(false);
+  const virtualDeleteUndoPushedInHoldRef = useRef<boolean>(false);
+  const pushUndoSnapshot = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+  }, []);
 
   const restoreCaretToTarget = useCallback((target: PendingCaretTarget, attempt = 0) => {
     const el = pageRefs.current[target.pageIdx] || (target.pageIdx === 0 ? editorRef.current : null);
@@ -2948,7 +3100,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const editingInsideShapeText = Boolean(
       reflowSelEl?.closest('.word-shape-text, [data-editor-shape="true"], [data-word-shape="true"], .word-shape-wrapper')
     );
-    if (!shouldCheckReflow && activeEl) {
+    if (!shouldCheckReflow && activeEl && !isDeletingRef.current) {
       const activeContentH = measureUnscaledContentHeightPx(activeEl);
       const isOverflowing = activeContentH > maxAllowedH + 1;
 
@@ -2981,7 +3133,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     }
 
     const manualBreaksChanged = workingManualBreaks.some((v, idx) => v !== effectiveManualBreaks[idx]);
-    if (shouldCheckReflow) {
+    // During virtual keyboard DELETE, never rebuild the live page DOM or inject caret markers (keeps RTL caret pinned in place)
+    if (shouldCheckReflow && !isDeletingRef.current) {
       const testMeta = calculateUnifiedDocumentPagesWithMeta(cleanCombined, paperMetrics);
       const pageCountChanged = testMeta.pages.length !== currentPages.length;
       const boundaryShifted =
@@ -3087,7 +3240,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
     }
 
-    saveExactRange();
+    // Never overwrite savedSelectionRef while DELETE is executing
+    if (!isDeletingRef.current) {
+      saveExactRange();
+    }
 
     if (cleanCombined === lastSyncedHtmlRef.current) {
       isUpdatingFromState.current = false;
@@ -3100,7 +3256,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       pages: cleanChunks.map((c) => (c && c.trim() ? c : '<p><br></p>')),
       manualBreakAfter: workingManualBreaks,
     };
-    lastSyncedByTypingRef.current = !forceRepaginate;
+    lastSyncedByTypingRef.current = !forceRepaginate || isDeletingRef.current;
     lastSyncedHtmlRef.current = cleanCombined;
     onUpdateContent(cleanCombined);
     updatingStateResetTimerRef.current = setTimeout(() => {
@@ -3804,6 +3960,16 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [syncLinkedDocumentFlow]);
 
   useEffect(() => {
+    const handleExternalFlushSync = () => {
+      flushPendingTypingSync(activeFocusedPageIdxRef.current);
+    };
+    window.addEventListener(WORD_EDITOR_FLUSH_SYNC_EVENT, handleExternalFlushSync);
+    return () => {
+      window.removeEventListener(WORD_EDITOR_FLUSH_SYNC_EVENT, handleExternalFlushSync);
+    };
+  }, [flushPendingTypingSync]);
+
+  useEffect(() => {
     return () => {
       if (typingSyncTimerRef.current) {
         clearTimeout(typingSyncTimerRef.current);
@@ -3862,10 +4028,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       typingSyncRafRef.current = null;
     }
 
-    // Coalesce page overflow measurement into requestAnimationFrame (throttled ~240ms during rapid bursts, immediate next-frame on Enter/IME commit)
+    // Coalesce page overflow measurement into requestAnimationFrame (throttled ~340ms during rapid bursts, immediate next-frame on Enter/IME commit)
     if (!isWebMode && activeEl && !isComposingRef.current) {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if ((checkOverflowSoon || now - lastOverflowCheckAtRef.current >= 240) && overflowCheckRafRef.current === null) {
+      if ((checkOverflowSoon || now - lastOverflowCheckAtRef.current >= 340) && overflowCheckRafRef.current === null) {
         overflowCheckRafRef.current = requestAnimationFrame(() => {
           overflowCheckRafRef.current = null;
           lastOverflowCheckAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -3910,14 +4076,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           pendingTypingPageIdxRef.current = undefined;
           syncLinkedDocumentFlow(idx, false);
         });
-      }, 360);
+      }, 420);
     };
     scheduleTypingFlush();
   }, [editorRef, isWebMode, measureUnscaledContentHeightPx, paperMetrics, syncLinkedDocumentFlow]);
 
   const alignCaretToViewportCenter = useCallback((isImmediate = false) => {
+    if (isComposingRef.current) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (!isImmediate && now - lastAlignCaretAtRef.current < 90) {
+    if (!isImmediate && now - lastAlignCaretAtRef.current < 160) {
       return;
     }
     lastAlignCaretAtRef.current = now;
@@ -3928,8 +4095,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     alignCaretRafRef.current = requestAnimationFrame(() => {
       alignCaretRafRef.current = null;
       try {
+        if (isComposingRef.current) return;
         const sel = window.getSelection();
-        if (!sel || sel.rangeCount === 0) return;
+        if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
         const range = sel.getRangeAt(0);
         const container = (workspaceRef.current || document.getElementById('editor-main-container')) as HTMLElement | null;
         if (!container) return;
@@ -3978,8 +4146,30 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     });
   }, []);
 
-  const insertPastedNodesAtSelection = useCallback((nodes: Node[], hasBlocks: boolean, pageIdx: number) => {
+  const insertPastedNodesAtSelection = useCallback((nodes: Node[], hasBlocks: boolean, pageIdx: number, forceRtlPlaintext = false) => {
     if (nodes.length === 0) return;
+
+    const applyRtlPlaintextBlockStyle = (el: HTMLElement) => {
+      el.setAttribute('dir', 'rtl');
+      el.style.direction = 'rtl';
+      el.style.unicodeBidi = 'plaintext';
+      el.style.letterSpacing = '0px';
+    };
+
+    if (forceRtlPlaintext) {
+      nodes.forEach((n) => {
+        if (n.nodeType === Node.ELEMENT_NODE) {
+          const el = n as HTMLElement;
+          const tag = el.tagName;
+          if (['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE'].includes(tag)) {
+            applyRtlPlaintextBlockStyle(el);
+          }
+          el.querySelectorAll<HTMLElement>('p, div, h1, h2, h3, h4, h5, h6, li, blockquote').forEach((childBlk) => {
+            applyRtlPlaintextBlockStyle(childBlk);
+          });
+        }
+      });
+    }
 
     if (typingSyncTimerRef.current) {
       clearTimeout(typingSyncTimerRef.current);
@@ -4108,6 +4298,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           ((firstNode as HTMLElement).hasAttribute('data-word-shape') ||
             (firstNode as HTMLElement).classList.contains('word-shape-wrapper'));
         if (firstNode.nodeType === Node.TEXT_NODE) {
+          if (forceRtlPlaintext) {
+            applyRtlPlaintextBlockStyle(currentBlock);
+          }
           const fragRange = document.createRange();
           fragRange.selectNodeContents(currentBlock);
           fragRange.collapse(false);
@@ -4119,6 +4312,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           !firstIsShape &&
           ['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6'].includes((firstNode as HTMLElement).tagName)
         ) {
+          const firstEl = firstNode as HTMLElement;
+          if (forceRtlPlaintext || firstEl.getAttribute('dir') === 'rtl') {
+            currentBlock.setAttribute('dir', 'rtl');
+            currentBlock.style.direction = 'rtl';
+          }
+          if (forceRtlPlaintext || firstEl.style?.unicodeBidi === 'plaintext') {
+            currentBlock.style.unicodeBidi = 'plaintext';
+          }
+          if (forceRtlPlaintext || firstEl.style?.letterSpacing === '0px') {
+            currentBlock.style.letterSpacing = '0px';
+          }
           while (firstNode.firstChild) {
             const moved = firstNode.firstChild;
             currentBlock.appendChild(moved);
@@ -4138,7 +4342,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           const n = nodes[k];
           if (n.nodeType === Node.TEXT_NODE) {
             const p = document.createElement('p');
-            p.setAttribute('dir', 'auto');
+            if (forceRtlPlaintext) {
+              applyRtlPlaintextBlockStyle(p);
+            } else {
+              p.setAttribute('dir', 'auto');
+            }
             p.appendChild(n);
             parent.insertBefore(p, refNext);
             lastInserted = p;
@@ -4188,6 +4396,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
     } else if (!hasBlocks && isEditableBlock && currentBlock) {
       removeEmptyPlaceholderBrs(currentBlock);
+      if (forceRtlPlaintext) {
+        applyRtlPlaintextBlockStyle(currentBlock);
+      }
       const frag = document.createDocumentFragment();
       for (const n of nodes) {
         frag.appendChild(n);
@@ -4206,7 +4417,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         } else {
           if (!activeInlinePara) {
             activeInlinePara = document.createElement('p');
-            activeInlinePara.setAttribute('dir', 'auto');
+            if (forceRtlPlaintext) {
+              applyRtlPlaintextBlockStyle(activeInlinePara);
+            } else {
+              activeInlinePara.setAttribute('dir', 'auto');
+            }
             flowRoot.appendChild(activeInlinePara);
             insertedTopNodes.push(activeInlinePara);
           }
@@ -4263,33 +4478,323 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
     cleanedPageCacheRef.current.delete(resolvedPageIdx);
     lastInputTypeRef.current = 'insertFromPaste';
-    suppressInputAfterPasteUntilRef.current = Date.now() + 220;
+    suppressInputAfterPasteUntilRef.current = Date.now() + 350;
     syncLinkedDocumentFlow(resolvedPageIdx, true);
     alignCaretToViewportCenter(false);
   }, [editorRef, docState.lineSpacing, isAllPagesSelected, handleDeselectAll, ensureEditableBodyHasParagraph, syncLinkedDocumentFlow, alignCaretToViewportCenter]);
 
-  const runDeduplicatedPaste = useCallback((htmlData: string, textData: string, pageIdx: number): boolean => {
+  const captureCaretAnchorForPdf = useCallback((pageIdx: number): { pageIdx: number; range: Range | null } => {
+    const resolvedIdx = Math.max(0, Number.isFinite(pageIdx) ? pageIdx : activeFocusedPageIdxRef.current);
+    const targetPage =
+      pageRefs.current[resolvedIdx] ||
+      (resolvedIdx === 0 ? editorRef.current : null) ||
+      editorRef.current;
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const activeRange = sel.getRangeAt(0);
+      if (targetPage && targetPage.contains(activeRange.startContainer)) {
+        return { pageIdx: resolvedIdx, range: activeRange.cloneRange() };
+      }
+      const ownerPage = pageRefs.current.findIndex((p) => p && p.contains(activeRange.startContainer));
+      if (ownerPage >= 0) {
+        return { pageIdx: ownerPage, range: activeRange.cloneRange() };
+      }
+    }
+    if (
+      savedSelectionRef.current &&
+      document.contains(savedSelectionRef.current.startContainer)
+    ) {
+      const ownerPage = pageRefs.current.findIndex((p) => p && p.contains(savedSelectionRef.current!.startContainer));
+      return {
+        pageIdx: ownerPage >= 0 ? ownerPage : resolvedIdx,
+        range: savedSelectionRef.current.cloneRange(),
+      };
+    }
+    return { pageIdx: resolvedIdx, range: null };
+  }, [editorRef]);
+
+  const restoreCaretAnchorForPdf = useCallback((anchor: { pageIdx: number; range: Range | null }): number => {
+    const resolvedIdx = Math.max(0, anchor.pageIdx);
+    const targetPage =
+      pageRefs.current[resolvedIdx] ||
+      (resolvedIdx === 0 ? editorRef.current : null) ||
+      editorRef.current;
+    if (targetPage) {
+      targetPage.focus({ preventScroll: true });
+    }
+    if (anchor.range && document.contains(anchor.range.startContainer)) {
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(anchor.range);
+        }
+        savedSelectionRef.current = anchor.range.cloneRange();
+      } catch {}
+    }
+    return resolvedIdx;
+  }, [editorRef]);
+
+  const openPdfArabicReviewModal = useCallback((mode: 'paste' | 'selection' | 'document', rawHtml = '', rawText = '', pageIdx = activeFocusedPageIdxRef.current) => {
+    const anchor = captureCaretAnchorForPdf(pageIdx);
+    let effectiveRawText = rawText;
+
+    if (mode === 'selection' && !effectiveRawText) {
+      if (anchor.range && !anchor.range.collapsed) {
+        effectiveRawText = anchor.range.toString();
+      }
+    }
+
+    if (mode === 'document' && !effectiveRawText) {
+      const textParts: string[] = [];
+      pageRefs.current.forEach((p) => {
+        if (p) {
+          const blocks = Array.from(p.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li')) as HTMLElement[];
+          if (blocks.length > 0) {
+            blocks.forEach((b) => {
+              const t = (b.textContent || '').trim();
+              if (t) textParts.push(t);
+            });
+          } else if (p.textContent?.trim()) {
+            textParts.push(p.textContent.trim());
+          }
+        }
+      });
+      if (textParts.length === 0 && editorRef.current?.textContent?.trim()) {
+        textParts.push(editorRef.current.textContent.trim());
+      }
+      effectiveRawText = textParts.join('\n');
+    }
+
+    if (!effectiveRawText && rawHtml) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = rawHtml.replace(/<\/(?:p|div|h[1-6]|li|tr)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n');
+      effectiveRawText = (tmp.textContent || '').trim();
+    }
+
+    const analysis = analyzePdfArabicText(effectiveRawText || '');
+    pdfCaretAnchorRef.current = {
+      pageIdx: anchor.pageIdx,
+      range: anchor.range,
+      mode,
+    };
+    setPdfReviewModal({
+      isOpen: true,
+      mode,
+      rawHtml,
+      rawText: effectiveRawText,
+      analysis,
+      diffItems: analysis.diffItems.map((item) => ({ ...item })),
+    });
+  }, [captureCaretAnchorForPdf, editorRef]);
+
+  const handleCommitPdfDiffReview = useCallback((useOriginalRaw = false) => {
+    const modal = pdfReviewModal;
+    const anchor = pdfCaretAnchorRef.current;
+    if (!modal.isOpen) return;
+
+    if (useOriginalRaw) {
+      setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
+      if (modal.mode === 'paste') {
+        const resolvedIdx = restoreCaretAnchorForPdf(anchor);
+        const { nodes, hasBlocks } = sanitizeAndFormatPastedNodes(modal.rawHtml, modal.rawText);
+        if (nodes.length > 0) {
+          if (onBeforeWordMutate) {
+            onBeforeWordMutate();
+          } else {
+            try {
+              window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+            } catch {}
+          }
+          insertPastedNodesAtSelection(nodes, hasBlocks, resolvedIdx);
+        }
+      }
+      return;
+    }
+
+    if (!modal.analysis) {
+      setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
+      return;
+    }
+
+    const { text: finalText, html: finalHtml } = buildFinalNormalizedPdfTextAndHtml(modal.analysis, modal.diffItems);
+    setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
+
+    // Single atomic Undo/Redo snapshot before inserting/applying normalized Arabic PDF text
+    if (onBeforeWordMutate) {
+      onBeforeWordMutate();
+    } else {
+      try {
+        window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+      } catch {}
+    }
+
+    if (modal.mode === 'paste' || modal.mode === 'selection') {
+      const resolvedIdx = restoreCaretAnchorForPdf(anchor);
+      const { nodes, hasBlocks } = sanitizeAndFormatPastedNodes(finalHtml, finalText);
+      if (nodes.length > 0) {
+        insertPastedNodesAtSelection(nodes, hasBlocks, resolvedIdx, true);
+      }
+    } else {
+      // Document-wide safe normalization + approved proper name updates at caretAnchor & syncLinkedDocumentFlow
+      const containers: HTMLElement[] = [];
+      pageRefs.current.forEach((p) => {
+        if (p) containers.push(p);
+      });
+      if (containers.length === 0 && editorRef.current) {
+        containers.push(editorRef.current);
+      }
+      if (containers.length > 0) {
+        const hasRichMedia = containers.some((p) =>
+          Boolean(p.querySelector('table, img, svg, [data-word-shape], [data-manual="true"]'))
+        );
+
+        if (hasRichMedia) {
+          // Preserve tables, images, shapes, and manual page breaks while normalizing leaf text blocks
+          containers.forEach((container) => {
+            const blocks = Array.from(
+              container.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li')
+            ) as HTMLElement[];
+            blocks.forEach((block) => {
+              if (block.closest('table, [data-word-shape]') || block.querySelector('table, img, svg, [data-word-shape]')) {
+                return;
+              }
+              const rawBlockText = (block.textContent || '').trim();
+              if (!rawBlockText || !/[\u0600-\u06FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(rawBlockText)) return;
+              const perBlockResult = buildFinalNormalizedPdfTextAndHtml(
+                { ...modal.analysis!, originalText: rawBlockText },
+                modal.diffItems
+              );
+              const splitLines = perBlockResult.text
+                .split('\n')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (splitLines.length <= 1) {
+                if (splitLines[0]) block.textContent = splitLines[0];
+                block.setAttribute('dir', 'rtl');
+                block.style.direction = 'rtl';
+                block.style.unicodeBidi = 'plaintext';
+                block.style.letterSpacing = '0px';
+              } else if (block.parentNode && block.tagName.toLowerCase() !== 'li') {
+                const frag = document.createDocumentFragment();
+                splitLines.forEach((lineText) => {
+                  const pEl = document.createElement('p');
+                  pEl.setAttribute('dir', 'rtl');
+                  pEl.style.direction = 'rtl';
+                  pEl.style.unicodeBidi = 'plaintext';
+                  pEl.style.letterSpacing = '0px';
+                  pEl.style.textAlign = block.style.textAlign || 'right';
+                  pEl.textContent = lineText;
+                  frag.appendChild(pEl);
+                });
+                block.parentNode.replaceChild(frag, block);
+              } else {
+                block.textContent = splitLines.join(' ');
+                block.setAttribute('dir', 'rtl');
+                block.style.direction = 'rtl';
+                block.style.unicodeBidi = 'plaintext';
+                block.style.letterSpacing = '0px';
+              }
+            });
+          });
+          cleanedPageCacheRef.current.clear();
+          forceDomReflowSyncRef.current = true;
+          const restoredIdx = restoreCaretAnchorForPdf(anchor);
+          syncLinkedDocumentFlow(restoredIdx, true);
+          setSpellCheckTick((v) => v + 1);
+        } else {
+          const p0 = containers[0];
+          // Preserve logical paragraph index of caretAnchor across full-document normalization
+          let targetBlockIdx = 0;
+          if (anchor.range && document.contains(anchor.range.startContainer)) {
+            const anchorEl = anchor.range.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (anchor.range.startContainer as HTMLElement)
+              : anchor.range.startContainer.parentElement;
+            const anchorBlock = anchorEl?.closest('p, h1, h2, h3, h4, h5, h6, li') as HTMLElement | null;
+            if (anchorBlock) {
+              const allBlocks = containers.flatMap((c) => Array.from(c.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li')));
+              const foundIdx = allBlocks.indexOf(anchorBlock);
+              if (foundIdx >= 0) targetBlockIdx = foundIdx;
+            }
+          }
+
+          p0.innerHTML = finalHtml;
+          for (let k = 1; k < containers.length; k++) {
+            containers[k].innerHTML = '';
+          }
+          cleanedPageCacheRef.current.clear();
+          forceDomReflowSyncRef.current = true;
+
+          let nextCaretRange: Range | null = null;
+          const newBlocks = Array.from(p0.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li')) as HTMLElement[];
+          const chosenBlock = newBlocks[Math.min(targetBlockIdx, Math.max(0, newBlocks.length - 1))] || p0;
+          try {
+            nextCaretRange = document.createRange();
+            nextCaretRange.selectNodeContents(chosenBlock);
+            nextCaretRange.collapse(true);
+          } catch {}
+          restoreCaretAnchorForPdf({ pageIdx: 0, range: nextCaretRange });
+          syncLinkedDocumentFlow(0, true);
+          setSpellCheckTick((v) => v + 1);
+        }
+      }
+    }
+  }, [pdfReviewModal, restoreCaretAnchorForPdf, sanitizeAndFormatPastedNodes, onBeforeWordMutate, insertPastedNodesAtSelection, editorRef, syncLinkedDocumentFlow]);
+
+  useEffect(() => {
+    const handleOpenPdfNormalizer = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ mode?: 'paste' | 'selection' | 'document'; text?: string }>).detail;
+      const sel = window.getSelection();
+      const hasSelText = Boolean(sel && sel.rangeCount > 0 && !sel.getRangeAt(0).collapsed && sel.getRangeAt(0).toString().trim());
+      const resolvedMode = detail?.mode || (hasSelText ? 'selection' : 'document');
+      openPdfArabicReviewModal(resolvedMode, '', detail?.text || '', activeFocusedPageIdxRef.current);
+    };
+    window.addEventListener('word-open-pdf-normalizer', handleOpenPdfNormalizer);
+    return () => window.removeEventListener('word-open-pdf-normalizer', handleOpenPdfNormalizer);
+  }, [openPdfArabicReviewModal]);
+
+  const runDeduplicatedPaste = useCallback((htmlData: string, textData: string, pageIdx: number, skipPdfReview = false): boolean => {
     const now = Date.now();
     if (lastPasteGuardRef.current.handling) {
       return false;
     }
 
-    const cleanSigText = (textData || '').replace(/\r\n?/g, '\n').trim();
+    const cleanSigText = (textData || '').replace(/\r\n?/g, '\n').replace(/[\u200B\uFEFF]/g, '').trim();
     const cleanSigHtml = (htmlData || '').trim();
     const signature = `${cleanSigText.slice(0, 300)}|${cleanSigText.length}|${cleanSigHtml.length}`;
 
     if (
       signature !== '|0|0' &&
       lastPasteGuardRef.current.signature === signature &&
-      now - lastPasteGuardRef.current.at < 260
+      now - lastPasteGuardRef.current.at < 450
     ) {
       return false;
     }
 
     lastPasteGuardRef.current = { signature, at: now, handling: true };
     try {
+      let plainCandidate = textData || '';
+      if (!plainCandidate.trim() && htmlData && htmlData.trim()) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = htmlData.replace(/<\/(?:p|div|h[1-6]|li|tr)>/gi, '\n').replace(/<br\s*\/?>/gi, '\n');
+        plainCandidate = (tmp.textContent || '').trim();
+      }
+      const hasComplexNonTextMarkup = /<(?:table|img|svg)\b|data-word-shape/i.test(htmlData || '');
+
+      if (!skipPdfReview && !hasComplexNonTextMarkup && plainCandidate && looksLikeCorruptedArabicPdfText(plainCandidate)) {
+        const analysis = analyzePdfArabicText(plainCandidate);
+        if (analysis.hasPdfArtifacts || analysis.hasSensitiveNames) {
+          openPdfArabicReviewModal('paste', htmlData, plainCandidate, pageIdx);
+          return true;
+        }
+      }
+
       const { nodes, hasBlocks } = sanitizeAndFormatPastedNodes(htmlData, textData);
       if (nodes.length > 0) {
+        onBeforeWordMutate?.();
+        try {
+          window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+        } catch {}
         insertPastedNodesAtSelection(nodes, hasBlocks, pageIdx);
         return true;
       }
@@ -4301,7 +4806,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         handling: false,
       };
     }
-  }, [sanitizeAndFormatPastedNodes, insertPastedNodesAtSelection]);
+  }, [sanitizeAndFormatPastedNodes, insertPastedNodesAtSelection, openPdfArabicReviewModal, onBeforeWordMutate]);
 
   const handlePasteClipboard = async () => {
     const activeNode = document.activeElement as HTMLElement | null;
@@ -4462,6 +4967,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     if (!parentElement) return false;
     if (parentElement.closest('[data-word-shape="true"], .word-shape-wrapper')) return false;
 
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (isHandlingEnterRef.current || now - lastEnterTimeRef.current < 100) {
+      return true;
+    }
+    isHandlingEnterRef.current = true;
+    lastEnterTimeRef.current = now;
+    try {
+    pushUndoSnapshot();
+
     const activeLi = parentElement.closest('li');
     const defaultDocDir: 'rtl' | 'ltr' = docState.direction === 'ltr' ? 'ltr' : 'rtl';
 
@@ -4534,7 +5048,20 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
       lastInputTypeRef.current = 'insertParagraph';
       saveExactRange();
-      handleInput(pageIdx, false, true);
+      if (typingSyncTimerRef.current) {
+        clearTimeout(typingSyncTimerRef.current);
+        typingSyncTimerRef.current = null;
+      }
+      if (typingSyncRafRef.current !== null) {
+        cancelAnimationFrame(typingSyncRafRef.current);
+        typingSyncRafRef.current = null;
+      }
+      if (overflowCheckRafRef.current !== null) {
+        cancelAnimationFrame(overflowCheckRafRef.current);
+        overflowCheckRafRef.current = null;
+      }
+      pendingTypingPageIdxRef.current = undefined;
+      syncLinkedDocumentFlow(pageIdx, false);
       requestAnimationFrame(() => alignCaretToViewportCenter(false));
       return true;
     }
@@ -4735,14 +5262,30 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
     }
 
-    lastInputTypeRef.current = 'insertParagraph';
+    lastInputTypeRef.current = isShiftEnter ? 'insertLineBreak' : 'insertParagraph';
     saveExactRange();
-    handleInput(pageIdx, false, true);
+    if (typingSyncTimerRef.current) {
+      clearTimeout(typingSyncTimerRef.current);
+      typingSyncTimerRef.current = null;
+    }
+    if (typingSyncRafRef.current !== null) {
+      cancelAnimationFrame(typingSyncRafRef.current);
+      typingSyncRafRef.current = null;
+    }
+    if (overflowCheckRafRef.current !== null) {
+      cancelAnimationFrame(overflowCheckRafRef.current);
+      overflowCheckRafRef.current = null;
+    }
+    pendingTypingPageIdxRef.current = undefined;
+    syncLinkedDocumentFlow(pageIdx, false);
     requestAnimationFrame(() => {
       alignCaretToViewportCenter(false);
     });
     return true;
-  }, [alignCaretToViewportCenter, handleInput, placeCaretAtLogicalOffset, saveExactRange]);
+    } finally {
+      isHandlingEnterRef.current = false;
+    }
+  }, [alignCaretToViewportCenter, docState.direction, placeCaretAtLogicalOffset, pushUndoSnapshot, recalculateActiveKashidaBlocks, saveExactRange, syncLinkedDocumentFlow]);
 
   const performIntraPageBackspace = useCallback((pageIdx: number): boolean => {
     const sel = window.getSelection();
@@ -4764,8 +5307,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     // Only intercept when caret is at logical offset 0 of the current block
     const offsetInCurrent = measureLogicalLengthBefore(currentBlock, range.startContainer, range.startOffset);
     if (offsetInCurrent > 0) {
-      // Allow single-empty-line deletion even if caret sits after placeholder <br>
-      const isEmptyBlock = !(currentBlock.textContent || '').length && !currentBlock.querySelector('img, table, hr, svg, [data-word-shape]');
+      // Allow single-empty-line deletion even if caret sits after placeholder <br> or zero-width chars
+      const isEmptyBlock =
+        !(currentBlock.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+        !currentBlock.querySelector('img, table, hr, svg, [data-word-shape]');
       if (!isEmptyBlock) return false;
     }
 
@@ -4836,8 +5381,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         ? (prevBlock.lastElementChild as HTMLElement)
         : prevBlock;
 
-    const prevIsEmpty = !(prevLeaf.textContent || '').length && !prevLeaf.querySelector('img, table, hr, svg, [data-word-shape]');
-    const curIsEmpty = !(currentBlock.textContent || '').length && !currentBlock.querySelector('img, table, hr, svg, [data-word-shape]');
+    const prevIsEmpty =
+      !(prevLeaf.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+      !prevLeaf.querySelector('img, table, hr, svg, [data-word-shape]');
+    const curIsEmpty =
+      !(currentBlock.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+      !currentBlock.querySelector('img, table, hr, svg, [data-word-shape]');
 
     if (prevIsEmpty) {
       // Remove trailing placeholder <br> inside empty previous line so moved content replaces cleanly
@@ -4958,12 +5507,367 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     return true;
   }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, unifiedPages.length]);
 
+  const COMBINING_MARK_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E4\u06E7-\u06E8\u06EA-\u06ED\u0300-\u036F\uFE00-\uFE0F\u200D]/;
+  const ZERO_WIDTH_CHAR_RE = /[\u200B\uFEFF\u200E\u200F\u2066-\u2069]/;
+
+  const getPrevCharClusterLength = (textBefore: string): number => {
+    if (!textBefore) return 0;
+    const chars = Array.from(textBefore);
+    // Strip trailing zero-width markers first so a press never feels stuck
+    while (chars.length > 0 && ZERO_WIDTH_CHAR_RE.test(chars[chars.length - 1])) {
+      chars.pop();
+    }
+    if (chars.length === 0) return textBefore.length;
+    // Consume all consecutive combining/Tashkeel marks attached to the base character
+    while (chars.length > 0 && COMBINING_MARK_RE.test(chars[chars.length - 1])) {
+      chars.pop();
+    }
+    // Consume the base character itself (handles surrogate pairs cleanly via Array.from)
+    if (chars.length > 0) {
+      chars.pop();
+    }
+    return textBefore.length - chars.join('').length;
+  };
+
+  const getPrevWordDeleteLength = (textBefore: string): number => {
+    if (!textBefore) return 0;
+    const chars = Array.from(textBefore);
+    const isWs = (ch: string) => /[\s\u00A0\u200B\uFEFF]/.test(ch);
+    const isPunct = (ch: string) => /[()\[\]{}«»"'،؛.؟!:;+\-*/=%$#@~|\\<>]/.test(ch);
+    while (chars.length > 0 && isWs(chars[chars.length - 1])) chars.pop();
+    if (chars.length > 0 && isPunct(chars[chars.length - 1])) {
+      chars.pop();
+    } else {
+      while (chars.length > 0 && !isWs(chars[chars.length - 1]) && !isPunct(chars[chars.length - 1])) {
+        chars.pop();
+      }
+    }
+    return textBefore.length - chars.join('').length;
+  };
+
+  const deleteAtLiveCaret = useCallback(
+    (
+      editorRoot: HTMLElement,
+      deletingLockRef: React.MutableRefObject<boolean>,
+      onSync: (forceRepaginate?: boolean) => void,
+      onPushUndo: () => void,
+      options?: { pageIdx?: number; forceWordDelete?: boolean }
+    ): boolean => {
+      if (deletingLockRef.current) return true;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return false;
+      const liveRange = sel.getRangeAt(0);
+      if (!editorRoot.contains(liveRange.startContainer) && !editorRoot.contains(liveRange.endContainer)) {
+        return false;
+      }
+
+      const pageIdx = options?.pageIdx ?? 0;
+      const forceWordDelete = Boolean(options?.forceWordDelete);
+
+      deletingLockRef.current = true;
+      let didMutate = false;
+      try {
+        const setCollapsedRange = (node: Node, offset: number) => {
+          const r = document.createRange();
+          const maxOff =
+            node.nodeType === Node.TEXT_NODE
+              ? (node.nodeValue || '').length
+              : node.childNodes.length;
+          r.setStart(node, Math.max(0, Math.min(offset, maxOff)));
+          r.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(r);
+        };
+
+        const cleanupEmptyTextNodeInPlace = (tn: Text, block: HTMLElement | null) => {
+          const parent = tn.parentNode;
+          if (!parent) return;
+          const idx = Array.from(parent.childNodes).indexOf(tn);
+          parent.removeChild(tn);
+          const host = block || (parent as HTMLElement);
+          if (
+            !(host.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+            !host.querySelector('img, table, hr, svg, br, [data-word-shape]')
+          ) {
+            host.appendChild(document.createElement('br'));
+            setCollapsedRange(host, 0);
+            return;
+          }
+          setCollapsedRange(parent, idx);
+        };
+
+        // 1) Non-empty selection: delete immediately in place
+        if (!liveRange.collapsed) {
+          onPushUndo();
+          const startEl =
+            liveRange.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (liveRange.startContainer as HTMLElement)
+              : liveRange.startContainer.parentElement;
+          const enclosingBlock = startEl?.closest('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre') as HTMLElement | null;
+          liveRange.deleteContents();
+          liveRange.collapse(true);
+          if (
+            enclosingBlock &&
+            !(enclosingBlock.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+            !enclosingBlock.querySelector('img, table, hr, svg, br, [data-word-shape]')
+          ) {
+            enclosingBlock.innerHTML = '<br>';
+            setCollapsedRange(enclosingBlock, 0);
+          } else {
+            sel.removeAllRanges();
+            sel.addRange(liveRange);
+          }
+          didMutate = true;
+          return true;
+        }
+
+        const { startContainer, startOffset } = liveRange;
+        const startEl =
+          startContainer.nodeType === Node.ELEMENT_NODE
+            ? (startContainer as HTMLElement)
+            : startContainer.parentElement;
+        if (!startEl) return false;
+
+        // 2) Shape text box: delete directly from startContainer/startOffset using Array.from
+        const shapeTextHost = startEl.closest('.word-shape-text') as HTMLElement | null;
+        if (shapeTextHost && editorRoot.contains(shapeTextHost)) {
+          if (startContainer.nodeType === Node.TEXT_NODE && startOffset > 0) {
+            const tn = startContainer as Text;
+            const beforeText = (tn.nodeValue || '').slice(0, startOffset);
+            const delLen = getPrevCharClusterLength(beforeText);
+            if (delLen > 0) {
+              onPushUndo();
+              tn.deleteData(startOffset - delLen, delLen);
+              setCollapsedRange(tn, startOffset - delLen);
+              didMutate = true;
+              return true;
+            }
+          }
+          return false;
+        }
+
+        const currentBlock = startEl.closest('p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, pre') as HTMLElement | null;
+        const inTableCell = Boolean(currentBlock && (currentBlock.tagName === 'TD' || currentBlock.tagName === 'TH'));
+
+        // 3) Check strictly whether prefixRange.toString().length === 0 inside current paragraph/block
+        if (currentBlock && editorRoot.contains(currentBlock)) {
+          const prefixRange = document.createRange();
+          prefixRange.setStart(currentBlock, 0);
+          prefixRange.setEnd(startContainer, startOffset);
+          const hasMediaBefore = Boolean(
+            prefixRange.cloneContents().querySelector('img, svg, table, hr, [data-word-shape], .word-shape-wrapper, .word-image-wrapper')
+          );
+          const isStrictlyAtBlockStart = !hasMediaBefore && prefixRange.toString().length === 0;
+
+          if (isStrictlyAtBlockStart && !inTableCell) {
+            // Merge current block into end of previous block directly (without handleInput/rebuild)
+            if (currentBlock.tagName === 'LI') {
+              const prevLi = currentBlock.previousElementSibling as HTMLElement | null;
+              const parentList = currentBlock.parentElement;
+              onPushUndo();
+              if (!prevLi) {
+                if (!parentList || parentList === unwrapPageFlowContainer(editorRoot)) return false;
+                const p = document.createElement('p');
+                p.setAttribute('dir', currentBlock.getAttribute('dir') || (docState.direction === 'ltr' ? 'ltr' : 'rtl'));
+                while (currentBlock.firstChild) p.appendChild(currentBlock.firstChild);
+                if (!(p.textContent || '').length && !p.querySelector('img, table, br')) p.innerHTML = '<br>';
+                currentBlock.remove();
+                parentList.parentNode?.insertBefore(p, parentList);
+                if (parentList.children.length === 0) parentList.remove();
+                setCollapsedRange(p, 0);
+                didMutate = true;
+                return true;
+              }
+              const prevIsEmpty = !(prevLi.textContent || '').length && !prevLi.querySelector('img, table, hr');
+              const curIsEmpty = !(currentBlock.textContent || '').length && !currentBlock.querySelector('img, table, hr');
+              const seamOffset = prevIsEmpty ? 0 : measureLogicalLengthBefore(prevLi, prevLi, prevLi.childNodes.length);
+              if (prevIsEmpty) prevLi.innerHTML = '';
+              if (!curIsEmpty) {
+                while (currentBlock.firstChild) prevLi.appendChild(currentBlock.firstChild);
+                prevLi.normalize();
+              } else if (prevIsEmpty) {
+                prevLi.innerHTML = '<br>';
+              }
+              currentBlock.remove();
+              prevLi.removeAttribute('data-flow-item-id');
+              prevLi.removeAttribute('data-flow-part');
+              placeCaretAtLogicalOffset(prevLi, seamOffset, sel);
+              didMutate = true;
+              return true;
+            }
+
+            const prevBlock = currentBlock.previousElementSibling as HTMLElement | null;
+            if (prevBlock) {
+              if (
+                prevBlock.tagName === 'TABLE' ||
+                prevBlock.tagName === 'HR' ||
+                prevBlock.hasAttribute('data-manual') ||
+                prevBlock.hasAttribute('data-word-shape') ||
+                prevBlock.classList.contains('word-shape-wrapper') ||
+                prevBlock.classList.contains('word-image-wrapper')
+              ) {
+                return false;
+              }
+              onPushUndo();
+              const prevLeaf: HTMLElement =
+                (prevBlock.tagName === 'UL' || prevBlock.tagName === 'OL') && prevBlock.lastElementChild
+                  ? (prevBlock.lastElementChild as HTMLElement)
+                  : prevBlock;
+              const prevIsEmpty =
+                !(prevLeaf.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+                !prevLeaf.querySelector('img, table, hr, svg, [data-word-shape]');
+              const curIsEmpty =
+                !(currentBlock.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+                !currentBlock.querySelector('img, table, hr, svg, [data-word-shape]');
+              if (prevIsEmpty) {
+                prevLeaf.querySelectorAll('br').forEach((br) => br.remove());
+              } else {
+                const lastChild = prevLeaf.lastChild;
+                if (lastChild && lastChild.nodeType === Node.ELEMENT_NODE && (lastChild as HTMLElement).tagName === 'BR') {
+                  lastChild.remove();
+                }
+              }
+              const seamOffset = measureLogicalLengthBefore(prevLeaf, prevLeaf, prevLeaf.childNodes.length);
+              if (!curIsEmpty) {
+                while (currentBlock.firstChild) prevLeaf.appendChild(currentBlock.firstChild);
+                prevLeaf.normalize();
+              }
+              if (!(prevLeaf.textContent || '').length && !prevLeaf.querySelector('img, table, br')) {
+                prevLeaf.innerHTML = '<br>';
+              }
+              currentBlock.remove();
+              prevLeaf.removeAttribute('data-flow-id');
+              prevLeaf.removeAttribute('data-flow-part');
+              placeCaretAtLogicalOffset(prevLeaf, seamOffset, sel);
+              didMutate = true;
+              return true;
+            }
+
+            // First block on pageIdx > 0: pull up to end of previous page
+            if (pageIdx > 0) {
+              onPushUndo();
+              return handleCrossPageBoundaryEdit('backspace', pageIdx);
+            }
+            return false;
+          }
+        }
+
+        // 4) Inside a text node (startOffset > 0): delete directly in place using Array.from()
+        if (startContainer.nodeType === Node.TEXT_NODE && startOffset > 0) {
+          const tn = startContainer as Text;
+          const beforeText = (tn.nodeValue || '').slice(0, startOffset);
+          const delLen = forceWordDelete
+            ? getPrevWordDeleteLength(beforeText)
+            : getPrevCharClusterLength(beforeText);
+          if (delLen > 0) {
+            onPushUndo();
+            tn.deleteData(startOffset - delLen, delLen);
+            if ((tn.nodeValue || '').length === 0) {
+              cleanupEmptyTextNodeInPlace(tn, currentBlock);
+            } else {
+              setCollapsedRange(tn, startOffset - delLen);
+            }
+            didMutate = true;
+            return true;
+          }
+        }
+
+        // 5) prefixRange.toString().length > 0 but startOffset === 0 (nested span / after <br> / inline element):
+        // Delete adjacent character or <br> strictly inside currentBlock without jumping
+        const scopeRoot = currentBlock && editorRoot.contains(currentBlock) ? currentBlock : editorRoot;
+        const walker = document.createTreeWalker(scopeRoot, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, null);
+        let prevCandidate: Node | null = null;
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const isText = node.nodeType === Node.TEXT_NODE && (node.nodeValue || '').length > 0;
+          const isBr = node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === 'BR';
+          if (!isText && !isBr) continue;
+          try {
+            const cmp = document.createRange();
+            cmp.setStartBefore(node);
+            cmp.collapse(true);
+            if (cmp.compareBoundaryPoints(Range.START_TO_START, liveRange) < 0) {
+              prevCandidate = node;
+            } else {
+              break;
+            }
+          } catch {}
+        }
+
+        if (prevCandidate) {
+          if (prevCandidate.nodeType === Node.TEXT_NODE) {
+            const tn = prevCandidate as Text;
+            const txt = tn.nodeValue || '';
+            const delLen = forceWordDelete
+              ? getPrevWordDeleteLength(txt)
+              : getPrevCharClusterLength(txt);
+            if (delLen > 0) {
+              onPushUndo();
+              tn.deleteData(txt.length - delLen, delLen);
+              if ((tn.nodeValue || '').length === 0) {
+                cleanupEmptyTextNodeInPlace(tn, currentBlock);
+              } else {
+                setCollapsedRange(tn, txt.length - delLen);
+              }
+              didMutate = true;
+              return true;
+            }
+          } else if (prevCandidate.nodeType === Node.ELEMENT_NODE && (prevCandidate as HTMLElement).tagName === 'BR') {
+            onPushUndo();
+            const parent = prevCandidate.parentNode;
+            const idx = parent ? Array.from(parent.childNodes).indexOf(prevCandidate as ChildNode) : 0;
+            prevCandidate.parentNode?.removeChild(prevCandidate);
+            if (parent) {
+              setCollapsedRange(parent, idx);
+            }
+            didMutate = true;
+            return true;
+          }
+        }
+
+        return false;
+      } finally {
+        if (didMutate) {
+          pendingIsDeleteOpRef.current = true;
+          lastInputTypeRef.current = 'deleteContentBackward';
+          onSync(false);
+        }
+        // Keep lock active through the synchronous event turn so trailing beforeinput/selectionchange cannot interfere
+        deletingLockRef.current = false;
+      }
+    },
+    [
+      docState.direction,
+      handleCrossPageBoundaryEdit,
+      measureLogicalLengthBefore,
+      placeCaretAtLogicalOffset,
+    ]
+  );
+
   const virtualActionHandlerRef = useRef<
-    (pageIdx: number, detail: { action: 'enter' | 'delete' | 'sync'; shift?: boolean; isDelete?: boolean; forceRepaginate?: boolean }) => boolean
+    (
+      pageIdx: number,
+      detail: {
+        action: 'enter' | 'delete' | 'sync' | 'paste';
+        shift?: boolean;
+        isDelete?: boolean;
+        forceRepaginate?: boolean;
+        fromRepeat?: boolean;
+        forceWordDelete?: boolean;
+        text?: string;
+        html?: string;
+      }
+    ) => boolean
   >(() => false);
   virtualActionHandlerRef.current = (pageIdx, detail) => {
     const pageEl = pageRefs.current[pageIdx] || (pageIdx === 0 ? editorRef.current : null);
     if (!pageEl || isReadMode) return false;
+    if (detail.action === 'paste') {
+      const pasteText = detail.text || '';
+      const pasteHtml = detail.html || '';
+      if (!pasteText && !pasteHtml) return false;
+      return runDeduplicatedPaste(pasteHtml, pasteText, pageIdx);
+    }
     if (detail.action === 'sync') {
       if (typingSyncTimerRef.current) {
         clearTimeout(typingSyncTimerRef.current);
@@ -4988,10 +5892,35 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       return performSmartEnterSplit(pageIdx, Boolean(detail.shift));
     }
     if (detail.action === 'delete') {
-      if (pageIdx > 0 && isCaretAtAbsolutePageStart(pageEl)) {
-        return handleCrossPageBoundaryEdit('backspace', pageIdx);
+      if (typingSyncTimerRef.current) {
+        clearTimeout(typingSyncTimerRef.current);
+        typingSyncTimerRef.current = null;
       }
-      return performIntraPageBackspace(pageIdx);
+      if (typingSyncRafRef.current !== null) {
+        cancelAnimationFrame(typingSyncRafRef.current);
+        typingSyncRafRef.current = null;
+      }
+      if (overflowCheckRafRef.current !== null) {
+        cancelAnimationFrame(overflowCheckRafRef.current);
+        overflowCheckRafRef.current = null;
+      }
+      pendingTypingPageIdxRef.current = undefined;
+      if (!detail.fromRepeat) {
+        virtualDeleteUndoPushedInHoldRef.current = false;
+      }
+      const pushUndoOnce = () => {
+        if (!virtualDeleteUndoPushedInHoldRef.current) {
+          virtualDeleteUndoPushedInHoldRef.current = true;
+          pushUndoSnapshot();
+        }
+      };
+      return deleteAtLiveCaret(
+        pageEl,
+        isDeletingRef,
+        (forceRepaginate?: boolean) => syncLinkedDocumentFlow(pageIdx, Boolean(forceRepaginate)),
+        pushUndoOnce,
+        { pageIdx, forceWordDelete: Boolean(detail.forceWordDelete) }
+      );
     }
     return false;
   };
@@ -5001,7 +5930,16 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     pageRefs.current.forEach((pageEl, idx) => {
       if (!pageEl) return;
       const listener = (ev: Event) => {
-        const customEv = ev as CustomEvent<{ action: 'enter' | 'delete' | 'sync'; shift?: boolean; isDelete?: boolean; forceRepaginate?: boolean }>;
+        const customEv = ev as CustomEvent<{
+          action: 'enter' | 'delete' | 'sync' | 'paste';
+          shift?: boolean;
+          isDelete?: boolean;
+          forceRepaginate?: boolean;
+          fromRepeat?: boolean;
+          forceWordDelete?: boolean;
+          text?: string;
+          html?: string;
+        }>;
         if (!customEv?.detail) return;
         if (virtualActionHandlerRef.current(idx, customEv.detail)) {
           customEv.preventDefault();
@@ -5278,12 +6216,18 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     if (clickedShapeEl) {
       setActiveShapeNode(clickedShapeEl);
       setActiveImageNode(null);
+      if (activeShapeNode && activeShapeNode !== clickedShapeEl) {
+        activeShapeNode.removeAttribute('data-editing-shape-text');
+        setIsEditingShapeText(false);
+      }
     } else if (
       activeShapeNode &&
       target &&
       !target.closest('.shape-selection-overlay') &&
       !target.closest('[data-bottom-ribbon-root="true"]')
     ) {
+      activeShapeNode.removeAttribute('data-editing-shape-text');
+      setIsEditingShapeText(false);
       setActiveShapeNode(null);
     }
 
@@ -6556,15 +7500,261 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   // ===================== Interactive Shape Controls, Rotation, Bounds & Inline Text =====================
   const NON_TEXT_SHAPE_IDS = useMemo(
-    () => new Set(['line-solid', 'arrow-left', 'arrow-right', 'arrow-double', 'connector-elbow', 'connector-curved', 'line-dashed']),
+    () =>
+      new Set([
+        'line-solid',
+        'line-double',
+        'line-dashed',
+        'arrow-left',
+        'arrow-right',
+        'arrow-double',
+        'connector-elbow',
+        'connector-curved',
+        'decorative-divider',
+        'islamic-crescent-divider',
+        'coord-axes',
+        'angle-right',
+        'angle-acute',
+        'angle-obtuse',
+        'angle-arc',
+        'math-sqrt',
+        'math-integral',
+        'math-sum',
+        'math-limit',
+        'math-equal',
+        'math-not-equal',
+        'math-gt-lt',
+        'math-theta',
+        'math-perp',
+        'math-parallel',
+        'math-fraction',
+      ]),
     []
   );
+
+  const CTRL_SUPPORTED_SHAPE_IDS = useMemo(
+    () =>
+      new Set([
+        'connector-curved',
+        'connector-elbow',
+        'angle-acute',
+        'angle-obtuse',
+        'angle-arc',
+        'triangle',
+        'parallelogram',
+        'trapezoid',
+        'star-5',
+        'arrow-left',
+        'arrow-right',
+      ]),
+    []
+  );
+
+  const dispatchShapeAtomicHistory = useCallback(() => {
+    try {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    } catch {}
+  }, []);
 
   const canShapeHoldText = useCallback((shapeEl: HTMLElement | null): boolean => {
     if (!shapeEl) return false;
     const shapeId = shapeEl.getAttribute('data-shape-type') || shapeEl.getAttribute('data-shape-id') || '';
     return !NON_TEXT_SHAPE_IDS.has(shapeId);
   }, [NON_TEXT_SHAPE_IDS]);
+
+  const parseShapeViewBox = useCallback((shapeEl: HTMLElement | null): { w: number; h: number } | null => {
+    const svg = shapeEl?.querySelector('svg');
+    if (!svg) return null;
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (vb.length === 4 && Number.isFinite(vb[2]) && vb[2] > 0 && Number.isFinite(vb[3]) && vb[3] > 0) {
+      return { w: vb[2], h: vb[3] };
+    }
+    return null;
+  }, []);
+
+  const isShapeAspectLocked = useCallback((shapeEl: HTMLElement | null): boolean => {
+    if (!shapeEl) return false;
+    const attr = shapeEl.getAttribute('data-aspect-locked');
+    if (attr === 'true') return true;
+    if (attr === 'false') return false;
+    const shapeId = shapeEl.getAttribute('data-shape-type') || shapeEl.getAttribute('data-shape-id') || '';
+    return Boolean(getShapeCatalogItem(shapeId)?.aspectLocked);
+  }, []);
+
+  const parseShapeCtrl = useCallback((shapeEl: HTMLElement | null): ShapeControlPoint => {
+    if (!shapeEl) return {};
+    const raw = shapeEl.getAttribute('data-shape-ctrl');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as ShapeControlPoint;
+      } catch {}
+    }
+    const shapeId = shapeEl.getAttribute('data-shape-type') || shapeEl.getAttribute('data-shape-id') || '';
+    return { ...(getShapeCatalogItem(shapeId)?.defaultCtrl || {}) };
+  }, []);
+
+  const computeShapeCtrlHandle = useCallback(
+    (shapeEl: HTMLElement | null): { leftPct: number; topPct: number; label: string } | null => {
+      if (!shapeEl) return null;
+      const shapeId = shapeEl.getAttribute('data-shape-type') || shapeEl.getAttribute('data-shape-id') || '';
+      if (!CTRL_SUPPORTED_SHAPE_IDS.has(shapeId)) return null;
+      const vb = parseShapeViewBox(shapeEl);
+      if (!vb) return null;
+      const ctrl = parseShapeCtrl(shapeEl);
+      let vx = vb.w / 2;
+      let vy = vb.h / 2;
+      let label = 'اسحب لتعديل نقطة التحكم';
+
+      if (shapeId === 'connector-curved') {
+        vx = ctrl.x ?? 100;
+        vy = ctrl.y ?? 10;
+        label = 'اسحب نقطة الانحناء لتعديل مسار الموصل';
+      } else if (shapeId === 'connector-elbow') {
+        vx = ctrl.x ?? 98;
+        vy = 38;
+        label = 'اسحب لتعديل موضع كسر الزاوية';
+      } else if (shapeId === 'angle-acute' || shapeId === 'angle-obtuse' || shapeId === 'angle-arc') {
+        const ox = shapeId === 'angle-obtuse' ? 62 : 22;
+        const oy = shapeId === 'angle-arc' ? 92 : 86;
+        const len = shapeId === 'angle-obtuse' ? 76 : 80;
+        const deg = ctrl.deg ?? (shapeId === 'angle-obtuse' ? 125 : shapeId === 'angle-arc' ? 65 : 45);
+        const rad = (deg * Math.PI) / 180;
+        vx = ox + len * Math.cos(rad);
+        vy = oy - len * Math.sin(rad);
+        label = `اسحب لتغيير قياس الزاوية (${Math.round(deg)}°)`;
+      } else if (shapeId === 'triangle') {
+        vx = ctrl.x ?? 60;
+        vy = 6;
+        label = 'اسحب لتعديل موضع رأس المثلث';
+      } else if (shapeId === 'parallelogram') {
+        vx = ctrl.skew ?? 36;
+        vy = 6;
+        label = 'اسحب لتعديل زاوية ميل متوازي الأضلاع';
+      } else if (shapeId === 'trapezoid') {
+        vx = ctrl.inset ?? 38;
+        vy = 6;
+        label = 'اسحب لتعديل عرض الضلع العلوي';
+      } else if (shapeId === 'star-5') {
+        const ir = ctrl.innerRatio ?? 0.42;
+        const r = 50 * ir;
+        const rad = (-54 * Math.PI) / 180;
+        vx = 55 + r * Math.cos(rad);
+        vy = 55 + r * Math.sin(rad);
+        label = 'اسحب لتعديل حدة رؤوس النجمة';
+      } else if (shapeId === 'arrow-left') {
+        vx = ctrl.x ?? 28;
+        vy = 18;
+        label = 'اسحب لتعديل طول رأس السهم';
+      } else if (shapeId === 'arrow-right') {
+        vx = ctrl.x ?? 212;
+        vy = 18;
+        label = 'اسحب لتعديل طول رأس السهم';
+      }
+
+      return {
+        leftPct: Math.max(4, Math.min(96, (vx / vb.w) * 100)),
+        topPct: Math.max(4, Math.min(96, (vy / vb.h) * 100)),
+        label,
+      };
+    },
+    [CTRL_SUPPORTED_SHAPE_IDS, parseShapeCtrl, parseShapeViewBox]
+  );
+
+  const applyShapeCtrlGeometry = useCallback(
+    (shapeEl: HTMLElement, relX: number, relY: number) => {
+      const shapeId = shapeEl.getAttribute('data-shape-type') || shapeEl.getAttribute('data-shape-id') || '';
+      const svg = shapeEl.querySelector('svg');
+      const vb = parseShapeViewBox(shapeEl);
+      if (!svg || !vb) return;
+      const vx = relX * vb.w;
+      const vy = relY * vb.h;
+      const nextCtrl: ShapeControlPoint = { ...parseShapeCtrl(shapeEl) };
+
+      if (shapeId === 'connector-curved') {
+        const cx = Math.round(Math.max(16, Math.min(184, vx)));
+        const cy = Math.round(Math.max(-24, Math.min(100, vy)));
+        nextCtrl.x = cx;
+        nextCtrl.y = cy;
+        const path = svg.querySelector('path');
+        path?.setAttribute('d', `M12 60 Q${cx} ${cy} 188 60`);
+      } else if (shapeId === 'connector-elbow') {
+        const cx = Math.round(Math.max(24, Math.min(170, vx)));
+        nextCtrl.x = cx;
+        const poly = svg.querySelector('polyline');
+        poly?.setAttribute('points', `12,60 ${cx},60 ${cx},16 178,16`);
+      } else if (shapeId === 'angle-acute' || shapeId === 'angle-obtuse' || shapeId === 'angle-arc') {
+        const ox = shapeId === 'angle-obtuse' ? 62 : 22;
+        const oy = shapeId === 'angle-arc' ? 92 : 86;
+        const rawDeg = (Math.atan2(oy - vy, vx - ox) * 180) / Math.PI;
+        const minDeg = shapeId === 'angle-obtuse' ? 92 : 12;
+        const maxDeg = shapeId === 'angle-obtuse' ? 168 : shapeId === 'angle-arc' ? 165 : 88;
+        const clampedDeg = Math.round(Math.max(minDeg, Math.min(maxDeg, rawDeg < 0 ? 180 + rawDeg : rawDeg)));
+        nextCtrl.deg = clampedDeg;
+        const rad = (clampedDeg * Math.PI) / 180;
+        const armLen = shapeId === 'angle-obtuse' ? 84 : shapeId === 'angle-arc' ? 84 : 94;
+        const arcR = shapeId === 'angle-arc' ? 40 : 34;
+        const ax = +(ox + armLen * Math.cos(rad)).toFixed(1);
+        const ay = +(oy - armLen * Math.sin(rad)).toFixed(1);
+        const arcX = +(ox + arcR * Math.cos(rad)).toFixed(1);
+        const arcY = +(oy - arcR * Math.sin(rad)).toFixed(1);
+
+        const armLine = svg.querySelector('[data-role="arm-ray"]');
+        if (armLine) {
+          armLine.setAttribute('x2', String(ax));
+          armLine.setAttribute('y2', String(ay));
+        }
+        const arcPath = svg.querySelector('[data-role="arc"]');
+        if (arcPath) {
+          arcPath.setAttribute('d', `M${ox + arcR} ${oy} A${arcR} ${arcR} 0 0 0 ${arcX} ${arcY}`);
+        }
+        const sectorPath = svg.querySelector('[data-role="sector"]');
+        if (sectorPath) {
+          if (shapeId === 'angle-arc') {
+            sectorPath.setAttribute('d', `M${ox} ${oy} L${ox + armLen} ${oy} A${armLen} ${armLen} 0 0 0 ${ax} ${ay} Z`);
+          } else {
+            sectorPath.setAttribute('d', `M${ox} ${oy} L${ox + arcR} ${oy} A${arcR} ${arcR} 0 0 0 ${arcX} ${arcY} Z`);
+          }
+        }
+      } else if (shapeId === 'triangle') {
+        const ax = Math.round(Math.max(12, Math.min(108, vx)));
+        nextCtrl.x = ax;
+        svg.querySelector('polygon')?.setAttribute('points', `${ax},6 114,98 6,98`);
+      } else if (shapeId === 'parallelogram') {
+        const skew = Math.round(Math.max(8, Math.min(76, vx)));
+        nextCtrl.skew = skew;
+        svg.querySelector('polygon')?.setAttribute('points', `${skew},6 174,6 ${180 - skew},84 6,84`);
+      } else if (shapeId === 'trapezoid') {
+        const inset = Math.round(Math.max(10, Math.min(74, vx)));
+        nextCtrl.inset = inset;
+        svg.querySelector('polygon')?.setAttribute('points', `${inset},6 ${180 - inset},6 174,84 6,84`);
+      } else if (shapeId === 'star-5') {
+        const dist = Math.hypot(vx - 55, vy - 55);
+        const ratio = Math.max(0.24, Math.min(0.68, +(dist / 50).toFixed(2)));
+        nextCtrl.innerRatio = ratio;
+        const pts: string[] = [];
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 50 : 50 * ratio;
+          const a = ((-90 + i * 36) * Math.PI) / 180;
+          pts.push(`${Math.round(55 + r * Math.cos(a))},${Math.round(55 + r * Math.sin(a))}`);
+        }
+        svg.querySelector('polygon')?.setAttribute('points', pts.join(' '));
+      } else if (shapeId === 'arrow-left') {
+        const hx = Math.round(Math.max(18, Math.min(64, vx)));
+        nextCtrl.x = hx;
+        svg.querySelector('polygon')?.setAttribute('points', `8,18 ${hx},8 ${hx},28`);
+        svg.querySelector('line')?.setAttribute('x2', String(Math.max(14, hx - 4)));
+      } else if (shapeId === 'arrow-right') {
+        const hx = Math.round(Math.max(176, Math.min(222, vx)));
+        nextCtrl.x = hx;
+        svg.querySelector('polygon')?.setAttribute('points', `232,18 ${hx},8 ${hx},28`);
+        svg.querySelector('line')?.setAttribute('x2', String(Math.min(226, hx + 4)));
+      }
+
+      shapeEl.setAttribute('data-shape-ctrl', JSON.stringify(nextCtrl));
+    },
+    [parseShapeCtrl, parseShapeViewBox]
+  );
 
   const parseShapeRotationDeg = useCallback((shapeEl: HTMLElement | null): number => {
     if (!shapeEl) return 0;
@@ -6636,6 +7826,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const shapeEl = activeShapeNode;
     if (!ws || !shapeEl || !shapeEl.isConnected) {
       setActiveShapeBox(null);
+      setShowShapeStylePanel(false);
       return;
     }
     const wsRect = ws.getBoundingClientRect();
@@ -6644,27 +7835,50 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const isFree = cs.position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
     const rotationDeg = parseShapeRotationDeg(shapeEl);
     const zoomScale = Math.max(0.25, (docState.zoom || 100) / 100);
+    const naturalW = Math.round(shapeEl.offsetWidth || sRect.width / zoomScale);
+    const visualEl = shapeEl.querySelector('.word-shape-visual') as HTMLElement | null;
+    const naturalH = Math.round(visualEl?.offsetHeight || shapeEl.offsetHeight || sRect.height / zoomScale);
     const unrotatedW = shapeEl.offsetWidth ? shapeEl.offsetWidth * zoomScale : sRect.width;
     const unrotatedH = shapeEl.offsetHeight ? shapeEl.offsetHeight * zoomScale : sRect.height;
     const centerX = sRect.left + sRect.width / 2 - wsRect.left + ws.scrollLeft;
     const centerY = sRect.top + sRect.height / 2 - wsRect.top + ws.scrollTop;
+    const textEl = shapeEl.querySelector('.word-shape-text') as HTMLElement | null;
+    const rawAlign = (textEl?.style.textAlign || 'center').toLowerCase();
+    const textAlign: 'right' | 'center' | 'left' =
+      rawAlign === 'right' || rawAlign === 'left' ? rawAlign : 'center';
+    const strokeStyleAttr = shapeEl.getAttribute('data-shape-stroke-style');
+    const strokeStyle: 'solid' | 'dashed' | 'double' =
+      strokeStyleAttr === 'dashed' || strokeStyleAttr === 'double' ? strokeStyleAttr : 'solid';
+
+    setShapeWidthInput(String(naturalW));
+    setShapeHeightInput(String(naturalH));
 
     setActiveShapeBox({
       top: centerY - unrotatedH / 2,
       left: centerX - unrotatedW / 2,
       width: unrotatedW,
       height: unrotatedH,
+      naturalWidthPx: naturalW,
+      naturalHeightPx: naturalH,
       rotationDeg,
       isFree,
-      hasText: Boolean(shapeEl.querySelector('.word-shape-text')),
+      hasText: Boolean(textEl),
       canEditText: canShapeHoldText(shapeEl),
+      shapeId: shapeEl.getAttribute('data-shape-type') || shapeEl.getAttribute('data-shape-id') || '',
+      aspectLocked: isShapeAspectLocked(shapeEl),
       fillColor: shapeEl.getAttribute('data-shape-fill') || '#eff6ff',
       strokeColor: shapeEl.getAttribute('data-shape-stroke') || '#2563eb',
+      strokeWidth: Math.max(1, parseFloat(shapeEl.getAttribute('data-shape-stroke-width') || '2') || 2),
+      strokeStyle,
+      textColor: shapeEl.getAttribute('data-shape-text-color') || textEl?.style.color || shapeEl.getAttribute('data-shape-stroke') || '#0f172a',
+      textAlign,
       wrapMode: shapeEl.getAttribute('data-wrap-mode') || (isFree ? 'in-front' : 'inline'),
+      ctrlHandle: computeShapeCtrlHandle(shapeEl),
     });
-  }, [activeShapeNode, canShapeHoldText, docState.zoom, parseShapeRotationDeg]);
+  }, [activeShapeNode, canShapeHoldText, computeShapeCtrlHandle, docState.zoom, isShapeAspectLocked, parseShapeRotationDeg]);
 
   useEffect(() => {
+    setShowShapeStylePanel(false);
     updateActiveShapeBox();
     if (!activeShapeNode) return;
     const handleRefresh = () => updateActiveShapeBox();
@@ -6680,7 +7894,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
     if (!textEl) {
       insertedNew = true;
-      const stroke = shapeEl.getAttribute('data-shape-stroke') || '#0f172a';
+      dispatchShapeAtomicHistory();
+      const textColor = shapeEl.getAttribute('data-shape-text-color') || shapeEl.getAttribute('data-shape-stroke') || '#0f172a';
       const hasSvg = Boolean(visualEl.querySelector('svg'));
       visualEl.style.boxSizing = 'border-box';
       visualEl.style.overflow = 'hidden';
@@ -6694,7 +7909,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         visualEl.style.position = 'relative';
         textEl.setAttribute(
           'style',
-          `position:absolute;inset:14% 16%;display:flex;flex-direction:column;align-items:center;justify-content:center;width:68%;height:72%;max-width:100%;max-height:100%;margin:auto;outline:none;overflow:hidden;box-sizing:border-box;overflow-wrap:break-word;word-break:normal;direction:rtl;unicode-bidi:isolate;text-align:center;color:${stroke};font-weight:600;line-height:1.45;`
+          `position:absolute;inset:14% 16%;display:flex;flex-direction:column;align-items:center;justify-content:center;outline:none;overflow:hidden;box-sizing:border-box;overflow-wrap:break-word;word-break:normal;direction:rtl;unicode-bidi:plaintext;letter-spacing:0px;text-align:center;color:${textColor};font-weight:600;line-height:1.45;touch-action:auto;cursor:text;`
         );
       } else {
         if (!visualEl.style.display) {
@@ -6707,22 +7922,45 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         }
         textEl.setAttribute(
           'style',
-          `width:100%;max-width:100%;max-height:100%;outline:none;overflow:hidden;box-sizing:border-box;overflow-wrap:break-word;word-break:normal;direction:rtl;unicode-bidi:isolate;text-align:center;color:${stroke};font-weight:600;line-height:1.5;`
+          `width:100%;max-width:100%;max-height:100%;outline:none;overflow:hidden;box-sizing:border-box;overflow-wrap:break-word;word-break:normal;direction:rtl;unicode-bidi:plaintext;letter-spacing:0px;text-align:center;color:${textColor};font-weight:600;line-height:1.5;touch-action:auto;cursor:text;`
         );
       }
       textEl.textContent = 'اكتب النص...';
       visualEl.appendChild(textEl);
     } else {
       textEl.setAttribute('contenteditable', 'true');
-      textEl.setAttribute('dir', textEl.getAttribute('dir') || 'rtl');
+      textEl.setAttribute('dir', 'rtl');
       textEl.style.boxSizing = 'border-box';
       textEl.style.overflowWrap = 'break-word';
       textEl.style.wordBreak = 'normal';
+      textEl.style.letterSpacing = '0px';
       textEl.style.maxWidth = '100%';
-      textEl.style.unicodeBidi = 'isolate';
+      textEl.style.direction = 'rtl';
+      textEl.style.unicodeBidi = 'plaintext';
+      if (!textEl.style.textAlign) {
+        textEl.style.textAlign = 'center';
+      }
+      textEl.style.touchAction = 'auto';
+      textEl.style.cursor = 'text';
     }
 
+    shapeEl.setAttribute('data-editing-shape-text', 'true');
+    setIsEditingShapeText(true);
     setActiveShapeNode(shapeEl);
+
+    const prevTextHtml = textEl.innerHTML;
+    const handleShapeTextBlur = () => {
+      shapeEl.removeAttribute('data-editing-shape-text');
+      setIsEditingShapeText(false);
+      if (textEl && textEl.isConnected && textEl.innerHTML !== prevTextHtml) {
+        const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
+        syncLinkedDocumentFlow(pIdx, false);
+        requestAnimationFrame(() => updateActiveShapeBox());
+      }
+    };
+    textEl.removeEventListener('blur', handleShapeTextBlur);
+    textEl.addEventListener('blur', handleShapeTextBlur, { once: true });
+
     requestAnimationFrame(() => {
       if (!textEl || !textEl.isConnected) return;
       try {
@@ -6745,11 +7983,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         syncLinkedDocumentFlow(pIdx, false);
       }
     });
-  }, [canShapeHoldText, isReadMode, saveExactRange, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [canShapeHoldText, dispatchShapeAtomicHistory, isReadMode, saveExactRange, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   const handleRotateShape = useCallback((deg: number) => {
     const shapeEl = activeShapeNode;
     if (!shapeEl) return;
+    dispatchShapeAtomicHistory();
     applyShapeRotationDeg(shapeEl, deg);
     const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
     if (isFree) {
@@ -6768,11 +8007,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
     syncLinkedDocumentFlow(pIdx, false);
     setTimeout(() => updateActiveShapeBox(), 20);
-  }, [activeShapeNode, applyShapeRotationDeg, clampFreeShapeToPrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [activeShapeNode, applyShapeRotationDeg, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   const handleAlignShape = useCallback((alignment: 'right' | 'center' | 'left') => {
     const shapeEl = activeShapeNode;
     if (!shapeEl) return;
+    dispatchShapeAtomicHistory();
     const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
     if (isFree) {
       const pageEl = shapeEl.closest('[data-doc-editor="true"]') as HTMLElement | null;
@@ -6799,11 +8039,38 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
     syncLinkedDocumentFlow(pIdx, false);
     setTimeout(() => updateActiveShapeBox(), 20);
-  }, [activeShapeNode, clampFreeShapeToPrintableBounds, getShapePrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [activeShapeNode, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, getShapePrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
+
+  const handleCenterShapeInA4 = useCallback(() => {
+    const shapeEl = activeShapeNode;
+    if (!shapeEl) return;
+    dispatchShapeAtomicHistory();
+    const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
+    const pageEl = (shapeEl.closest('[data-doc-editor="true"]') as HTMLElement | null) || editorRef.current;
+    if (isFree && pageEl) {
+      const bounds = getShapePrintableBounds(pageEl);
+      const sW = shapeEl.offsetWidth || 120;
+      const targetLeft = bounds.minLeft + Math.max(0, (bounds.printableWidth - sW) / 2);
+      const clamped = clampFreeShapeToPrintableBounds(
+        shapeEl,
+        pageEl,
+        targetLeft,
+        parseFloat(shapeEl.style.top) || shapeEl.offsetTop || bounds.minTop
+      );
+      shapeEl.style.left = `${Math.round(clamped.left)}px`;
+      shapeEl.style.top = `${Math.round(clamped.top)}px`;
+    } else {
+      shapeEl.style.margin = '12px auto';
+    }
+    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === pageEl));
+    syncLinkedDocumentFlow(pIdx, false);
+    requestAnimationFrame(() => updateActiveShapeBox());
+  }, [activeShapeNode, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, editorRef, getShapePrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   const handleWrapShape = useCallback((wrap: 'inline' | 'in-front') => {
     const shapeEl = activeShapeNode;
     if (!shapeEl) return;
+    dispatchShapeAtomicHistory();
     if (wrap === 'in-front') {
       const pageEl = shapeEl.closest('[data-doc-editor="true"]') as HTMLElement | null;
       const rawLeft = shapeEl.offsetLeft || 40;
@@ -6833,64 +8100,244 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
     syncLinkedDocumentFlow(pIdx, true);
     setTimeout(() => updateActiveShapeBox(), 25);
-  }, [activeShapeNode, clampFreeShapeToPrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [activeShapeNode, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
-  const handleStyleShapeColor = useCallback((fill: string, stroke: string, textColor: string) => {
+  const handleStyleShapeAdvanced = useCallback(
+    (patch: {
+      fill?: string;
+      stroke?: string;
+      textColor?: string;
+      textAlign?: 'right' | 'center' | 'left';
+      strokeWidth?: number;
+      strokeStyle?: 'solid' | 'dashed' | 'double';
+    }) => {
+      const shapeEl = activeShapeNode;
+      if (!shapeEl) return;
+      dispatchShapeAtomicHistory();
+
+      const oldStroke = (shapeEl.getAttribute('data-shape-stroke') || '').toLowerCase();
+      const fill = patch.fill ?? (shapeEl.getAttribute('data-shape-fill') || '#eff6ff');
+      const stroke = patch.stroke ?? (shapeEl.getAttribute('data-shape-stroke') || '#2563eb');
+      const strokeWidth = patch.strokeWidth ?? (parseFloat(shapeEl.getAttribute('data-shape-stroke-width') || '2') || 2);
+      const strokeStyle = patch.strokeStyle ?? ((shapeEl.getAttribute('data-shape-stroke-style') as 'solid' | 'dashed' | 'double') || 'solid');
+
+      shapeEl.setAttribute('data-shape-fill', fill);
+      shapeEl.setAttribute('data-shape-stroke', stroke);
+      shapeEl.setAttribute('data-shape-stroke-width', String(strokeWidth));
+      shapeEl.setAttribute('data-shape-stroke-style', strokeStyle);
+      if (patch.textColor) {
+        shapeEl.setAttribute('data-shape-text-color', patch.textColor);
+      }
+
+      const visual = shapeEl.querySelector('.word-shape-visual') as HTMLElement | null;
+      const svg = shapeEl.querySelector('svg');
+      const dashValue = strokeStyle === 'dashed' ? '10 6' : null;
+
+      if (svg) {
+        svg.querySelectorAll<SVGElement>('rect, circle, ellipse, polygon, polyline, line, path').forEach((node) => {
+          node.setAttribute('vector-effect', 'non-scaling-stroke');
+          const curStroke = (node.getAttribute('stroke') || '').toLowerCase();
+          const curFill = (node.getAttribute('fill') || '').toLowerCase();
+          if (curStroke && curStroke !== 'none') {
+            node.setAttribute('stroke', stroke);
+            if (patch.strokeWidth !== undefined) {
+              node.setAttribute('stroke-width', String(strokeWidth));
+            }
+            if (patch.strokeStyle !== undefined) {
+              if (dashValue) node.setAttribute('stroke-dasharray', dashValue);
+              else node.removeAttribute('stroke-dasharray');
+            }
+          }
+          if (curFill && curFill !== 'none') {
+            if (oldStroke && curFill === oldStroke) {
+              node.setAttribute('fill', stroke);
+            } else if (patch.fill !== undefined) {
+              node.setAttribute('fill', fill === 'transparent' ? 'none' : fill.startsWith('linear-gradient') ? '#eff6ff' : fill);
+            }
+          }
+        });
+        if (visual) {
+          visual.style.background = fill.startsWith('linear-gradient') ? fill : 'transparent';
+        }
+      } else if (visual) {
+        if (fill === 'transparent') {
+          visual.style.background = 'transparent';
+          visual.style.backgroundColor = 'transparent';
+        } else if (fill.startsWith('linear-gradient')) {
+          visual.style.background = fill;
+        } else {
+          visual.style.background = '';
+          visual.style.backgroundColor = fill;
+        }
+        visual.style.borderStyle = strokeStyle === 'double' ? 'double' : strokeStyle === 'dashed' ? 'dashed' : 'solid';
+        visual.style.borderWidth = `${strokeStyle === 'double' ? Math.max(3, strokeWidth) : strokeWidth}px`;
+        visual.style.borderColor = stroke;
+        if (visual.style.borderRightColor) {
+          visual.style.borderRightColor = stroke;
+        }
+        if (visual.style.boxShadow && visual.style.boxShadow.includes('inset')) {
+          visual.style.boxShadow = `inset 0 0 0 4px ${fill === 'transparent' ? '#ffffff' : fill}, inset 0 0 0 5.5px ${stroke}`;
+        }
+        const innerFrame = visual.firstElementChild as HTMLElement | null;
+        if (innerFrame && !innerFrame.classList.contains('word-shape-text') && innerFrame.style.borderColor) {
+          innerFrame.style.borderColor = stroke;
+        }
+      }
+
+      const textEl = shapeEl.querySelector('.word-shape-text') as HTMLElement | null;
+      if (textEl) {
+        if (patch.textColor) textEl.style.color = patch.textColor;
+        if (patch.textAlign) textEl.style.textAlign = patch.textAlign;
+        textEl.style.letterSpacing = '0px';
+      }
+
+      const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
+      syncLinkedDocumentFlow(pIdx, false);
+      setTimeout(() => updateActiveShapeBox(), 20);
+    },
+    [activeShapeNode, dispatchShapeAtomicHistory, syncLinkedDocumentFlow, updateActiveShapeBox]
+  );
+
+  const handleStyleShapeColor = useCallback(
+    (fill: string, stroke: string, textColor: string) => {
+      handleStyleShapeAdvanced({ fill, stroke, textColor });
+    },
+    [handleStyleShapeAdvanced]
+  );
+
+  const handleUpdateShapeDimensions = useCallback(
+    (targetW?: number, targetH?: number) => {
+      const shapeEl = activeShapeNode;
+      if (!shapeEl) return;
+      const pageEl = (shapeEl.closest('[data-doc-editor="true"]') as HTMLElement) || editorRef.current;
+      if (!pageEl) return;
+      const bounds = getShapePrintableBounds(pageEl);
+      const maxWidth = Math.max(80, bounds.printableWidth);
+      const maxHeight = Math.max(60, bounds.usableH);
+      const visualEl = shapeEl.querySelector('.word-shape-visual') as HTMLElement | null;
+      const curW = shapeEl.offsetWidth || 150;
+      const curH = visualEl?.offsetHeight || shapeEl.offsetHeight || 100;
+      const vb = parseShapeViewBox(shapeEl);
+      const ratio = vb ? vb.w / vb.h : curW / Math.max(16, curH);
+      const locked = isShapeAspectLocked(shapeEl);
+
+      let nextW = targetW !== undefined && Number.isFinite(targetW) ? Math.max(48, Math.min(maxWidth, targetW)) : curW;
+      let nextH = targetH !== undefined && Number.isFinite(targetH) ? Math.max(16, Math.min(maxHeight, targetH)) : curH;
+
+      if (locked) {
+        if (targetW !== undefined && targetH === undefined) {
+          nextH = Math.max(16, Math.min(maxHeight, nextW / ratio));
+          nextW = nextH * ratio;
+        } else if (targetH !== undefined && targetW === undefined) {
+          nextW = Math.max(48, Math.min(maxWidth, nextH * ratio));
+          nextH = nextW / ratio;
+        }
+      }
+
+      dispatchShapeAtomicHistory();
+      shapeEl.style.width = `${Math.round(nextW)}px`;
+      shapeEl.style.maxWidth = '100%';
+      const svg = shapeEl.querySelector('svg');
+      const hasText = Boolean(shapeEl.querySelector('.word-shape-text'));
+      if (svg) {
+        svg.style.width = '100%';
+        svg.style.height = '100%';
+        svg.setAttribute('preserveAspectRatio', locked ? 'xMidYMid meet' : 'none');
+        if (visualEl) {
+          visualEl.style.height = `${Math.round(nextH)}px`;
+        }
+      } else if (visualEl) {
+        if (hasText) {
+          visualEl.style.minHeight = `${Math.round(nextH)}px`;
+          visualEl.style.height = `${Math.round(nextH)}px`;
+        } else {
+          visualEl.style.height = `${Math.round(nextH)}px`;
+        }
+      }
+
+      const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
+      if (isFree) {
+        const clamped = clampFreeShapeToPrintableBounds(
+          shapeEl,
+          pageEl,
+          parseFloat(shapeEl.style.left) || shapeEl.offsetLeft || 0,
+          parseFloat(shapeEl.style.top) || shapeEl.offsetTop || 0
+        );
+        shapeEl.style.left = `${Math.round(clamped.left)}px`;
+        shapeEl.style.top = `${Math.round(clamped.top)}px`;
+      }
+
+      const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === pageEl));
+      syncLinkedDocumentFlow(pIdx, true);
+      setTimeout(() => updateActiveShapeBox(), 25);
+    },
+    [
+      activeShapeNode,
+      clampFreeShapeToPrintableBounds,
+      dispatchShapeAtomicHistory,
+      editorRef,
+      getShapePrintableBounds,
+      isShapeAspectLocked,
+      parseShapeViewBox,
+      syncLinkedDocumentFlow,
+      updateActiveShapeBox,
+    ]
+  );
+
+  const handleToggleShapeAspectLock = useCallback(() => {
     const shapeEl = activeShapeNode;
     if (!shapeEl) return;
-    const oldStroke = (shapeEl.getAttribute('data-shape-stroke') || '').toLowerCase();
-    shapeEl.setAttribute('data-shape-fill', fill);
-    shapeEl.setAttribute('data-shape-stroke', stroke);
-
-    const visual = shapeEl.querySelector('.word-shape-visual') as HTMLElement | null;
+    const nextLocked = !isShapeAspectLocked(shapeEl);
+    dispatchShapeAtomicHistory();
+    shapeEl.setAttribute('data-aspect-locked', nextLocked ? 'true' : 'false');
     const svg = shapeEl.querySelector('svg');
+    const visualEl = shapeEl.querySelector('.word-shape-visual') as HTMLElement | null;
     if (svg) {
-      svg.querySelectorAll<SVGElement>('rect, circle, ellipse, polygon, polyline, line, path').forEach((node) => {
-        const curStroke = (node.getAttribute('stroke') || '').toLowerCase();
-        const curFill = (node.getAttribute('fill') || '').toLowerCase();
-        if (curStroke && curStroke !== 'none') {
-          node.setAttribute('stroke', stroke);
+      svg.setAttribute('preserveAspectRatio', nextLocked ? 'xMidYMid meet' : 'none');
+      if (nextLocked && visualEl) {
+        const vb = parseShapeViewBox(shapeEl);
+        if (vb) {
+          const w = shapeEl.offsetWidth || 150;
+          visualEl.style.height = `${Math.round((w * vb.h) / vb.w)}px`;
+          svg.style.height = '100%';
+          svg.style.width = '100%';
         }
-        if (curFill && curFill !== 'none') {
-          if (oldStroke && curFill === oldStroke) {
-            node.setAttribute('fill', stroke);
-          } else {
-            node.setAttribute('fill', fill);
-          }
-        }
-      });
-    } else if (visual) {
-      if (visual.style.background && visual.style.background.includes('gradient')) {
-        visual.style.background = `linear-gradient(180deg, ${fill} 0%, ${fill} 100%)`;
-      } else {
-        visual.style.backgroundColor = fill;
       }
-      if (visual.style.borderColor || visual.style.border) {
-        visual.style.borderColor = stroke;
-      }
-      if (visual.style.borderRightColor) {
-        visual.style.borderRightColor = stroke;
-      }
-      if (visual.style.boxShadow && visual.style.boxShadow.includes('inset')) {
-        visual.style.boxShadow = `inset 0 0 0 4px ${fill}, inset 0 0 0 5.5px ${stroke}`;
-      }
-      const innerFrame = visual.firstElementChild as HTMLElement | null;
-      if (innerFrame && !innerFrame.classList.contains('word-shape-text') && innerFrame.style.borderColor) {
-        innerFrame.style.borderColor = stroke;
-      }
-    }
-    const textEl = shapeEl.querySelector('.word-shape-text') as HTMLElement | null;
-    if (textEl) {
-      textEl.style.color = textColor;
     }
     const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
-    syncLinkedDocumentFlow(pIdx, false);
+    syncLinkedDocumentFlow(pIdx, true);
     setTimeout(() => updateActiveShapeBox(), 20);
-  }, [activeShapeNode, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [activeShapeNode, dispatchShapeAtomicHistory, isShapeAspectLocked, parseShapeViewBox, syncLinkedDocumentFlow, updateActiveShapeBox]);
+
+  const handleDuplicateShape = useCallback(() => {
+    const shapeEl = activeShapeNode;
+    if (!shapeEl || !shapeEl.parentElement) return;
+    dispatchShapeAtomicHistory();
+    const clone = shapeEl.cloneNode(true) as HTMLDivElement;
+    clone.setAttribute('data-shape-uid', createShapeUid());
+    const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
+    const pageEl = shapeEl.closest('[data-doc-editor="true"]') as HTMLElement | null;
+    if (isFree && pageEl) {
+      const clamped = clampFreeShapeToPrintableBounds(
+        clone,
+        pageEl,
+        (parseFloat(shapeEl.style.left) || shapeEl.offsetLeft || 40) + 18,
+        (parseFloat(shapeEl.style.top) || shapeEl.offsetTop || 40) + 18
+      );
+      clone.style.left = `${Math.round(clamped.left)}px`;
+      clone.style.top = `${Math.round(clamped.top)}px`;
+    }
+    shapeEl.parentElement.insertBefore(clone, shapeEl.nextSibling);
+    setActiveShapeNode(clone);
+    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === pageEl));
+    syncLinkedDocumentFlow(pIdx, true);
+    setTimeout(() => updateActiveShapeBox(), 25);
+  }, [activeShapeNode, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   const handleMoveShape = useCallback((direction: 'up' | 'down') => {
     const shapeEl = activeShapeNode;
     if (!shapeEl) return;
+    dispatchShapeAtomicHistory();
     const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
     if (isFree) {
       const pageEl = shapeEl.closest('[data-doc-editor="true"]') as HTMLElement | null;
@@ -6915,17 +8362,19 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === shapeEl.closest('[data-doc-editor="true"]')));
     syncLinkedDocumentFlow(pIdx, true);
     setTimeout(() => updateActiveShapeBox(), 25);
-  }, [activeShapeNode, clampFreeShapeToPrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [activeShapeNode, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   const handleDeleteShape = useCallback(() => {
     const shapeEl = activeShapeNode;
     if (!shapeEl) return;
+    dispatchShapeAtomicHistory();
     const pageEditor = shapeEl.closest('[data-doc-editor="true"]') as HTMLElement | null;
     const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === pageEditor));
     const fallbackTarget = (shapeEl.nextElementSibling || shapeEl.previousElementSibling) as HTMLElement | null;
     shapeEl.remove();
     setActiveShapeNode(null);
     setActiveShapeBox(null);
+    setShowShapeStylePanel(false);
     setShapeRotateReadout(null);
 
     if (pageEditor && pageEditor.children.length === 0) {
@@ -6946,7 +8395,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       } catch {}
     }
     syncLinkedDocumentFlow(pIdx, true);
-  }, [activeShapeNode, syncLinkedDocumentFlow]);
+  }, [activeShapeNode, dispatchShapeAtomicHistory, syncLinkedDocumentFlow]);
 
   const insertShapeElement = useCallback((shapeHtmlOrId: string, pageIndex?: number) => {
     if (isReadMode) return null;
@@ -6960,6 +8409,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     host.innerHTML = rawHtml.trim();
     const shapeNode = host.querySelector('[data-editor-shape="true"], [data-word-shape="true"], .word-shape-wrapper') as HTMLDivElement | null;
     if (!shapeNode) return null;
+    dispatchShapeAtomicHistory();
     shapeNode.setAttribute('data-editor-shape', 'true');
     if (!shapeNode.getAttribute('data-shape-rotate')) {
       shapeNode.setAttribute('data-shape-rotate', '0');
@@ -6978,17 +8428,29 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     syncLinkedDocumentFlow(targetPageIdx, true);
     requestAnimationFrame(() => updateActiveShapeBox());
     return shapeNode;
-  }, [activeFocusedPageIdx, editorRef, isReadMode, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [activeFocusedPageIdx, dispatchShapeAtomicHistory, editorRef, isReadMode, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   useEffect(() => {
     if (!activeShapeNode || isReadMode) return;
     const onKeyDownGlobal = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (activeShapeNode.hasAttribute('data-editing-shape-text')) {
+          const textEl = activeShapeNode.querySelector('.word-shape-text') as HTMLElement | null;
+          textEl?.blur();
+          activeShapeNode.removeAttribute('data-editing-shape-text');
+          setIsEditingShapeText(false);
+          return;
+        }
         setActiveShapeNode(null);
+        setShowShapeStylePanel(false);
+        setIsEditingShapeText(false);
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
+          return;
+        }
         const selNode = window.getSelection()?.anchorNode;
         const selEl = selNode ? (selNode.nodeType === Node.ELEMENT_NODE ? (selNode as HTMLElement) : selNode.parentElement) : null;
         const textBoxEl = activeShapeNode.querySelector('.word-shape-text');
@@ -7014,11 +8476,22 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const startShapeDragOrResize = useCallback((
     e: React.PointerEvent,
-    type: 'move-free' | 'move-flow' | 'resize' | 'rotate',
+    type: 'move-free' | 'move-flow' | 'resize' | 'rotate' | 'ctrl',
     shapeEl: HTMLDivElement,
     handle?: 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'w' | 'e'
   ) => {
     if (isReadMode) return;
+    // Never drag the shape while the user is interacting with or editing text inside .word-shape-text
+    const targetEl = e.target as HTMLElement | null;
+    const textBoxEl = targetEl?.closest('.word-shape-text') as HTMLElement | null;
+    if (
+      (type === 'move-free' || type === 'move-flow') &&
+      (shapeEl.hasAttribute('data-editing-shape-text') ||
+        (textBoxEl && (document.activeElement === textBoxEl || textBoxEl.contains(document.activeElement))))
+    ) {
+      return;
+    }
+
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -7032,10 +8505,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const cs = window.getComputedStyle(shapeEl);
     const isActuallyFree = cs.position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
     const effectiveType =
-      type === 'rotate'
-        ? 'rotate'
-        : type === 'resize'
-        ? 'resize'
+      type === 'rotate' || type === 'resize' || type === 'ctrl'
+        ? type
         : (isActuallyFree ? 'move-free' : 'move-flow');
     const rect = shapeEl.getBoundingClientRect();
     const visualEl = shapeEl.querySelector('.word-shape-visual') as HTMLElement | null;
@@ -7043,6 +8514,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const unrotatedW = shapeEl.offsetWidth || Math.max(48, rect.width / zoomScale);
     const unrotatedH = shapeEl.offsetHeight || Math.max(18, rect.height / zoomScale);
     const unrotatedVisualH = visualEl?.offsetHeight || Math.max(18, (visualRect?.height || rect.height) / zoomScale);
+    const vb = parseShapeViewBox(shapeEl);
+    const naturalRatio = vb ? vb.w / vb.h : unrotatedW / Math.max(16, unrotatedVisualH);
     const centerX = rect.left + rect.width / 2;
     const centerY = rect.top + rect.height / 2;
     const startAngleDeg = (Math.atan2(e.clientY - centerY, e.clientX - centerX) * 180) / Math.PI;
@@ -7051,8 +8524,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     setActiveShapeNode(shapeEl);
     setActiveImageNode(null);
 
+    shapeDragPendingEventRef.current = null;
+    if (shapeDragRafRef.current !== null) {
+      cancelAnimationFrame(shapeDragRafRef.current);
+      shapeDragRafRef.current = null;
+    }
+
     shapeDragSessionRef.current = {
       type: effectiveType,
+      pointerId: e.pointerId,
       handle,
       shapeEl,
       visualEl,
@@ -7061,6 +8541,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       startWidth: Math.max(48, unrotatedW),
       startHeight: Math.max(18, unrotatedH),
       startVisualHeight: Math.max(18, unrotatedVisualH),
+      naturalRatio,
+      aspectLocked: isShapeAspectLocked(shapeEl),
       startLeft: parseFloat(shapeEl.style.left) || shapeEl.offsetLeft || 0,
       startTop: parseFloat(shapeEl.style.top) || shapeEl.offsetTop || 0,
       centerX,
@@ -7073,15 +8555,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       dropTargetBlock: null,
       dropPosition: 'after',
     };
-  }, [docState.zoom, editorRef, isReadMode, parseShapeRotationDeg]);
+  }, [docState.zoom, editorRef, isReadMode, isShapeAspectLocked, parseShapeRotationDeg, parseShapeViewBox]);
 
   useEffect(() => {
-    const onPointerMove = (e: PointerEvent) => {
+    const applyPendingShapeFrame = () => {
+      shapeDragRafRef.current = null;
       const session = shapeDragSessionRef.current;
-      if (!session) return;
+      const pt = shapeDragPendingEventRef.current;
+      if (!session || !pt) return;
 
-      const rawDx = e.clientX - session.startX;
-      const rawDy = e.clientY - session.startY;
+      const rawDx = pt.clientX - session.startX;
+      const rawDy = pt.clientY - session.startY;
       if (!session.hasMoved && Math.hypot(rawDx, rawDy) < 4) return;
       session.hasMoved = true;
 
@@ -7089,12 +8573,21 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       const dy = rawDy / session.zoomScale;
       const { shapeEl, visualEl, pageEl } = session;
 
+      if (session.type === 'ctrl') {
+        const refRect = (visualEl || shapeEl).getBoundingClientRect();
+        const relX = (pt.clientX - refRect.left) / Math.max(1, refRect.width);
+        const relY = (pt.clientY - refRect.top) / Math.max(1, refRect.height);
+        applyShapeCtrlGeometry(shapeEl, relX, relY);
+        updateActiveShapeBox();
+        return;
+      }
+
       if (session.type === 'rotate') {
         const cX = session.centerX ?? session.startX;
         const cY = session.centerY ?? session.startY;
-        const currentAngle = (Math.atan2(e.clientY - cY, e.clientX - cX) * 180) / Math.PI;
+        const currentAngle = (Math.atan2(pt.clientY - cY, pt.clientX - cX) * 180) / Math.PI;
         let nextDeg = (session.startRotateDeg ?? 0) + (currentAngle - (session.startAngleDeg ?? 0));
-        if (e.shiftKey) {
+        if (pt.shiftKey) {
           nextDeg = Math.round(nextDeg / 15) * 15;
         }
         const appliedDeg = applyShapeRotationDeg(shapeEl, nextDeg);
@@ -7120,6 +8613,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
         const maxWidth = Math.max(80, bounds.printableWidth);
         const maxHeight = Math.max(60, bounds.usableH);
+        const svg = shapeEl.querySelector('svg');
+        const keepRatio = session.aspectLocked && !pt.shiftKey;
+
         let nextW = session.startWidth;
         let nextH = session.startVisualHeight;
 
@@ -7127,6 +8623,55 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         if (h.includes('w')) nextW = session.startWidth - dx;
         if (h.includes('s')) nextH = session.startVisualHeight + dy;
         if (h.includes('n')) nextH = session.startVisualHeight - dy;
+
+        if (keepRatio && session.naturalRatio > 0) {
+          const isVerticalOnly = h === 'n' || h === 's';
+          const isHorizontalOnly = h === 'e' || h === 'w';
+          const preferHeight = isVerticalOnly || (!isHorizontalOnly && Math.abs(dy) > Math.abs(dx));
+          if (preferHeight) {
+            nextH = Math.max(24, Math.min(maxHeight, nextH));
+            nextW = nextH * session.naturalRatio;
+            if (nextW > maxWidth) {
+              nextW = maxWidth;
+              nextH = nextW / session.naturalRatio;
+            }
+            if (nextW < 48) {
+              nextW = 48;
+              nextH = nextW / session.naturalRatio;
+            }
+          } else {
+            nextW = Math.max(48, Math.min(maxWidth, nextW));
+            nextH = nextW / session.naturalRatio;
+            if (nextH > maxHeight) {
+              nextH = maxHeight;
+              nextW = nextH * session.naturalRatio;
+            }
+            if (nextH < 18) {
+              nextH = 18;
+              nextW = nextH * session.naturalRatio;
+            }
+          }
+
+          shapeEl.style.width = `${Math.round(nextW)}px`;
+          shapeEl.style.maxWidth = '100%';
+          if (svg) {
+            svg.style.width = '100%';
+            svg.style.height = '100%';
+            svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+          }
+          if (visualEl) {
+            visualEl.style.height = `${Math.round(nextH)}px`;
+          }
+          if (isFree) {
+            const nextLeft = h.includes('w') ? session.startLeft + (session.startWidth - nextW) : parseFloat(shapeEl.style.left) || session.startLeft;
+            const nextTop = h.includes('n') ? session.startTop + (session.startVisualHeight - nextH) : parseFloat(shapeEl.style.top) || session.startTop;
+            const clamped = clampFreeShapeToPrintableBounds(shapeEl, pageEl, nextLeft, nextTop);
+            shapeEl.style.left = `${Math.round(clamped.left)}px`;
+            shapeEl.style.top = `${Math.round(clamped.top)}px`;
+          }
+          updateActiveShapeBox();
+          return;
+        }
 
         nextW = Math.max(48, Math.min(maxWidth, nextW));
         nextH = Math.max(16, Math.min(maxHeight, nextH));
@@ -7141,15 +8686,18 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           }
         }
         if (h.includes('n') || h.includes('s')) {
-          const svg = shapeEl.querySelector('svg');
           const hasText = Boolean(shapeEl.querySelector('.word-shape-text'));
           if (svg) {
-            svg.style.height = `${Math.round(nextH)}px`;
+            svg.style.height = '100%';
             svg.style.width = '100%';
             svg.setAttribute('preserveAspectRatio', 'none');
+            if (visualEl) {
+              visualEl.style.height = `${Math.round(nextH)}px`;
+            }
           } else if (visualEl) {
             if (hasText) {
               visualEl.style.minHeight = `${Math.round(nextH)}px`;
+              visualEl.style.height = `${Math.round(nextH)}px`;
             } else {
               visualEl.style.height = `${Math.round(nextH)}px`;
             }
@@ -7216,7 +8764,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
 
       if (session.type === 'move-flow') {
-        const elements = document.elementsFromPoint(e.clientX, e.clientY);
+        const elements = document.elementsFromPoint(pt.clientX, pt.clientY);
         const hoveredEditor = elements.find((el) => el.getAttribute?.('data-doc-editor') === 'true') as HTMLElement | undefined;
         const targetEditor = hoveredEditor || pageEl;
         const targetRoot = unwrapPageFlowContainer(targetEditor);
@@ -7231,11 +8779,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         for (const blk of candidateBlocks) {
           const rect = blk.getBoundingClientRect();
           const midY = rect.top + rect.height / 2;
-          const dist = Math.abs(e.clientY - midY);
+          const dist = Math.abs(pt.clientY - midY);
           if (dist < minDist) {
             minDist = dist;
             closest = blk;
-            pos = e.clientY < midY ? 'before' : 'after';
+            pos = pt.clientY < midY ? 'before' : 'after';
           }
         }
 
@@ -7272,27 +8820,60 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerMove = (e: PointerEvent) => {
       const session = shapeDragSessionRef.current;
       if (!session) return;
+      if (session.pointerId !== undefined && e.pointerId !== session.pointerId) return;
+
+      shapeDragPendingEventRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        shiftKey: e.shiftKey,
+      };
+      if (shapeDragRafRef.current === null) {
+        shapeDragRafRef.current = requestAnimationFrame(applyPendingShapeFrame);
+      }
+    };
+
+    const onPointerUpOrCancel = (e: PointerEvent) => {
+      const session = shapeDragSessionRef.current;
+      if (!session) return;
+      if (session.pointerId !== undefined && e.pointerId !== session.pointerId) return;
+
+      if (shapeDragRafRef.current !== null) {
+        cancelAnimationFrame(shapeDragRafRef.current);
+        shapeDragRafRef.current = null;
+        if (shapeDragPendingEventRef.current) {
+          applyPendingShapeFrame();
+        }
+      }
+      shapeDragPendingEventRef.current = null;
       shapeDragSessionRef.current = null;
       setDropIndicatorRect(null);
       setSnapLines(null);
       setShapeRotateReadout(null);
       if (session.hasMoved) {
+        // Record undo/redo strictly on release before syncing DOM back to React state
+        dispatchShapeAtomicHistory();
         const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === session.shapeEl.closest('[data-doc-editor="true"]')));
-        syncLinkedDocumentFlow(pIdx, session.type !== 'rotate');
-        setTimeout(() => updateActiveShapeBox(), 30);
+        syncLinkedDocumentFlow(pIdx, session.type !== 'rotate' && session.type !== 'ctrl');
+        requestAnimationFrame(() => updateActiveShapeBox());
       }
     };
 
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+    window.addEventListener('pointerup', onPointerUpOrCancel);
+    window.addEventListener('pointercancel', onPointerUpOrCancel);
     return () => {
+      if (shapeDragRafRef.current !== null) {
+        cancelAnimationFrame(shapeDragRafRef.current);
+        shapeDragRafRef.current = null;
+      }
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointerup', onPointerUpOrCancel);
+      window.removeEventListener('pointercancel', onPointerUpOrCancel);
     };
-  }, [applyShapeRotationDeg, clampFreeShapeToPrintableBounds, getShapePrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
+  }, [applyShapeCtrlGeometry, applyShapeRotationDeg, clampFreeShapeToPrintableBounds, dispatchShapeAtomicHistory, getShapePrintableBounds, syncLinkedDocumentFlow, updateActiveShapeBox]);
 
   // Listen to remote actions from WordRibbon (Insert / Table / Picture Tabs)
   useEffect(() => {
@@ -7828,6 +9409,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
     } else if (type === 'proofread' && action === 'fixSplitWords') {
       handleFixAllSplitArabicWords();
+    } else if (type === 'proofread' && action === 'normalizePdfArabic') {
+      const sel = window.getSelection();
+      const hasSel = Boolean(sel && sel.rangeCount > 0 && !sel.isCollapsed && sel.toString().trim());
+      openPdfArabicReviewModal(hasSel ? 'selection' : 'document', '', hasSel ? sel!.toString() : '', activeFocusedPageIdxRef.current);
     } else if (type === 'aiApply' && value) {
       let parsedPayload: { html?: string; rawText?: string; targetPageIndex?: number } = {};
       try {
@@ -8259,6 +9844,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   }, [docState.showRuler, updateRulerAlignment, unifiedPages.length]);
 
   useEffect(() => {
+    let pendingReflowRaf: number | null = null;
+    let pendingRulerRaf: number | null = null;
     const onForceReflow = (ev: Event) => {
       const customEv = ev as CustomEvent<{ pageIndex?: number }>;
       const targetIdx =
@@ -8268,15 +9855,37 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       autoOverflowGuardRef.current.count = 0;
       forceDomReflowSyncRef.current = true;
       cleanedPageCacheRef.current.clear();
-      requestAnimationFrame(() => {
+      if (pendingReflowRaf !== null) cancelAnimationFrame(pendingReflowRaf);
+      if (pendingRulerRaf !== null) cancelAnimationFrame(pendingRulerRaf);
+      pendingReflowRaf = requestAnimationFrame(() => {
+        pendingReflowRaf = null;
+        const liveSel = window.getSelection();
+        const preservedRange =
+          liveSel && liveSel.rangeCount > 0 && !liveSel.isCollapsed
+            ? liveSel.getRangeAt(0).cloneRange()
+            : null;
         syncLinkedDocumentFlow(targetIdx, true);
-        requestAnimationFrame(() => {
+        if (preservedRange && preservedRange.commonAncestorContainer.isConnected) {
+          try {
+            const selAfter = window.getSelection();
+            if (selAfter && (!selAfter.rangeCount || selAfter.isCollapsed)) {
+              selAfter.removeAllRanges();
+              selAfter.addRange(preservedRange);
+            }
+          } catch {}
+        }
+        pendingRulerRaf = requestAnimationFrame(() => {
+          pendingRulerRaf = null;
           updateRulerAlignment(false);
         });
       });
     };
     window.addEventListener('word-force-reflow-pagination', onForceReflow);
-    return () => window.removeEventListener('word-force-reflow-pagination', onForceReflow);
+    return () => {
+      if (pendingReflowRaf !== null) cancelAnimationFrame(pendingReflowRaf);
+      if (pendingRulerRaf !== null) cancelAnimationFrame(pendingRulerRaf);
+      window.removeEventListener('word-force-reflow-pagination', onForceReflow);
+    };
   }, [activeFocusedPageIdx, syncLinkedDocumentFlow, updateRulerAlignment]);
 
   useEffect(() => {
@@ -8476,12 +10085,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     });
   }, [docState.showRuler, unifiedPages.length, pageHeightCm, pageWidthCm]);
 
-  // Dynamic Paper Dimensions based on unified paperMetrics
+  // Dynamic Paper Dimensions based on Reference A4 Spec (Single Source of Truth in mm)
   const getPageDimensions = () => {
     return { 
-      width: `${paperMetrics.widthCm}cm`, 
-      minWidth: `${paperMetrics.widthCm}cm`,
-      minHeight: `${paperMetrics.heightCm}cm`,
+      width: refLayout.widthCss,
+      minWidth: refLayout.widthCss,
+      minHeight: refLayout.heightCss,
       flexShrink: 0
     };
   };
@@ -9260,6 +10869,16 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
             <button
               type="button"
+              onClick={() => openPdfArabicReviewModal('document', '', '', activeFocusedPageIdxRef.current)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition cursor-pointer"
+              title="فحص وتطبيع النص العربي ومراجعة فروقات الأسماء والألقاب قبل الاعتماد النهائي"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>مراجعة وتطبيع نص PDF</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 pdfAutoStopRef.current = true;
                 setIsAutoRecoveringPdf(false);
@@ -9301,37 +10920,52 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         onMouseLeave={hideRulerCursorIndicators}
         onClick={handleEditorClick}
       >
-        {/* حاوية المستند مع تطبيق نسبة العرض ديناميكياً (Zoom Wrapper) */}
-        <div 
-          id="pages-wrapper"
-          className={`pages-wrapper document-editor ${!showPageBreaks || isWebMode ? 'no-page-breaks continuous-flow-mode' : ''}`}
-          data-view-mode={isWebMode ? 'web' : 'document'}
-          data-show-page-breaks={!isWebMode && showPageBreaks ? "true" : "false"}
-          style={{ 
-            '--page-width-px': `${paperMetrics.widthPx}px`,
-            '--page-height-px': `${paperMetrics.heightPx}px`,
-            '--page-padding-top-px': '0px',
-            '--page-padding-bottom-px': '0px',
-            '--page-width': `${paperMetrics.widthCm}cm`,
-            '--page-height': `${pageHeightCm}cm`,
-            '--header-height': `${paperMetrics.headerHeightCm}cm`,
-            '--footer-height': `${paperMetrics.footerHeightCm}cm`,
-            '--content-height': `calc(${pageHeightCm}cm - ${paperMetrics.headerHeightCm + paperMetrics.footerHeightCm}cm)`,
-            '--content-padding-top': `${paperMetrics.bodyPaddingTopCm}cm`,
-            '--content-padding-bottom': `${paperMetrics.bodyPaddingBottomCm}cm`,
-            '--content-margin-left': `${activeMargins.left}cm`,
-            '--content-margin-right': `${activeMargins.right}cm`,
-            '--line-spacing': paperMetrics.capacity.lineSpacing,
-            '--font-size': `${paperMetrics.capacity.fontSizePt}pt`,
-            '--font-family': paperMetrics.capacity.fontFamily,
-            '--font-weight': paperMetrics.capacity.fontWeight,
-            '--word-spacing': paperMetrics.capacity.wordSpacingCss,
-            '--letter-spacing': paperMetrics.capacity.letterSpacingCss,
-            transform: `scale(${docState.zoom / 100})`,
-            transformOrigin: 'top center',
-            marginTop: '20px',
-          } as React.CSSProperties}
+        {/* حاوية الغلاف الخارجية لمقياس العرض (Viewport Scale Wrapper) منفصلة عن عقدة صفحة A4 المرجعية */}
+        <div
+          className="word-editor-scale-viewport"
+          style={{
+            display: 'flex',
+            justifyContent: 'center',
+            width: '100%',
+            flexShrink: 0,
+          }}
         >
+          <div
+            className="word-editor-scale-box"
+            style={{
+              transform: editorScale !== 1 ? `scale(${editorScale})` : 'none',
+              transformOrigin: 'top center',
+              marginTop: '20px',
+              flexShrink: 0,
+            }}
+          >
+            <div 
+              id="pages-wrapper"
+              className={`pages-wrapper document-editor ${!showPageBreaks || isWebMode ? 'no-page-breaks continuous-flow-mode' : ''}`}
+              data-view-mode={isWebMode ? 'web' : 'document'}
+              data-show-page-breaks={!isWebMode && showPageBreaks ? "true" : "false"}
+              style={{ 
+                '--page-width-px': refLayout.widthCss,
+                '--page-height-px': refLayout.heightCss,
+                '--page-padding-top-px': '0px',
+                '--page-padding-bottom-px': '0px',
+                '--page-width': refLayout.widthCss,
+                '--page-height': refLayout.heightCss,
+                '--header-height': refLayout.headerHeightCss,
+                '--footer-height': refLayout.footerHeightCss,
+                '--content-height': refLayout.bodyHeightCss,
+                '--content-padding-top': refLayout.paddingTopCss,
+                '--content-padding-bottom': refLayout.paddingBottomCss,
+                '--content-margin-left': refLayout.paddingLeftCss,
+                '--content-margin-right': refLayout.paddingRightCss,
+                '--line-spacing': refLayout.lineSpacing,
+                '--font-size': `${refLayout.fontSizePt}pt`,
+                '--font-family': refLayout.fontFamily,
+                '--font-weight': refLayout.fontWeight,
+                '--word-spacing': refLayout.wordSpacingCss,
+                '--letter-spacing': refLayout.letterSpacingCss,
+              } as React.CSSProperties}
+            >
 
           {pages.map((page, pageIndex) => {
             const pageHtml = page.html;
@@ -9368,8 +11002,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 className={`relative group/page ${!showPageBreaks ? 'no-page-breaks-group' : ''}`}
                 style={{
                   marginBottom: '0px',
-                  width: `${paperMetrics.widthCm}cm`,
-                  minWidth: `${paperMetrics.widthCm}cm`,
+                  width: refLayout.widthCss,
+                  minWidth: refLayout.widthCss,
                 }}
               >
                 {/* Delete Page Quick Button on Page Corner (Available for subsequent pages) */}
@@ -9398,12 +11032,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                     className="page-container relative flex flex-col items-center justify-center cursor-text select-none"
                     style={{
                       ...getPageDimensions(),
-                      width: `${paperMetrics.widthCm}cm`,
-                      minWidth: `${paperMetrics.widthCm}cm`,
-                      maxWidth: `${paperMetrics.widthCm}cm`,
-                      height: `${pageHeightCm}cm`,
-                      minHeight: `${pageHeightCm}cm`,
-                      maxHeight: `${pageHeightCm}cm`,
+                      width: refLayout.widthCss,
+                      minWidth: refLayout.widthCss,
+                      maxWidth: refLayout.widthCss,
+                      height: refLayout.heightCss,
+                      minHeight: refLayout.heightCss,
+                      maxHeight: refLayout.heightCss,
                       backgroundColor: isDarkMode ? '#1e293b' : resolvePageBackground(docState).baseColor,
                       color: isDarkMode ? '#94a3b8' : '#64748b',
                       boxSizing: 'border-box',
@@ -9440,11 +11074,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                     style={{
                       ...getPageDimensions(),
                       ...getPageBorderCSS(),
-                      width: `var(--page-width, ${paperMetrics.widthCm}cm)`,
-                      minWidth: `var(--page-width, ${paperMetrics.widthCm}cm)`,
-                      maxWidth: `var(--page-width, ${paperMetrics.widthCm}cm)`,
+                      width: `var(--page-width, ${refLayout.widthCss})`,
+                      minWidth: `var(--page-width, ${refLayout.widthCss})`,
+                      maxWidth: `var(--page-width, ${refLayout.widthCss})`,
                       height: 'auto',
-                      minHeight: isWebMode ? '100%' : `var(--page-height, ${pageHeightCm}cm)`,
+                      minHeight: isWebMode ? '100%' : `var(--page-height, ${refLayout.heightCss})`,
                       maxHeight: 'none',
                       padding: 0,
                       boxSizing: 'border-box',
@@ -9453,8 +11087,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       borderColor: docState.themeColor || '#2563eb',
                       fontFamily: 'var(--font-family, inherit)',
                       fontWeight: 'var(--font-weight, 400)' as any,
+                      fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(paperMetrics.capacity.fontWeight || '400', 10) || 400))}`,
+                      ...(() => {
+                        const fwNum = Math.min(900, Math.max(100, parseInt(paperMetrics.capacity.fontWeight || '400', 10) || 400));
+                        const sPx = fwNum <= 400 ? 0 : Math.min(0.55, Math.round(((fwNum - 400) / 500) * 0.55 * 100) / 100);
+                        return sPx > 0
+                          ? { WebkitTextStroke: `${sPx}px currentColor`, paintOrder: 'stroke fill' as any }
+                          : {};
+                      })(),
                       fontSize: 'var(--font-size, 14pt)',
-                      lineHeight: 'var(--line-spacing, 1.6)',
+                      lineHeight: `var(--line-spacing, ${refLayout.lineSpacing})`,
+                      letterSpacing: `var(--letter-spacing, ${refLayout.letterSpacingCss})`,
                       textAlign: docState.textAlign,
                       direction: docState.direction,
                       overflow: 'visible',
@@ -9710,7 +11353,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                         isComposingRef.current = false;
                       }
                       if (inputType === 'insertFromPaste') {
-                        if (lastPasteGuardRef.current.handling || Date.now() - lastPasteGuardRef.current.at < 350) {
+                        if (lastPasteGuardRef.current.handling || Date.now() - lastPasteGuardRef.current.at < 500) {
                           e.preventDefault();
                           e.stopPropagation();
                           return;
@@ -9764,6 +11407,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                           inputType === 'deleteSoftLineBackward' ||
                           inputType === 'deleteHardLineBackward')
                       ) {
+                        if (isDeletingRef.current) {
+                          e.preventDefault();
+                          return;
+                        }
                         if (pageIdx > 0 && isCaretAtAbsolutePageStart(e.currentTarget)) {
                           if (handleCrossPageBoundaryEdit('backspace', pageIdx)) {
                             e.preventDefault();
@@ -9871,7 +11518,19 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       if (shapeEl && !isReadMode) {
                         setActiveShapeNode(shapeEl);
                         setActiveImageNode(null);
-                        if (!targetEl?.closest('.word-shape-text')) {
+                        const textBoxEl = targetEl?.closest('.word-shape-text') as HTMLElement | null;
+                        if (
+                          shapeEl.hasAttribute('data-editing-shape-text') ||
+                          (textBoxEl && (document.activeElement === textBoxEl || textBoxEl.contains(document.activeElement)))
+                        ) {
+                          return;
+                        }
+                        if (e.detail === 2) {
+                          e.stopPropagation();
+                          activateShapeTextEditing(shapeEl);
+                          return;
+                        }
+                        if (!textBoxEl) {
                           const isFree = window.getComputedStyle(shapeEl).position === 'absolute' || shapeEl.getAttribute('data-free-position') === 'true';
                           startShapeDragOrResize(e, isFree ? 'move-free' : 'move-flow', shapeEl);
                         }
@@ -9890,10 +11549,23 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                           e.clipboardData.setData('text/plain', text);
                           e.clipboardData.setData('text/html', fullHtml);
                         } catch {}
-                        try {
-                          localStorage.setItem('word_internal_clipboard', text);
-                          addClipboardHistoryItem(text, 'word');
-                        } catch {}
+                        persistInternalClipboard(fullHtml, text);
+                        return;
+                      }
+                      const sel = window.getSelection();
+                      const range = sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+                      if (range) {
+                        const { htmlPayload, plainText } = extractCleanSelectionPayload(range, sel);
+                        if (plainText || htmlPayload) {
+                          persistInternalClipboard(htmlPayload, plainText);
+                          try {
+                            e.clipboardData.setData('text/plain', plainText);
+                            if (htmlPayload) {
+                              e.clipboardData.setData('text/html', htmlPayload);
+                            }
+                            e.preventDefault();
+                          } catch {}
+                        }
                       }
                     }}
                     onCut={(e) => {
@@ -9904,11 +11576,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                           e.clipboardData.setData('text/plain', text);
                           e.clipboardData.setData('text/html', fullHtml);
                         } catch {}
-                        try {
-                          localStorage.setItem('word_internal_clipboard', text);
-                          addClipboardHistoryItem(text, 'word');
-                        } catch {}
+                        persistInternalClipboard(fullHtml, text);
                         handleDeleteSelection();
+                        return;
+                      }
+                      const sel = window.getSelection();
+                      const range = sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+                      if (range) {
+                        const { htmlPayload, plainText } = extractCleanSelectionPayload(range, sel);
+                        if (plainText || htmlPayload) {
+                          persistInternalClipboard(htmlPayload, plainText);
+                        }
                       }
                     }}
                     onPaste={(e) => handlePasteEvent(e, pageIdx)}
@@ -9924,26 +11602,33 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       fontFamily: 'var(--font-family, inherit)',
                       fontWeight: 'var(--font-weight, 400)' as any,
                       fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(paperMetrics.capacity.fontWeight || '400', 10) || 400))}`,
+                      ...(() => {
+                        const fwNum = Math.min(900, Math.max(100, parseInt(paperMetrics.capacity.fontWeight || '400', 10) || 400));
+                        const sPx = fwNum <= 400 ? 0 : Math.min(0.55, Math.round(((fwNum - 400) / 500) * 0.55 * 100) / 100);
+                        return sPx > 0
+                          ? { WebkitTextStroke: `${sPx}px currentColor`, paintOrder: 'stroke fill' as any }
+                          : {};
+                      })(),
                       color: docState.textColor,
                       fontSize: 'var(--font-size, 14pt)',
-                      lineHeight: 'var(--line-spacing, 1.6)',
+                      lineHeight: `var(--line-spacing, ${refLayout.lineSpacing})`,
                       direction: docState.direction || 'rtl',
                       unicodeBidi: 'isolate',
                       textAlign: docState.textAlign || (docState.direction === 'ltr' ? 'left' : 'right'),
                       wordSpacing: 'var(--word-spacing, 0px)',
-                      letterSpacing: 'var(--letter-spacing, 0px)',
+                      letterSpacing: `var(--letter-spacing, ${refLayout.letterSpacingCss})`,
                       fontVariantLigatures: 'normal common-ligatures contextual',
                       fontFeatureSettings: '"kern" 1, "liga" 1, "calt" 1',
                       width: '100%',
                       minWidth: '100%',
                       maxWidth: '100%',
                       alignSelf: 'stretch',
-                      paddingLeft: `var(--content-margin-left, ${activeMargins.left}cm)`,
-                      paddingRight: `var(--content-margin-right, ${activeMargins.right}cm)`,
-                      paddingTop: `var(--content-padding-top, ${paperMetrics.bodyPaddingTopCm}cm)`,
-                      paddingBottom: `var(--content-padding-bottom, ${paperMetrics.bodyPaddingBottomCm}cm)`,
+                      paddingLeft: `var(--content-margin-left, ${refLayout.paddingLeftCss})`,
+                      paddingRight: `var(--content-margin-right, ${refLayout.paddingRightCss})`,
+                      paddingTop: `var(--content-padding-top, ${refLayout.paddingTopCss})`,
+                      paddingBottom: `var(--content-padding-bottom, ${refLayout.paddingBottomCss})`,
                       height: 'auto',
-                      minHeight: isWebMode ? '100%' : `var(--content-height, calc(${pageHeightCm}cm - ${paperMetrics.headerHeightCm + paperMetrics.footerHeightCm}cm))`,
+                      minHeight: isWebMode ? '100%' : `var(--content-height, ${refLayout.bodyHeightCss})`,
                       maxHeight: 'none',
                       overflow: 'visible',
                       position: 'relative',
@@ -10043,8 +11728,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                       manualBreakAfter[pageIdx] ? 'manual-locked-divider' : ''
                     }`}
                     style={{
-                      width: `${paperMetrics.widthCm}cm`,
-                      maxWidth: `${paperMetrics.widthCm}cm`,
+                      width: refLayout.widthCss,
+                      maxWidth: refLayout.widthCss,
                       height: showPageBreaks ? (docState.showPageBreakMarks !== false ? '0.4cm' : '0.2cm') : '0px',
                       minHeight: showPageBreaks ? (docState.showPageBreakMarks !== false ? '0.4cm' : '0.2cm') : '0px',
                       maxHeight: showPageBreaks ? (docState.showPageBreakMarks !== false ? '0.4cm' : '0.2cm') : '0px',
@@ -10117,25 +11802,41 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           {/* Single Shared Dynamic Styles for Line Spacing, Paragraph Spacing, Word Spacing, Indent & Page Breaks */}
           <style>{`
             @media print {
-              @page {
-                size: ${pageWidthCm}cm ${pageHeightCm}cm ${isLandscape ? 'landscape' : 'portrait'};
-                margin: 0;
-              }
+              ${buildUnifiedAtPageCss(paperMetrics)}
               body {
                 margin: 0 !important;
                 padding: 0 !important;
                 background: white !important;
               }
-              .no-print, button:not(.page-container *), [contenteditable="false"]:not(.page-container *) {
+              .word-editor-scale-viewport,
+              .word-editor-scale-box {
+                transform: none !important;
+                margin-top: 0 !important;
+                width: auto !important;
+                height: auto !important;
+              }
+              .no-print, button:not(.page-container *), [contenteditable="false"]:not(.page-container *),
+              .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle,
+              [data-print-margin-guide="true"], [data-word-caret="1"] {
                 display: none !important;
               }
+              [data-header-area="true"], [data-footer-area="true"] {
+                border-color: transparent !important;
+                box-shadow: none !important;
+                background-color: transparent !important;
+              }
+              .spellcheck-error, .arabic-spell-error, .grammar-error {
+                text-decoration: none !important;
+                background-color: transparent !important;
+                border: none !important;
+              }
               .page-container.word-page-editor {
-                width: ${pageWidthCm}cm !important;
-                min-width: ${pageWidthCm}cm !important;
-                max-width: ${pageWidthCm}cm !important;
-                height: ${pageHeightCm}cm !important;
-                min-height: ${pageHeightCm}cm !important;
-                max-height: ${pageHeightCm}cm !important;
+                width: ${refLayout.widthCss} !important;
+                min-width: ${refLayout.widthCss} !important;
+                max-width: ${refLayout.widthCss} !important;
+                height: ${refLayout.heightCss} !important;
+                min-height: ${refLayout.heightCss} !important;
+                max-height: ${refLayout.heightCss} !important;
                 box-shadow: none !important;
                 border: none !important;
                 margin: 0 auto !important;
@@ -10152,28 +11853,28 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               }
             }
             :root {
-              --page-width: ${pageWidthCm}cm;
-              --page-height: ${pageHeightCm}cm;
-              --header-height: ${paperMetrics.headerHeightCm}cm;
-              --footer-height: ${paperMetrics.footerHeightCm}cm;
-              --content-height: calc(${pageHeightCm}cm - ${paperMetrics.headerHeightCm + paperMetrics.footerHeightCm}cm);
-              --content-padding-top: ${paperMetrics.bodyPaddingTopCm}cm;
-              --content-padding-bottom: ${paperMetrics.bodyPaddingBottomCm}cm;
-              --content-margin-left: ${activeMargins.left}cm;
-              --content-margin-right: ${activeMargins.right}cm;
-              --line-spacing: ${paperMetrics.capacity.lineSpacing};
-              --font-size: ${paperMetrics.capacity.fontSizePt}pt;
-              --font-family: ${paperMetrics.capacity.fontFamily};
-              --font-weight: ${paperMetrics.capacity.fontWeight};
-              --word-spacing: ${paperMetrics.capacity.wordSpacingCss};
-              --letter-spacing: ${paperMetrics.capacity.letterSpacingCss};
+              --page-width: ${refLayout.widthCss};
+              --page-height: ${refLayout.heightCss};
+              --header-height: ${refLayout.headerHeightCss};
+              --footer-height: ${refLayout.footerHeightCss};
+              --content-height: ${refLayout.bodyHeightCss};
+              --content-padding-top: ${refLayout.paddingTopCss};
+              --content-padding-bottom: ${refLayout.paddingBottomCss};
+              --content-margin-left: ${refLayout.paddingLeftCss};
+              --content-margin-right: ${refLayout.paddingRightCss};
+              --line-spacing: ${refLayout.lineSpacing};
+              --font-size: ${refLayout.fontSizePt}pt;
+              --font-family: ${refLayout.fontFamily};
+              --font-weight: ${refLayout.fontWeight};
+              --word-spacing: ${refLayout.wordSpacingCss};
+              --letter-spacing: ${refLayout.letterSpacingCss};
             }
             .page-container.word-page-editor {
-              width: var(--page-width, ${pageWidthCm}cm) !important;
-              min-width: var(--page-width, ${pageWidthCm}cm) !important;
-              max-width: var(--page-width, ${pageWidthCm}cm) !important;
+              width: var(--page-width, ${refLayout.widthCss}) !important;
+              min-width: var(--page-width, ${refLayout.widthCss}) !important;
+              max-width: var(--page-width, ${refLayout.widthCss}) !important;
               height: auto !important;
-              min-height: var(--page-height, ${pageHeightCm}cm) !important;
+              min-height: var(--page-height, ${refLayout.heightCss}) !important;
               max-height: none !important;
               overflow: visible !important;
               box-sizing: border-box !important;
@@ -10182,8 +11883,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               padding: 2rem;
             }
             .editor-page {
-              width: var(--page-width-px, var(--page-width, ${pageWidthCm}cm));
-              min-height: var(--page-height-px, var(--page-height, ${pageHeightCm}cm));
+              width: var(--page-width, ${refLayout.widthCss});
+              min-height: var(--page-height, ${refLayout.heightCss});
               height: auto;
               max-height: none;
               overflow: visible;
@@ -10283,27 +11984,24 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               border-radius: 0 !important;
             }
             .page-container {
-              box-shadow: 0 16px 40px -8px rgba(15, 23, 42, 0.16), 0 0 1px 1px rgba(15, 23, 42, 0.08);
-              transition: box-shadow 0.25s ease, border-color 0.25s ease;
+              box-shadow: 0 16px 40px -8px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(203, 213, 225, 0.9);
+              transition: box-shadow 0.25s ease;
               border-radius: 6px;
-              border: 1px solid rgba(203, 213, 225, 0.9);
+              border: none !important;
               box-sizing: border-box !important;
               background-color: #ffffff;
             }
             .editor-page {
-              transition: box-shadow 0.2s ease, border-color 0.2s ease;
+              transition: box-shadow 0.2s ease;
             }
             .editor-container:not([data-view-mode="web"]) .editor-page:hover {
-              border-color: rgba(59, 130, 246, 0.55);
-              box-shadow: 0 22px 50px -8px rgba(37, 99, 235, 0.2), 0 0 0 1px rgba(59, 130, 246, 0.35);
+              box-shadow: 0 22px 50px -8px rgba(37, 99, 235, 0.2), 0 0 0 1px rgba(59, 130, 246, 0.55);
             }
             .page-container:hover {
-              box-shadow: 0 20px 48px -6px rgba(15, 23, 42, 0.2), 0 0 1px 1px rgba(15, 23, 42, 0.12);
-              border-color: rgba(148, 163, 184, 0.9);
+              box-shadow: 0 20px 48px -6px rgba(15, 23, 42, 0.2), 0 0 0 1px rgba(148, 163, 184, 0.9);
             }
             .page-container:focus-within {
-              box-shadow: 0 22px 52px -6px rgba(37, 99, 235, 0.18), 0 0 0 2px rgba(37, 99, 235, 0.35);
-              border-color: rgba(37, 99, 235, 0.8);
+              box-shadow: 0 22px 52px -6px rgba(37, 99, 235, 0.18), 0 0 0 2px rgba(37, 99, 235, 0.65);
             }
             .page-break {
               height: 0.2cm !important;
@@ -10401,6 +12099,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               </div>
             </div>
           )}
+            </div>
+          </div>
         </div>
 
         {/* Live Paragraph Drop Indicator when Dragging Inline/Float Image */}
@@ -10586,10 +12286,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           </div>
         )}
 
-        {/* Interactive Shape Selection Box, 8 Resize Handles, Rotation Handle & Flat Contextual Controls */}
+        {/* Interactive Shape Selection Box, 8 Resize Handles, Control-Point Handle, Rotation & Advanced Contextual Toolbar */}
         {activeShapeNode && activeShapeBox && !isReadMode && (
           <div
-            className="shape-selection-overlay no-print pointer-events-none absolute z-35 border-2 border-indigo-600 rounded-xs shadow-sm"
+            data-print-hide="true"
+            className={`shape-selection-overlay no-print pointer-events-none absolute z-35 border-2 rounded-xs shadow-sm transition-colors ${
+              isEditingShapeText ? 'border-emerald-500 border-dashed' : 'border-indigo-600'
+            }`}
             style={{
               top: `${activeShapeBox.top}px`,
               left: `${activeShapeBox.left}px`,
@@ -10614,18 +12317,22 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               />
             )}
 
-            {/* Contextual Flat Control Bar Above Shape */}
+            {/* Contextual Control Bar Above Shape (viewport-safe max-width & scrollable strip) */}
             <div
               dir="rtl"
-              onMouseDown={(e) => e.preventDefault()}
-              className="pointer-events-auto absolute -top-10 right-0 flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg shadow-lg px-1.5 py-1 whitespace-nowrap z-50"
+              data-print-hide="true"
+              onMouseDown={(e) => {
+                const t = e.target as HTMLElement;
+                if (!t.closest('input, select')) e.preventDefault();
+              }}
+              className="pointer-events-auto absolute -top-11 right-0 max-w-[min(560px,calc(100vw-24px))] overflow-x-auto scrollbar-none flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg shadow-lg px-1.5 py-1 whitespace-nowrap z-50"
             >
               <button
                 type="button"
                 onPointerDown={(e) =>
                   startShapeDragOrResize(e, activeShapeBox.isFree ? 'move-free' : 'move-flow', activeShapeNode)
                 }
-                className="flex items-center gap-1 px-1.5 h-6 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold cursor-grab active:cursor-grabbing touch-none"
+                className="flex items-center gap-1 px-1.5 h-6 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-bold cursor-grab active:cursor-grabbing touch-none shrink-0"
                 title="اسحب لتحريك الشكل أو مربع النص"
               >
                 <Move className="w-3 h-3" />
@@ -10636,7 +12343,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 <button
                   type="button"
                   onClick={() => activateShapeTextEditing(activeShapeNode)}
-                  className="flex items-center gap-1 px-1.5 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer"
+                  className="flex items-center gap-1 px-1.5 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold cursor-pointer shrink-0"
                   title="تحرير النص داخل الشكل"
                 >
                   <Type className="w-3 h-3" />
@@ -10644,32 +12351,92 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 </button>
               )}
 
-              <div className="w-px h-4 bg-slate-200 dark:bg-slate-700" />
-
-              {/* Quick Theme Color Swatches */}
-              {[
-                { id: 'blue', fill: '#eff6ff', stroke: '#2563eb', text: '#1e3a8a', label: 'أزرق' },
-                { id: 'emerald', fill: '#f0fdf4', stroke: '#16a34a', text: '#14532d', label: 'أخضر' },
-                { id: 'amber', fill: '#fffbeb', stroke: '#d97706', text: '#78350f', label: 'ذهبي' },
-                { id: 'rose', fill: '#fef2f2', stroke: '#dc2626', text: '#7f1d1d', label: 'أحمر' },
-                { id: 'slate', fill: '#f8fafc', stroke: '#334155', text: '#0f172a', label: 'رمادي' },
-              ].map((sw) => (
-                <button
-                  key={sw.id}
-                  type="button"
-                  onClick={() => handleStyleShapeColor(sw.fill, sw.stroke, sw.text)}
-                  className="w-4 h-4 rounded-sm border border-slate-300 hover:scale-110 transition-transform cursor-pointer"
-                  style={{ backgroundColor: sw.stroke }}
-                  title={`تطبيق لون ${sw.label}`}
+              {/* Width x Height Direct Inputs */}
+              <div className="flex items-center gap-0.5 px-1 h-6 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 shrink-0" title="تحديد العرض والارتفاع بالبكسل">
+                <span className="text-[9px] text-slate-400 font-bold">ع</span>
+                <input
+                  type="number"
+                  min={48}
+                  max={820}
+                  value={shapeWidthInput}
+                  onChange={(e) => setShapeWidthInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const v = parseInt(shapeWidthInput, 10);
+                      if (Number.isFinite(v)) handleUpdateShapeDimensions(v, undefined);
+                    }
+                  }}
+                  onBlur={() => {
+                    const v = parseInt(shapeWidthInput, 10);
+                    if (Number.isFinite(v) && v !== activeShapeBox.naturalWidthPx) {
+                      handleUpdateShapeDimensions(v, undefined);
+                    }
+                  }}
+                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="عرض الشكل بالبكسل"
                 />
-              ))}
+                <span className="text-slate-300">×</span>
+                <span className="text-[9px] text-slate-400 font-bold">ط</span>
+                <input
+                  type="number"
+                  min={16}
+                  max={1050}
+                  value={shapeHeightInput}
+                  onChange={(e) => setShapeHeightInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const v = parseInt(shapeHeightInput, 10);
+                      if (Number.isFinite(v)) handleUpdateShapeDimensions(undefined, v);
+                    }
+                  }}
+                  onBlur={() => {
+                    const v = parseInt(shapeHeightInput, 10);
+                    if (Number.isFinite(v) && v !== activeShapeBox.naturalHeightPx) {
+                      handleUpdateShapeDimensions(undefined, v);
+                    }
+                  }}
+                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="ارتفاع الشكل بالبكسل"
+                />
+              </div>
 
-              <div className="w-px h-4 bg-slate-200 dark:bg-slate-700" />
+              {/* Aspect Lock Toggle */}
+              <button
+                type="button"
+                onClick={handleToggleShapeAspectLock}
+                className={`flex items-center gap-0.5 px-1.5 h-6 rounded text-[10px] font-bold cursor-pointer shrink-0 border ${
+                  activeShapeBox.aspectLocked
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                    : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                }`}
+                title={activeShapeBox.aspectLocked ? 'النسبة مقفلة للحفاظ على تماثل الشكل (اضغط للتمدد الحر)' : 'تمدد حر (اضغط لقفل التناسب الهندسي)'}
+              >
+                {activeShapeBox.aspectLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+
+              {/* Toggle Expanded Fill/Stroke/Text Style Popover */}
+              <button
+                type="button"
+                onClick={() => setShowShapeStylePanel((prev) => !prev)}
+                className={`flex items-center gap-1 px-1.5 h-6 rounded text-[10px] font-bold cursor-pointer shrink-0 border ${
+                  showShapeStylePanel
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                }`}
+                title="تخصيص التعبئة والحدود ولون ومحاذاة النص"
+              >
+                <Palette className="w-3 h-3" />
+                <span>نمط</span>
+              </button>
+
+              <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
 
               <button
                 type="button"
                 onClick={() => handleAlignShape('right')}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                 title="محاذاة لليمين"
               >
                 <AlignRight className="w-3.5 h-3.5" />
@@ -10677,7 +12444,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => handleAlignShape('center')}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                 title="توسيط"
               >
                 <AlignCenter className="w-3.5 h-3.5" />
@@ -10685,18 +12452,40 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => handleAlignShape('left')}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                 title="محاذاة لليسار"
               >
                 <AlignLeft className="w-3.5 h-3.5" />
               </button>
 
-              <div className="w-px h-4 bg-slate-200 dark:bg-slate-700" />
+              <button
+                type="button"
+                onClick={handleCenterShapeInA4}
+                className="flex items-center gap-1 px-1.5 h-6 rounded bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold cursor-pointer shrink-0"
+                title="توسيط الشكل داخل صفحة A4 (210mm × 297mm)"
+              >
+                <AlignCenter className="w-3 h-3" />
+                <span>توسيط في A4</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleRotateShape(0)}
+                className={`flex items-center gap-0.5 px-1.5 h-6 rounded text-[10px] font-mono font-bold cursor-pointer shrink-0 border ${
+                  activeShapeBox.rotationDeg !== 0
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                    : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'
+                }`}
+                title="إعادة ضبط التدوير (0°)"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>{activeShapeBox.rotationDeg === 0 ? '0°' : `${activeShapeBox.rotationDeg}°`}</span>
+              </button>
 
               <button
                 type="button"
                 onClick={() => handleWrapShape(activeShapeBox.isFree ? 'inline' : 'in-front')}
-                className={`px-1.5 h-6 rounded text-[10px] font-semibold cursor-pointer ${
+                className={`px-1.5 h-6 rounded text-[10px] font-semibold cursor-pointer shrink-0 ${
                   activeShapeBox.isFree
                     ? 'bg-amber-100 text-amber-900 border border-amber-300'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -10706,22 +12495,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 {activeShapeBox.isFree ? 'حر' : 'ضمن السطر'}
               </button>
 
-              {activeShapeBox.rotationDeg !== 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleRotateShape(0)}
-                  className="flex items-center gap-0.5 px-1.5 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-mono font-bold cursor-pointer"
-                  title="إعادة التدوير إلى 0°"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>{activeShapeBox.rotationDeg}°</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 onClick={() => handleMoveShape('up')}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                 title="تحريك للأعلى"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
@@ -10729,7 +12506,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => handleMoveShape('down')}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                 title="تحريك للأسفل"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
@@ -10737,20 +12514,179 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
               <button
                 type="button"
+                onClick={handleDuplicateShape}
+                className="p-1 rounded hover:bg-indigo-50 text-indigo-700 cursor-pointer shrink-0"
+                title="تكرار الشكل"
+              >
+                <Copy className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
                 onClick={handleDeleteShape}
-                className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                className="p-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer shrink-0"
                 title="حذف الشكل"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             </div>
 
+            {/* Advanced Fill / Border / Internal RTL Text Styling Sub-Popover */}
+            {showShapeStylePanel && (
+              <div
+                dir="rtl"
+                data-print-hide="true"
+                onMouseDown={(e) => {
+                  const t = e.target as HTMLElement;
+                  if (!t.closest('input, select')) e.preventDefault();
+                }}
+                className="pointer-events-auto absolute -top-[184px] right-0 w-[min(320px,calc(100vw-24px))] bg-white dark:bg-slate-900 border-2 border-indigo-200 dark:border-slate-700 rounded-xl shadow-2xl p-2.5 space-y-2 text-[11px] z-[60]"
+              >
+                <div className="flex items-center justify-between border-b border-slate-100 pb-1 font-bold text-slate-800 dark:text-slate-100">
+                  <span>تخصيص أنماط الشكل والخط</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowShapeStylePanel(false)}
+                    className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Preset & Gradient Fills */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-bold text-slate-500 shrink-0">التعبئة:</span>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {[
+                      { id: 'trans', fill: 'transparent', stroke: activeShapeBox.strokeColor, text: activeShapeBox.textColor, label: 'شفاف' },
+                      { id: 'blue', fill: '#eff6ff', stroke: '#2563eb', text: '#1e3a8a', label: 'أزرق' },
+                      { id: 'emerald', fill: '#ecfdf5', stroke: '#047857', text: '#064e3b', label: 'أخضر' },
+                      { id: 'amber', fill: '#fffbeb', stroke: '#b45309', text: '#78350f', label: 'ذهبي' },
+                      { id: 'rose', fill: '#fff1f2', stroke: '#be123c', text: '#881337', label: 'قرمزي' },
+                      { id: 'grad-sky', fill: 'linear-gradient(135deg,#eff6ff 0%,#dbeafe 100%)', stroke: '#1d4ed8', text: '#1e3a8a', label: 'تدرج سماوي' },
+                      { id: 'grad-gold', fill: 'linear-gradient(135deg,#fffdf7 0%,#fef3c7 100%)', stroke: '#b45309', text: '#451a03', label: 'تدرج ذهبي' },
+                    ].map((sw) => (
+                      <button
+                        key={sw.id}
+                        type="button"
+                        onClick={() => handleStyleShapeColor(sw.fill, sw.stroke, sw.text)}
+                        className="w-5 h-5 rounded border border-slate-300 cursor-pointer flex items-center justify-center text-[9px] font-bold"
+                        style={{
+                          background: sw.fill === 'transparent' ? '#ffffff' : sw.fill,
+                        }}
+                        title={sw.label}
+                      >
+                        {sw.fill === 'transparent' ? '✕' : ''}
+                      </button>
+                    ))}
+                    <label className="w-5 h-5 rounded border border-slate-300 overflow-hidden cursor-pointer" title="لون تعبئة مخصص">
+                      <input
+                        type="color"
+                        value={activeShapeBox.fillColor.startsWith('#') ? activeShapeBox.fillColor : '#eff6ff'}
+                        onChange={(e) => handleStyleShapeAdvanced({ fill: e.target.value })}
+                        className="w-6 h-6 -m-0.5 cursor-pointer border-0 p-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Border Width, Style & Color */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[10px] font-bold text-slate-500 shrink-0">الحدود:</span>
+                  <div className="flex items-center gap-1">
+                    <label className="w-5 h-5 rounded border border-slate-300 overflow-hidden cursor-pointer" title="لون الحدود">
+                      <input
+                        type="color"
+                        value={activeShapeBox.strokeColor.startsWith('#') ? activeShapeBox.strokeColor : '#2563eb'}
+                        onChange={(e) => handleStyleShapeAdvanced({ stroke: e.target.value })}
+                        className="w-6 h-6 -m-0.5 cursor-pointer border-0 p-0"
+                      />
+                    </label>
+                    {[1, 2, 3, 5].map((w) => (
+                      <button
+                        key={`sw-${w}`}
+                        type="button"
+                        onClick={() => handleStyleShapeAdvanced({ strokeWidth: w })}
+                        className={`px-1.5 h-5 rounded text-[10px] font-bold border cursor-pointer ${
+                          Math.round(activeShapeBox.strokeWidth) === w
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {w}px
+                      </button>
+                    ))}
+                    {(['solid', 'dashed', 'double'] as const).map((st) => (
+                      <button
+                        key={`st-${st}`}
+                        type="button"
+                        onClick={() => handleStyleShapeAdvanced({ strokeStyle: st })}
+                        className={`px-1.5 h-5 rounded text-[10px] font-bold border cursor-pointer ${
+                          activeShapeBox.strokeStyle === st
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {st === 'solid' ? 'متصل' : st === 'dashed' ? 'متقطع' : 'مزدوج'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Inner RTL Text Color & Alignment */}
+                {activeShapeBox.hasText && (
+                  <div className="flex items-center justify-between gap-1.5 border-t border-slate-100 pt-1.5">
+                    <span className="text-[10px] font-bold text-slate-500 shrink-0">النص الداخلي:</span>
+                    <div className="flex items-center gap-1">
+                      <label className="w-5 h-5 rounded border border-slate-300 overflow-hidden cursor-pointer" title="لون النص الداخلي">
+                        <input
+                          type="color"
+                          value={activeShapeBox.textColor.startsWith('#') ? activeShapeBox.textColor : '#0f172a'}
+                          onChange={(e) => handleStyleShapeAdvanced({ textColor: e.target.value })}
+                          className="w-6 h-6 -m-0.5 cursor-pointer border-0 p-0"
+                        />
+                      </label>
+                      {(['right', 'center', 'left'] as const).map((al) => (
+                        <button
+                          key={`ta-${al}`}
+                          type="button"
+                          onClick={() => handleStyleShapeAdvanced({ textAlign: al })}
+                          className={`px-1.5 h-5 rounded text-[10px] font-bold border cursor-pointer ${
+                            activeShapeBox.textAlign === al
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-slate-50 text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {al === 'right' ? 'يمين' : al === 'center' ? 'وسط' : 'يسار'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Interactive Vertex / Control-Point Handle (Curves, Elbows, Angles, Polygons, Stars, Arrows) */}
+            {activeShapeBox.ctrlHandle && (
+              <div
+                data-print-hide="true"
+                onPointerDown={(e) => startShapeDragOrResize(e, 'ctrl', activeShapeNode)}
+                style={{
+                  left: `${activeShapeBox.ctrlHandle.leftPct}%`,
+                  top: `${activeShapeBox.ctrlHandle.topPct}%`,
+                }}
+                className="shape-resize-handle pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-amber-400 border-2 border-white shadow-[0_0_0_1.5px_#d97706] cursor-move touch-none z-50 hover:scale-125 transition-transform"
+                title={activeShapeBox.ctrlHandle.label}
+              />
+            )}
+
             {/* 8 Edge & Corner Resize Handles */}
             {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((handle) => (
               <div
                 key={`shape-handle-${handle}`}
+                data-print-hide="true"
                 onPointerDown={(e) => startShapeDragOrResize(e, 'resize', activeShapeNode, handle)}
-                className={`pointer-events-auto absolute w-3 h-3 bg-white border-2 border-indigo-600 rounded-sm shadow-md touch-none z-40 ${
+                className={`shape-resize-handle pointer-events-auto absolute w-3 h-3 bg-white border-2 border-indigo-600 rounded-sm shadow-md touch-none z-40 ${
                   handle === 'nw'
                     ? '-top-1.5 -left-1.5 cursor-nwse-resize'
                     : handle === 'ne'
@@ -10772,7 +12708,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             ))}
 
             {/* Bottom-Center Rotation Stem & Interactive Handle */}
-            <div className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 flex flex-col items-center z-40">
+            <div data-print-hide="true" className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 flex flex-col items-center z-40">
               <div className="w-px h-3 bg-indigo-500" />
               <button
                 type="button"
@@ -10852,6 +12788,19 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             title="دمج كافة الكلمات العربية المقطّعة وإزالة المحارف الخفية وضبط تباعد الحروف على 0px عبر المستند بالكامل"
           >
             <span>إصلاح كافة الكلمات المقطّعة في المستند</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSpellMenu((prev) => ({ ...prev, show: false }));
+              openPdfArabicReviewModal('document', '', '', activeFocusedPageIdxRef.current);
+            }}
+            className="w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold transition text-center cursor-pointer border bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200 flex items-center justify-center gap-1.5"
+            title="تشغيل تطبيع نصوص PDF العربية وفتح قائمة مراجعة الفروقات للأسماء والألقاب"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>تطبيع نصوص PDF (قائمة الفروقات)</span>
           </button>
 
           <div className="pt-1.5 border-t border-slate-100 flex items-center gap-1.5">
@@ -11011,6 +12960,307 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           </div>
         </div>
       )}
+
+      {/* Interactive PDF Arabic Normalization & Proper Name Diff Review Modal (قائمة مراجعة الفروقات) */}
+      {pdfReviewModal.isOpen && pdfReviewModal.analysis && (() => {
+        const analysis = pdfReviewModal.analysis;
+        const previewData = buildFinalNormalizedPdfTextAndHtml(analysis, pdfReviewModal.diffItems);
+        const nameItems = pdfReviewModal.diffItems.filter((item) => item.category === 'name_title');
+        const safeItems = pdfReviewModal.diffItems.filter((item) => item.category === 'safe_normalization');
+        const approvedNameCount = nameItems.filter((i) => i.approved).length;
+        const approvedSafeCount = safeItems.filter((i) => i.approved).length;
+
+        return (
+          <div
+            className="fixed inset-0 z-[99980] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 animate-in fade-in"
+            dir="rtl"
+            data-print-hide="true"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) {
+                setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
+              }
+            }}
+          >
+            <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-2xl shadow-2xl w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden text-right">
+              {/* Header */}
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900 flex items-center justify-between gap-3 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                    <FileText className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                      قائمة مراجعة الفروقات وتطبيع نص PDF العربي
+                    </h3>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                      يُطبَّق الإدراج عند موضع المؤشر في خطوة تراجع (Undo) واحدة مع الحفاظ على RTL و letter-spacing: 0px
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPdfReviewModal((prev) => ({ ...prev, isOpen: false }))}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="إغلاق نافذة المراجعة"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Stats & Quick Actions Bar */}
+              <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 text-[11px] shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                    التطبيع الآمن: {approvedSafeCount} / {safeItems.length}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-300 font-bold">
+                    أسماء الأعلام والألقاب للمراجعة: {approvedNameCount} / {nameItems.length}
+                  </span>
+                  {analysis.stats.paragraphsSplit > 0 && (
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                      فصل فقرات: +{analysis.stats.paragraphsSplit}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPdfReviewModal((prev) => ({
+                        ...prev,
+                        diffItems: prev.diffItems.map((d) => ({
+                          ...d,
+                          approved: d.category === 'safe_normalization',
+                        })),
+                      }))
+                    }
+                    className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold transition cursor-pointer border border-slate-200"
+                  >
+                    الآمن فقط
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPdfReviewModal((prev) => ({
+                        ...prev,
+                        diffItems: prev.diffItems.map((d) => ({ ...d, approved: true })),
+                      }))
+                    }
+                    className="px-2 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold transition cursor-pointer border border-emerald-200"
+                  >
+                    تحديد الكل
+                  </button>
+                  {nameItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPdfReviewModal((prev) => ({
+                          ...prev,
+                          diffItems: prev.diffItems.map((d) =>
+                            d.category === 'name_title' ? { ...d, approved: false } : d
+                          ),
+                        }))
+                      }
+                      className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold transition cursor-pointer border border-amber-200"
+                    >
+                      إلغاء تحديد الأسماء
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Scrollable Diff Sections & Live Preview */}
+              <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-4">
+                {pdfReviewModal.diffItems.length === 0 && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 font-semibold">
+                    تم تنظيف النص وضبط خصائص العرض RTL بدون الحاجة إلى تعديلات إضافية على أسماء الأعلام.
+                  </div>
+                )}
+
+                {/* Sensitive Proper Names & Titles (NEVER auto-replaced) */}
+                {nameItems.length > 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50/70 dark:bg-amber-950/20 p-3 space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <div>
+                        <h4 className="text-xs font-extrabold text-amber-950 dark:text-amber-200">
+                          أسماء الأعلام والألقاب والألفاظ الحساسة (لا تُستبدل تلقائياً دون موافقتك)
+                        </h4>
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          فعّل المربع بجانب أي اسم أو عدّل البديل المقترح يدوياً قبل التثبيت النهائي:
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {nameItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`rounded-lg border p-2.5 transition ${
+                            item.approved
+                              ? 'bg-white border-amber-400 shadow-xs'
+                              : 'bg-white/75 border-amber-200/80'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label className="flex items-center gap-2 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={item.approved}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setPdfReviewModal((prev) => ({
+                                    ...prev,
+                                    diffItems: prev.diffItems.map((d) =>
+                                      d.id === item.id ? { ...d, approved: checked } : d
+                                    ),
+                                  }));
+                                }}
+                                className="w-4 h-4 accent-amber-600 rounded cursor-pointer"
+                              />
+                              <span className="text-xs font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200 line-through decoration-rose-400">
+                                {item.original}
+                              </span>
+                              <span className="text-slate-400 text-xs">←</span>
+                              <input
+                                type="text"
+                                value={item.replacement}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setPdfReviewModal((prev) => ({
+                                    ...prev,
+                                    diffItems: prev.diffItems.map((d) =>
+                                      d.id === item.id ? { ...d, replacement: val, approved: true } : d
+                                    ),
+                                  }));
+                                }}
+                                dir="rtl"
+                                className="text-xs font-extrabold text-emerald-900 bg-emerald-50/70 border border-emerald-300 rounded px-2 py-0.5 w-28 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                                title="يمكنك تعديل الاسم المعتمد مباشرة"
+                              />
+                            </label>
+                            <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">
+                              التكرار: {item.count}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 text-[11px] text-slate-600 flex flex-col gap-0.5">
+                            <span className="font-semibold text-amber-900">{item.reason}</span>
+                            <span className="text-slate-500 bg-slate-50 px-2 py-1 rounded border border-slate-100 truncate">
+                              السياق: {item.contextSnippet}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Safe Deterministic PDF Normalizations */}
+                {safeItems.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
+                    <h4 className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      تعديلات التطبيع التلقائي الآمن (الكشيدة، التشكيل الشارد، تجميع الحروف المقطّعة، الأقواس والفقرات)
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto pr-0.5">
+                      {safeItems.map((item) => (
+                        <label
+                          key={item.id}
+                          className={`rounded-lg border p-2 flex items-start gap-2 cursor-pointer transition ${
+                            item.approved
+                              ? 'bg-white border-emerald-200 shadow-2xs'
+                              : 'bg-slate-100/80 border-slate-200 opacity-70'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={item.approved}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setPdfReviewModal((prev) => ({
+                                ...prev,
+                                diffItems: prev.diffItems.map((d) =>
+                                  d.id === item.id ? { ...d, approved: checked } : d
+                                ),
+                              }));
+                            }}
+                            className="mt-0.5 w-3.5 h-3.5 accent-emerald-600 rounded shrink-0 cursor-pointer"
+                          />
+                          <div className="min-w-0 flex-1 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-1 font-bold">
+                              <span className="text-rose-700 bg-rose-50 px-1 rounded truncate max-w-[115px]" title={item.original}>
+                                {item.original}
+                              </span>
+                              <span className="text-slate-400">←</span>
+                              <span className="text-emerald-800 bg-emerald-50 px-1 rounded truncate max-w-[125px]" title={item.replacement}>
+                                {item.replacement}
+                              </span>
+                              <span className="text-[10px] text-slate-400 mr-auto">({item.count})</span>
+                            </div>
+                            <div className="text-[10.5px] text-slate-600 mt-0.5 line-clamp-1">{item.reason}</div>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Live RTL Preview */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-3">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200">
+                      معاينة النص النهائي قبل التثبيت (RTL • unicode-bidi: plaintext • letter-spacing: 0px)
+                    </span>
+                    <span className="text-[10.5px] text-slate-500">
+                      {previewData.text.split('\n').filter(Boolean).length} فقرة
+                    </span>
+                  </div>
+                  <div
+                    dir="rtl"
+                    style={{ direction: 'rtl', unicodeBidi: 'plaintext', letterSpacing: '0px' }}
+                    className="max-h-44 overflow-y-auto rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 text-xs leading-relaxed text-slate-900 dark:text-slate-100 whitespace-pre-wrap select-text"
+                  >
+                    {previewData.text}
+                  </div>
+                </div>
+              </div>
+
+              {/* Footer Actions */}
+              <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCommitPdfDiffReview(false)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {pdfReviewModal.mode === 'document'
+                        ? 'اعتماد وتطبيق على المستند'
+                        : 'اعتماد وإدراج عند المؤشر'}
+                    </span>
+                  </button>
+                  {pdfReviewModal.mode === 'paste' && (
+                    <button
+                      type="button"
+                      onClick={() => handleCommitPdfDiffReview(true)}
+                      className="px-3 py-2 rounded-xl bg-slate-200/80 hover:bg-slate-300 text-slate-800 text-xs font-bold transition cursor-pointer"
+                    >
+                      إدراج الأصلي بدون تعديل
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPdfReviewModal((prev) => ({ ...prev, isOpen: false }))}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold transition cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Interactive Horizontal and Vertical Scrollbars matching the attached screenshot */}
       <WorkspaceScrollbars workspaceRef={workspaceRef} showRuler={docState.showRuler} />

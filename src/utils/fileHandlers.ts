@@ -46,6 +46,8 @@ import {
   resolveWordEffectiveHeaderFooter,
   buildUnifiedWordPdfOptions,
   buildUnifiedWordContentCss,
+  buildReferenceA4LayoutSpec,
+  CSS_PX_PER_MM,
   computePageNumberMap,
   formatPageNumberLabel,
   ensureDocumentFontsLoaded,
@@ -53,7 +55,10 @@ import {
   enforcePdfExportRtlAndAlignment,
   sanitizeWordHtmlForExportAndPreview,
   PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS,
-  transformPdfCloneListsToExplicitRtlMarkers
+  PDF_MATERIALIZED_LIST_MARKERS_CSS,
+  transformPdfCloneListsToExplicitRtlMarkers,
+  materializeListNumbersForPdf,
+  PDF_TEXT_PAGE_QUALITY
 } from './paperDimensions';
 import { extractRichPdfImportResult } from './pdfTextExtractor';
 import { extractRichDocxImport } from './docxImporter';
@@ -1682,18 +1687,26 @@ function htmlToDocxElements(html: string, doc: WordDocumentState): (Paragraph | 
       if (el.classList.contains('word-shape-wrapper') || el.hasAttribute('data-editor-shape')) {
         const textBoxEl = (el.querySelector('.word-shape-text') as HTMLElement | null) || el;
         const shapeTextRuns = parseInlineRuns(textBoxEl, { rightToLeft: resolveParagraphRtl(textBoxEl) });
-        const fillHex = rgbOrNameToHex(el.style.backgroundColor || el.getAttribute('data-fill-color') || '') || 'F8FAFC';
-        const strokeHex = rgbOrNameToHex(el.style.borderColor || el.getAttribute('data-stroke-color') || '') || '2563EB';
+        const rawFill = el.getAttribute('data-shape-fill') || el.style.backgroundColor || el.getAttribute('data-fill-color') || '';
+        const fillHex = rawFill === 'transparent' ? 'FFFFFF' : rgbOrNameToHex(rawFill) || 'F8FAFC';
+        const strokeHex = rgbOrNameToHex(el.getAttribute('data-shape-stroke') || el.style.borderColor || el.getAttribute('data-stroke-color') || '') || '2563EB';
+        const strokeStyleAttr = el.getAttribute('data-shape-stroke-style');
+        const docxBorderStyle =
+          strokeStyleAttr === 'dashed'
+            ? BorderStyle.DASHED
+            : strokeStyleAttr === 'double'
+            ? BorderStyle.DOUBLE
+            : BorderStyle.SINGLE;
         elements.push(new Paragraph({
           children: shapeTextRuns.length > 0 ? shapeTextRuns : [new TextRun({ text: ' ' })],
           alignment: AlignmentType.CENTER,
           bidirectional: resolveParagraphRtl(textBoxEl),
           shading: { fill: fillHex, type: ShadingType.SOLID, color: 'auto' },
           border: {
-            top: { style: BorderStyle.SINGLE, size: 8, color: strokeHex },
-            bottom: { style: BorderStyle.SINGLE, size: 8, color: strokeHex },
-            left: { style: BorderStyle.SINGLE, size: 8, color: strokeHex },
-            right: { style: BorderStyle.SINGLE, size: 8, color: strokeHex },
+            top: { style: docxBorderStyle, size: 8, color: strokeHex },
+            bottom: { style: docxBorderStyle, size: 8, color: strokeHex },
+            left: { style: docxBorderStyle, size: 8, color: strokeHex },
+            right: { style: docxBorderStyle, size: 8, color: strokeHex },
           },
           spacing: { before: 120, after: 120, line: Math.round((doc.lineSpacing || 1.5) * 240) },
         }));
@@ -3670,7 +3683,7 @@ function isTransparentCssColor(color: string): boolean {
 }
 
 const PDF_REMOVED_UI_SELECTOR =
-  '.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]';
+  '.no-print, .ui-floating-tools, .resize-handle, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"], [data-print-hide="true"], [data-shape-gallery-portal="true"]';
 
 function isInsideRemovedUiWithinRoot(el: HTMLElement, root: HTMLElement): boolean {
   let cur: HTMLElement | null = el;
@@ -3706,6 +3719,7 @@ function captureJustifiedWordSnapshots(
       ) ||
       blk.closest('style, svg, [data-protected="true"], [data-word-image-wrapper], [data-word-shape], .word-shape-wrapper') ||
       blk.hasAttribute('data-pdf-list-marker') ||
+      blk.hasAttribute('data-pdf-marker') ||
       blk.hasAttribute('data-page-lines-layer') ||
       blk.hasAttribute('data-page-background-layer')
     ) {
@@ -3754,7 +3768,7 @@ function captureJustifiedWordSnapshots(
     while ((node = walker.nextNode())) {
       const txtNode = node as Text;
       const parentEl = txtNode.parentElement;
-      if (!parentEl || parentEl.closest('[data-pdf-list-marker], script, style, svg')) continue;
+      if (!parentEl || parentEl.closest('[data-pdf-list-marker], [data-pdf-marker], script, style, svg')) continue;
       const value = txtNode.nodeValue || '';
       if (!value || !/\S/.test(value)) continue;
 
@@ -3852,8 +3866,8 @@ function applyJustifiedWordSnapshotsToClone(
     const blk = candidates[snap.index];
     if (!blk) return;
 
-    // Preserve any explicit list marker created by transformPdfCloneListsToExplicitRtlMarkers
-    const preservedMarkers = Array.from(blk.querySelectorAll(':scope > [data-pdf-list-marker]'));
+    // Preserve any explicit list marker created by materializeListNumbersForPdf or transformPdfCloneListsToExplicitRtlMarkers
+    const preservedMarkers = Array.from(blk.querySelectorAll(':scope > [data-pdf-list-marker], :scope > [data-pdf-marker]'));
 
     while (blk.firstChild) {
       blk.removeChild(blk.firstChild);
@@ -3861,7 +3875,7 @@ function applyJustifiedWordSnapshotsToClone(
 
     blk.setAttribute('data-pdf-word-locked', 'true');
     blk.style.setProperty('position', 'relative', 'important');
-    blk.style.setProperty('display', blk.tagName === 'LI' ? 'list-item' : 'block', 'important');
+    blk.style.setProperty('display', blk.tagName === 'LI' && !blk.hasAttribute('data-pdf-materialized-item') ? 'list-item' : 'block', 'important');
     blk.style.setProperty('width', `${snap.width.toFixed(2)}px`, 'important');
     blk.style.setProperty('height', `${snap.height.toFixed(2)}px`, 'important');
     blk.style.setProperty('min-height', `${snap.height.toFixed(2)}px`, 'important');
@@ -4032,11 +4046,14 @@ export async function renderDomElementToCanvas(
       clone.style.height = `${height}px`;
     }
 
-    clone.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((el) => {
+    clone.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"], [data-print-hide="true"], [data-shape-gallery-portal="true"]').forEach((el) => {
       el.remove();
     });
     clone.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((el) => {
       el.remove();
+    });
+    clone.querySelectorAll('[data-editing-shape-text]').forEach((el) => {
+      el.removeAttribute('data-editing-shape-text');
     });
     clone.querySelectorAll('svg').forEach((svgEl) => {
       if (!svgEl.getAttribute('xmlns')) {
@@ -4045,9 +4062,12 @@ export async function renderDomElementToCanvas(
     });
 
     if (!preservePreviewLayout) {
-      // Blink natively renders RTL ::marker lists identically to PrintPreviewModal — keep native markers in SVG foreignObject
       lockCloneRtlAndAlign(clone, false);
     }
+    // Always materialize list numbers/bullets on the cloned export DOM (never touching live editor)
+    // so SVG foreignObject / PDF rasterizers render real Arabic-Indic <span data-pdf-marker="true"> numbers
+    // instead of relying on CSS ::marker which can vanish or clip in export.
+    materializeListNumbersForPdf(clone, elementDir);
 
     // Extract non-SVG <style> tags from the clone into the SVG CDATA <style> block
     // so XMLSerializer never escapes CSS combinators ('>' -> '&gt;') inside <foreignObject>.
@@ -4095,13 +4115,25 @@ export async function renderDomElementToCanvas(
     const safeCssText = `
       *, *::before, *::after { box-sizing: border-box; }
       [dir="auto"] { unicode-bidi: isolate !important; }
-      .print-worksheet-content p, .print-worksheet-content li,
-      .preview-word-content p, .preview-word-content li,
-      .pdf-preview-word-content p, .pdf-preview-word-content li,
-      .pdf-word-content p, .pdf-word-content li {
-        unicode-bidi: isolate !important;
+      [style*="unicode-bidi: plaintext"], [style*="unicode-bidi:plaintext"], .word-shape-text {
+        unicode-bidi: plaintext !important;
       }
-      [dir="rtl"], [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
+      .word-shape-wrapper {
+        transform-origin: center center;
+        break-inside: avoid !important;
+        page-break-inside: avoid !important;
+      }
+      .spellcheck-error, [data-spellcheck-error="true"], .arabic-spell-error, .grammar-error {
+        text-decoration: none !important;
+        border-bottom: none !important;
+        background: transparent !important;
+      }
+      [data-word-caret="1"], [data-print-margin-guide="true"], [data-preview-guide="true"],
+      .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle {
+        display: none !important;
+      }
+      [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-marker]):not([data-pdf-list-marker]),
+      [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
       .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
       .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"],
       [dir="rtl"] [data-line-fit], [data-line-fit][dir="rtl"] {
@@ -4149,6 +4181,7 @@ export async function renderDomElementToCanvas(
       ${inlineFontCss}
       ${extraDocCss}
       ${extractedCloneStyles.join('\n')}
+      ${PDF_MATERIALIZED_LIST_MARKERS_CSS}
     `.replace(/\]\]>/g, ']]&gt;');
 
     const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style type="text/css"><![CDATA[${safeCssText}]]></style><foreignObject x="0" y="0" width="${width}" height="${height}">${cleanSerialized}</foreignObject></svg>`;
@@ -4266,11 +4299,12 @@ export async function renderDomElementToCanvas(
         clonedEl.style.direction = elementDir;
         clonedEl.style.unicodeBidi = 'isolate';
         clonedEl.setAttribute('dir', elementDir);
-        clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
+        clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"], [data-print-hide="true"], [data-shape-gallery-portal="true"]').forEach((n) => n.remove());
         clonedEl.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((n) => n.remove());
 
         // Lock whole-word coordinates BEFORE list-marker/style overrides mutate block widths
-        lockCloneRtlAndAlign(clonedEl, true);
+        lockCloneRtlAndAlign(clonedEl, false);
+        materializeListNumbersForPdf(clonedEl, elementDir);
         applyJustifiedWordSnapshotsToClone(clonedEl, justifiedWordSnapshots);
 
         if (elementDir === 'rtl') {
@@ -4281,6 +4315,7 @@ export async function renderDomElementToCanvas(
             .forEach((blk) => {
               if (
                 blk.hasAttribute('data-pdf-list-marker') ||
+                blk.hasAttribute('data-pdf-marker') ||
                 blk.hasAttribute('data-pdf-word-locked') ||
                 blk.hasAttribute('data-pdf-locked-word') ||
                 blk.closest('[data-pdf-word-locked="true"]') ||
@@ -4348,7 +4383,7 @@ export async function renderDomElementToCanvas(
           -webkit-font-smoothing: antialiased;
         }
         [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
-        [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-list-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
+        [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-list-marker]):not([data-pdf-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
         [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
         .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
         .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"] {
@@ -4416,6 +4451,7 @@ export async function renderDomElementToCanvas(
           text-rendering: auto !important;
         }
         ${PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS}
+        ${PDF_MATERIALIZED_LIST_MARKERS_CSS}
       `;
       clonedDoc.head?.appendChild(fixStyle);
     },
@@ -4423,100 +4459,32 @@ export async function renderDomElementToCanvas(
 }
 
 export async function exportWordAsJpg(doc: WordDocumentState, customName?: string) {
-  const host = document.createElement('div');
-  host.style.position = 'fixed';
-  host.style.left = '-10000px';
-  host.style.top = '0';
-  host.style.width = '800px';
-  host.style.pointerEvents = 'none';
-  host.style.zIndex = '-10';
-
-  const resolvedBg = resolvePageBackground(doc);
-  const container = document.createElement('div');
-  container.style.position = 'relative';
-  container.style.overflow = 'hidden';
-  container.style.width = '800px';
-  container.style.backgroundColor = resolvedBg.baseColor;
-  container.style.padding = '40px';
-  container.style.direction = doc.direction || 'rtl';
-  container.style.fontFamily = resolveFontStack(doc.fontFamily, 'word');
-  container.style.fontSize = `${doc.fontSize || 14}pt`;
-  container.style.lineHeight = `${doc.lineSpacing || 1.6}`;
-  container.style.color = doc.textColor || '#000000';
-  container.style.textAlign = doc.textAlign || 'right';
-  container.style.wordSpacing = `${doc.wordSpacing ?? 0}pt`;
-  const bgLayerHtml = buildPageBackgroundLayerHtml(doc);
-  container.innerHTML = `${bgLayerHtml}<div class="pdf-word-content" dir="${doc.direction || 'rtl'}" style="position: relative; z-index: 2;">${normalizeHtmlFontFamilies(doc.contentHtml || '')}</div>`;
-  host.appendChild(container);
-  document.body.appendChild(host);
-
   try {
-    const fontNames = [doc.fontFamily, ...extractFontNamesFromHtml(doc.contentHtml)];
-    await waitForDocumentFontsReady(1500, fontNames);
-    const measuredHeight = Math.max(200, container.scrollHeight || container.offsetHeight || 1123);
-    const canvas = await renderDomElementToCanvas(container, {
-      width: 800,
-      height: measuredHeight,
-      scale: 2,
-      backgroundColor: resolvedBg.baseColor,
-      fontNames,
-    });
+    const captured = await captureUnifiedWordA4PageCanvases(doc);
+    if (captured.length === 0) return;
+    const canvas = captured[0].canvas;
     const blob = await canvasToBlobAsync(canvas, 'image/jpeg', 0.95);
     if (blob) {
-      const rawTitle = (customName || doc.title).replace(/\.(docx|doc|pdf|jpg|jpeg|png|txt|html)$/i, '');
+      const rawTitle = (customName || doc.title || 'مستند').replace(/\.(docx|doc|pdf|jpg|jpeg|png|txt|html)$/i, '');
       await downloadBlob(blob, `${rawTitle}.jpg`);
     }
-  } finally {
-    if (host.parentNode) document.body.removeChild(host);
+  } catch (e) {
+    console.error('exportWordAsJpg error:', e);
   }
 }
 
 export async function exportWordAsPng(doc: WordDocumentState, customName?: string) {
-  const host = document.createElement('div');
-  host.style.position = 'fixed';
-  host.style.left = '-10000px';
-  host.style.top = '0';
-  host.style.width = '800px';
-  host.style.pointerEvents = 'none';
-  host.style.zIndex = '-10';
-
-  const resolvedBg = resolvePageBackground(doc);
-  const container = document.createElement('div');
-  container.style.position = 'relative';
-  container.style.overflow = 'hidden';
-  container.style.width = '800px';
-  container.style.backgroundColor = resolvedBg.baseColor;
-  container.style.padding = '40px';
-  container.style.direction = doc.direction || 'rtl';
-  container.style.fontFamily = resolveFontStack(doc.fontFamily, 'word');
-  container.style.fontSize = `${doc.fontSize || 14}pt`;
-  container.style.lineHeight = `${doc.lineSpacing || 1.6}`;
-  container.style.color = doc.textColor || '#000000';
-  container.style.textAlign = doc.textAlign || 'right';
-  container.style.wordSpacing = `${doc.wordSpacing ?? 0}pt`;
-  const bgLayerHtml = buildPageBackgroundLayerHtml(doc);
-  container.innerHTML = `${bgLayerHtml}<div class="pdf-word-content" dir="${doc.direction || 'rtl'}" style="position: relative; z-index: 2;">${normalizeHtmlFontFamilies(doc.contentHtml || '')}</div>`;
-  host.appendChild(container);
-  document.body.appendChild(host);
-
   try {
-    const fontNames = [doc.fontFamily, ...extractFontNamesFromHtml(doc.contentHtml)];
-    await waitForDocumentFontsReady(1500, fontNames);
-    const measuredHeight = Math.max(200, container.scrollHeight || container.offsetHeight || 1123);
-    const canvas = await renderDomElementToCanvas(container, {
-      width: 800,
-      height: measuredHeight,
-      scale: 2,
-      backgroundColor: resolvedBg.baseColor,
-      fontNames,
-    });
+    const captured = await captureUnifiedWordA4PageCanvases(doc);
+    if (captured.length === 0) return;
+    const canvas = captured[0].canvas;
     const blob = await canvasToBlobAsync(canvas, 'image/png');
     if (blob) {
-      const rawTitle = (customName || doc.title).replace(/\.(docx|doc|pdf|jpg|jpeg|png|txt|html)$/i, '');
+      const rawTitle = (customName || doc.title || 'مستند').replace(/\.(docx|doc|pdf|jpg|jpeg|png|txt|html)$/i, '');
       await downloadBlob(blob, `${rawTitle}.png`);
     }
-  } finally {
-    if (host.parentNode) document.body.removeChild(host);
+  } catch (e) {
+    console.error('exportWordAsPng error:', e);
   }
 }
 
@@ -4748,58 +4716,125 @@ function storeCachedPdfBlob(key: string, blob: Blob, pageCount: number): void {
   recentPdfBlobCache.set(key, { blob, pageCount, ts: Date.now() });
 }
 
+export async function captureUnifiedWordA4PageCanvases(
+  doc: WordDocumentState,
+  options?: PdfExportOptions & { onProgress?: (cur: number, total: number) => void }
+): Promise<Array<{ canvas: HTMLCanvasElement; pageNumber: number }>> {
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+  const docFontNames = extractDocumentFontNames(doc);
+  await ensureDocumentFontsLoaded(docFontNames, 2500).catch(() => {});
+
+  const metrics = resolveWordDocumentMetrics(doc, {
+    paperSize: options?.paperSize,
+    orientation: options?.orientation,
+    margins: options?.margins,
+    customMargins: options?.customMargins,
+    showHeader: options?.showHeader,
+    showFooter: options?.showFooter,
+  });
+
+  let sheets = typeof document !== 'undefined'
+    ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
+        .filter((s) => Boolean(s.querySelector('.preview-word-content') || s.querySelector('[data-doc-editor="true"]') || s.innerHTML.trim()))
+        .sort((a, b) => Number(a.getAttribute('data-export-page-index') || 0) - Number(b.getAttribute('data-export-page-index') || 0))
+    : [];
+
+  let cleanupMounted: (() => void) | null = null;
+  if (sheets.length === 0 && typeof document !== 'undefined') {
+    sheets = Array.from(document.querySelectorAll<HTMLElement>('.page-container.word-page-editor, [data-shell-page-idx]'))
+      .filter((s) => Boolean(s.querySelector('[data-doc-editor="true"]') || s.querySelector('[data-word-target="body"]')))
+      .sort((a, b) => Number(a.getAttribute('data-shell-page-idx') || a.getAttribute('data-page-index') || 0) - Number(b.getAttribute('data-shell-page-idx') || b.getAttribute('data-page-index') || 0));
+  }
+
+  if (sheets.length === 0 && typeof document !== 'undefined') {
+    const normalizedHtml = normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(doc.contentHtml || ''));
+    const calculated = calculateUnifiedDocumentPagesWithMeta(normalizedHtml, metrics);
+    const { container } = buildUnifiedPrintWorksheetDomTree(doc, {
+      ...options,
+      totalPages: Math.max(1, calculated.pages.length),
+      precomputedPages: calculated.pages,
+      precomputedMetrics: metrics,
+      skipFullHtml: true,
+    });
+    container.style.position = 'fixed';
+    container.style.left = '0';
+    container.style.top = '0';
+    container.style.width = `${metrics.widthMm}mm`;
+    container.style.height = 'auto';
+    container.style.opacity = '0';
+    container.style.pointerEvents = 'none';
+    container.style.zIndex = '-99999';
+    document.body.appendChild(container);
+    sheets = Array.from(container.querySelectorAll<HTMLElement>('.print-page-sheet'));
+    cleanupMounted = () => {
+      if (container.parentNode) container.parentNode.removeChild(container);
+    };
+  }
+
+  const results: Array<{ canvas: HTMLCanvasElement; pageNumber: number }> = [];
+  try {
+    const total = sheets.length;
+    for (let i = 0; i < total; i++) {
+      options?.onProgress?.(i + 1, total);
+      const sheet = sheets[i];
+      const pageNum = i + 1;
+
+      const ignoreEls = Array.from(sheet.querySelectorAll<HTMLElement>('.no-print, [data-print-margin-guide="true"], [data-preview-guide="true"], [data-word-caret="1"], .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, [data-export-ignore="true"]'));
+      const originalDisplays = ignoreEls.map((el) => {
+        const disp = el.style.display;
+        el.style.setProperty('display', 'none', 'important');
+        return disp;
+      });
+
+      const widthPx = metrics.widthPx;
+      const heightPx = metrics.heightPx;
+
+      const canvas = await renderDomElementToCanvas(sheet, {
+        width: sheet.offsetWidth || widthPx,
+        height: sheet.offsetHeight || heightPx,
+        scale: 2.8,
+        backgroundColor: options?.pageBgColor || '#ffffff',
+        preservePreviewLayout: true,
+      });
+
+      ignoreEls.forEach((el, idx) => {
+        if (originalDisplays[idx]) {
+          el.style.setProperty('display', originalDisplays[idx]);
+        } else {
+          el.style.removeProperty('display');
+        }
+      });
+
+      results.push({ canvas, pageNumber: pageNum });
+    }
+  } finally {
+    if (cleanupMounted) cleanupMounted();
+  }
+
+  return results;
+}
+
 // Generate Word Document as Lightweight Pure-Vector PDF Blob with 100% DOM parity & lossless re-import support
 export async function generateWordPdfBlob(
   doc: WordDocumentState,
   options?: PdfExportOptions,
   customName?: string
 ): Promise<Blob> {
-  const livePreviewSheetsEarly = typeof document !== 'undefined'
-    ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
-        .filter((s) => Boolean(s.querySelector('.preview-word-content')))
-    : [];
-  const hasLivePreviewSource = livePreviewSheetsEarly.length > 0;
-  const cacheKey = buildWordPdfCacheKey(doc, options, customName);
-  if (!hasLivePreviewSource) {
-    const cached = getCachedPdfBlob(cacheKey);
-    if (cached) {
-      options?.onProgress?.(cached.pageCount, cached.pageCount);
-      return cached.blob;
-    }
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
   }
-
-  const includeHeaderFooter = options?.includeHeaderFooter;
-  const { showHeader, showFooter } = resolveWordEffectiveHeaderFooter(doc, {
-    showHeader: includeHeaderFooter === false ? false : options?.showHeader,
-    showFooter: includeHeaderFooter === false ? false : options?.showFooter,
-  });
-  const resolvedDocBg = resolvePageBackground(doc);
-  const effectiveBgColor = resolvedDocBg.hasOverlay
-    ? resolvedDocBg.baseColor
-    : (options?.pageBgColor || resolvedDocBg.baseColor);
-  const isGrayscale = options?.colorMode === 'grayscale';
-
-  // Exact unified mathematical calculations matching WordEditor, PrintPreviewModal, PdfExportModal & PdfPreviewModal
   const metrics = resolveWordDocumentMetrics(doc, {
     paperSize: options?.paperSize,
     orientation: options?.orientation,
     margins: options?.margins,
     customMargins: options?.customMargins,
-    showHeader,
-    showFooter,
   });
-
-  const orientation = metrics.orientation;
   const widthMm = metrics.widthMm;
   const heightMm = metrics.heightMm;
-  const widthPx = metrics.widthPx;
-  const heightPx = metrics.heightPx;
+  const orientation = metrics.orientation;
 
-  // Normalize HTML font stacks & wait for Arabic fonts BEFORE paginating so glyph bounding boxes match 1:1
-  const normalizedDocHtml = normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(doc.contentHtml || ''));
-  const docFontNames = extractDocumentFontNames(doc, normalizedDocHtml);
-
-  // Initialize jsPDF with Deflate stream compression
   const pdf = new jsPDF({
     orientation,
     unit: 'mm',
@@ -4816,201 +4851,45 @@ export async function generateWordPdfBlob(
     });
   } catch {}
 
-  const [, , precomputedInlineFontCss] = await Promise.all([
-    ensureDocumentFontsLoaded(docFontNames, 2500),
-    typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
-    typeof document !== 'undefined' ? buildInlineFontFaceCss(docFontNames) : Promise.resolve(''),
-  ]);
-  const precomputedExtraDocCss = typeof document !== 'undefined' ? collectSameOriginDocumentCss() : '';
-  const imageDataUriCache = new Map<string, string>();
+  const capturedPages = await captureUnifiedWordA4PageCanvases(doc, options);
+  const total = capturedPages.length;
 
-  // Unified Live DOM Source Strategy -> 1:1 Preview Snapshot PDF (Zero Reflow!)
-  const livePreviewSheets = typeof document !== 'undefined'
-    ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
-        .filter((s) => Boolean(s.querySelector('.preview-word-content')))
-        .sort((a, b) => Number(a.getAttribute('data-export-page-index') || 0) - Number(b.getAttribute('data-export-page-index') || 0))
-    : [];
-
-  let pagesHtml: string[] = [];
-  let initialTotalPages = 1;
-  if (livePreviewSheets.length > 0) {
-    initialTotalPages = livePreviewSheets.length;
-  } else {
-    const calculated = calculateUnifiedDocumentPagesWithMeta(normalizedDocHtml, metrics);
-    pagesHtml = calculated.pages;
-    initialTotalPages = Math.max(1, pagesHtml.length);
-  }
-
-  // Parse page range option if provided
-  let pagesToExport: number[] = Array.from({ length: initialTotalPages }, (_, i) => i + 1);
-  if (options?.pageRangeMode === 'current') {
-    const curr = Math.min(Math.max(1, options?.currentPage || doc.currentPage || 1), initialTotalPages);
-    pagesToExport = [curr];
-  } else if (options?.pageRangeMode === 'custom' && options?.customPageRange) {
-    pagesToExport = parsePageRange(options.customPageRange, initialTotalPages);
-  }
-
-  let outputPageIdx = 0;
-
-  let elementsToRender: Array<{ el: HTMLElement; pageNumber: number; isLivePreview: boolean }> = [];
-  let cleanupMountedDom: (() => void) | null = null;
-
-  if (livePreviewSheets.length > 0) {
-    for (const pageNum of pagesToExport) {
-      const pIdx = pageNum - 1;
-      const sheet = livePreviewSheets.find((s) => s.getAttribute('data-export-page-index') === String(pIdx));
-      if (sheet) {
-        elementsToRender.push({ el: sheet, pageNumber: pageNum, isLivePreview: true });
-      }
+  for (let i = 0; i < total; i++) {
+    const { canvas } = capturedPages[i];
+    if (i > 0) {
+      pdf.addPage([widthMm, heightMm], orientation);
     }
-  }
-
-  let mountedExtraWorksheetCss = '';
-  // Priority 2: Build and mount the unified worksheet DOM tree when PrintPreviewModal isn't open (zero raw-text reflow)
-  if (elementsToRender.length === 0 && typeof document !== 'undefined') {
-    const { container } = buildUnifiedPrintWorksheetDomTree(doc, {
-      ...options,
-      totalPages: initialTotalPages,
-      precomputedPages: pagesHtml,
-      precomputedMetrics: metrics,
-      skipFullHtml: true,
+    const jpegBytes = await new Promise<Uint8Array | null>((resolve) => {
+      canvas.toBlob(
+        async (blob) => {
+          if (!blob) {
+            resolve(null);
+            return;
+          }
+          try {
+            const buf = await blob.arrayBuffer();
+            resolve(new Uint8Array(buf));
+          } catch {
+            resolve(null);
+          }
+        },
+        'image/jpeg',
+        PDF_TEXT_PAGE_QUALITY
+      );
     });
-    const mountedCssText = `
-      ${buildUnifiedWordContentCss('.print-worksheet-content', metrics)}
-      .print-worksheet-content table:not([style*="border: none"]):not([style*="border:none"]) { border: 1px solid #cbd5e1; }
-      .print-worksheet-content td:not([style*="border"]), .print-worksheet-content th:not([style*="border"]) { border: 1px solid #cbd5e1; padding: 6px; }
-      .print-worksheet-content tr { break-inside: avoid !important; page-break-inside: avoid !important; }
-    `;
-    mountedExtraWorksheetCss = mountedCssText;
-    const mountedStyle = document.createElement('style');
-    mountedStyle.textContent = mountedCssText;
-    container.prepend(mountedStyle);
 
-    container.style.position = 'fixed';
-    container.style.left = '0';
-    container.style.top = '0';
-    container.style.width = `${widthPx}px`;
-    container.style.height = 'auto';
-    container.style.overflow = 'visible';
-    container.style.pointerEvents = 'none';
-    container.style.opacity = '0';
-    container.style.zIndex = '-99999';
-    document.body.appendChild(container);
-
-    cleanupMountedDom = () => {
-      if (container.parentNode) {
-        container.parentNode.removeChild(container);
-      }
-    };
-
-    const mountedSheets = Array.from(container.querySelectorAll<HTMLElement>('.print-page-sheet'));
-    if (mountedSheets.length > 0) {
-      elementsToRender = mountedSheets.map((el, idx) => ({
-        el,
-        pageNumber: pagesToExport[idx] ?? idx + 1,
-        isLivePreview: false,
-      }));
-    }
-  }
-
-  if (elementsToRender.length > 0) {
-    try {
-      if (typeof document !== 'undefined' && document.fonts?.ready) {
-        await document.fonts.ready.catch(() => {});
-      }
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
-      }
-      const effectiveExtraDocCss = mountedExtraWorksheetCss
-        ? `${precomputedExtraDocCss}\n${mountedExtraWorksheetCss}`
-        : precomputedExtraDocCss;
-      const totalExportCount = elementsToRender.length;
-      for (let i = 0; i < totalExportCount; i++) {
-        options?.onProgress?.(i + 1, totalExportCount);
-        const { el: sheetEl, pageNumber, isLivePreview } = elementsToRender[i];
-        if (outputPageIdx > 0) {
-          pdf.addPage([widthMm, heightMm], orientation);
-        }
-        await renderDomSheetToVectorPdf(pdf, sheetEl, {
-          doc,
-          pageNumber,
-          widthMm,
-          heightMm,
-          widthPx: isLivePreview ? (sheetEl.offsetWidth || widthPx) : widthPx,
-          heightPx: isLivePreview ? (sheetEl.offsetHeight || heightPx) : heightPx,
-          backgroundColor: effectiveBgColor,
-          isGrayscale,
-          preservePreviewLayout: isLivePreview,
-          renderCanvas: renderDomElementToCanvas,
-          precomputedInlineFontCss,
-          precomputedExtraDocCss: effectiveExtraDocCss,
-          imageDataUriCache,
-        });
-        outputPageIdx += 1;
-        // Yield cleanly every page so UI/progress stays responsive without stalling the main thread
-        if (i + 1 < totalExportCount) {
-          await new Promise<void>((r) => setTimeout(r, 0));
-        }
-      }
-    } finally {
-      if (cleanupMountedDom) {
-        cleanupMountedDom();
-        cleanupMountedDom = null;
-      }
-    }
-  } else {
-    throw new Error('تعذر العثور على صفحات المعاينة لتصدير PDF مطابق دون إعادة تخطيط.');
-  }
-
-  // Step 4: Encryption & Compressed Lossless Document Restoration Metadata Payload
-  try {
-    if (options?.passwordProtection?.enabled && options.passwordProtection.password) {
-      try {
-        const userPass = options.passwordProtection.password;
-        const ownerPass = options.passwordProtection.ownerPassword || userPass;
-        if (typeof (pdf as any).encrypt === 'function') {
-          (pdf as any).encrypt(userPass, ownerPass, {
-            print: 'highResolution',
-            modify: false,
-            copy: false,
-            annotForms: true,
-          });
-        }
-      } catch (err) {
-        console.warn('PDF encryption notice:', err);
-      }
-      const encBlob = pdf.output('blob');
-      storeCachedPdfBlob(cacheKey, encBlob, Math.max(1, outputPageIdx));
-      return encBlob;
+    if (jpegBytes && jpegBytes.byteLength > 0) {
+      pdf.addImage(jpegBytes, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
+    } else {
+      const imgData = canvas.toDataURL('image/jpeg', PDF_TEXT_PAGE_QUALITY);
+      pdf.addImage(imgData, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
     }
 
-    const mergedSnapshotDoc = mergeWordStateWithPdfOptions(
-      doc,
-      options,
-      Math.max(initialTotalPages, outputPageIdx)
-    );
-    const rawStateJson = JSON.stringify(
-      buildSerializableWordSnapshot(mergedSnapshotDoc, Math.max(initialTotalPages, outputPageIdx))
-    );
-
-    const { marker, payload } = await compressPdfDocStatePayload(rawStateJson);
-    const pdfBlob = pdf.output('blob');
-    const finalBlob = payload.length < 4_000_000
-      ? new Blob(
-          [
-            pdfBlob,
-            marker === 'GZ'
-              ? `\n%OFFICE_PRO_DOC_STATE_GZ_START%${payload}%OFFICE_PRO_DOC_STATE_GZ_END%\n%%EOF\n`
-              : `\n%OFFICE_PRO_DOC_STATE_START%${payload}%OFFICE_PRO_DOC_STATE_END%\n%%EOF\n`,
-          ],
-          { type: 'application/pdf' }
-        )
-      : pdfBlob;
-    storeCachedPdfBlob(cacheKey, finalBlob, Math.max(1, outputPageIdx));
-    return finalBlob;
-  } catch {
-    return pdf.output('blob');
+    canvas.width = 0;
+    canvas.height = 0;
   }
+
+  return pdf.output('blob');
 }
 
 // Export Word Document as PDF file download

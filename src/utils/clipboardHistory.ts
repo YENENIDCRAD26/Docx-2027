@@ -40,6 +40,10 @@ function saveClipboardItems(items: ClipboardHistoryItem[]): ClipboardHistoryItem
   return finalItems;
 }
 
+function normalizeClipboardText(raw: string): string {
+  return raw.replace(/\r\n?/g, '\n').replace(/[\u200B\uFEFF]/g, '').slice(0, MAX_ITEM_LENGTH);
+}
+
 export function getClipboardHistory(): ClipboardHistoryItem[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   let items: ClipboardHistoryItem[] = [];
@@ -63,7 +67,7 @@ export function getClipboardHistory(): ClipboardHistoryItem[] {
 
   // Ensure recent internal clipboard entries are included if not already tracked
   try {
-    const existingTexts = new Set(items.map((i) => i.text));
+    const existingTexts = new Set(items.map((i) => normalizeClipboardText(i.text)));
     const seedCandidates: Array<{ key: string; source: 'word' | 'excel' }> = [
       { key: 'word_internal_clipboard', source: 'word' },
       { key: 'excel_internal_clipboard', source: 'excel' },
@@ -71,8 +75,8 @@ export function getClipboardHistory(): ClipboardHistoryItem[] {
     let seeded = false;
     for (const candidate of seedCandidates) {
       const val = window.localStorage.getItem(candidate.key);
-      if (val && val.trim().length > 0 && !existingTexts.has(val)) {
-        const clipped = val.slice(0, MAX_ITEM_LENGTH);
+      const clipped = val ? normalizeClipboardText(val) : '';
+      if (clipped && clipped.trim().length > 0 && !existingTexts.has(clipped)) {
         existingTexts.add(clipped);
         items.push({
           id: `clip_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -99,17 +103,26 @@ export function addClipboardHistoryItem(
   source: 'word' | 'excel' | 'system' = 'word'
 ): ClipboardHistoryItem[] {
   if (!rawText || !rawText.trim()) return getClipboardHistory();
-  const normalizedText = rawText.replace(/[\u200B\uFEFF]/g, '').slice(0, MAX_ITEM_LENGTH);
+  const normalizedText = normalizeClipboardText(rawText);
   if (!normalizedText.trim()) return getClipboardHistory();
 
   const current = getClipboardHistory();
-  const existingIdx = current.findIndex((item) => item.text === normalizedText);
+  const existingIdx = current.findIndex((item) => normalizeClipboardText(item.text) === normalizedText);
   const now = Date.now();
 
   if (existingIdx !== -1) {
     const existing = current[existingIdx];
+    // Avoid redundant storage writes & event dispatches when copy/execCommand double-fires
+    if (
+      existingIdx === 0 &&
+      now - existing.createdAt < 1000 &&
+      existing.text === normalizedText
+    ) {
+      return current;
+    }
     const updated: ClipboardHistoryItem = {
       ...existing,
+      text: normalizedText,
       createdAt: now,
       source: source || existing.source,
     };

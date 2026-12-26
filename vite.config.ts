@@ -191,6 +191,21 @@ export default defineConfig(() => {
       },
       dedupe: ['react', 'react-dom'],
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return;
+            if (id.includes('pdfjs-dist') || id.includes('jspdf')) return 'vendor-pdf';
+            if (id.includes('tesseract.js')) return 'vendor-ocr';
+            if (id.includes('xlsx') || id.includes('docx') || id.includes('mammoth') || id.includes('jszip')) return 'vendor-office';
+            if (id.includes('html2canvas')) return 'vendor-canvas';
+            if (id.includes('firebase')) return 'vendor-firebase';
+            if (id.includes('recharts')) return 'vendor-charts';
+          },
+        },
+      },
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.

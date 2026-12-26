@@ -615,7 +615,7 @@ export const ExcelRibbon: React.FC<ExcelRibbonProps> = ({
         onMouseDown={handleRibbonButtonMouseDown}
       >
         {/* شريط التبويبات السفلي لإكسل */}
-        <div className="flex items-center bg-gradient-to-b from-sky-100/95 via-sky-50/90 to-sky-100/75 border-b border-sky-200/80 rounded-t-xl px-2 h-[32px] min-h-[32px] overflow-x-auto scrollbar-none gap-1 text-[11px] font-bold">
+        <div className="flex items-center bg-gradient-to-b from-sky-100/95 via-sky-50/90 to-sky-100/75 border-b border-sky-200/80 rounded-t-xl px-2 h-[32px] min-h-[32px] overflow-x-auto overflow-y-hidden touch-pan-x scrollbar-none gap-1 text-[11px] font-bold">
           {[
             { id: 'home', label: 'الرئيسية' },
             { id: 'insert', label: 'إدراج' },
@@ -672,7 +672,16 @@ export const ExcelRibbon: React.FC<ExcelRibbonProps> = ({
 
         {/* شريط الأدوات المنبثق في سطرين أفقيين مع التمرير السلس */}
         {!isRibbonCollapsed && (
-          <div className="relative bg-gradient-to-b from-sky-50/95 via-sky-100/75 to-blue-100/70 border-b border-sky-200/80 py-1 px-2 w-full overflow-visible text-slate-800 text-[11px]">
+          <div
+            onWheel={(e) => {
+              const target = e.target as HTMLElement | null;
+              const row = target?.closest('.ribbon-scroll-row') as HTMLElement | null;
+              if (row && row.scrollWidth > row.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                row.scrollLeft -= e.deltaY;
+              }
+            }}
+            className="ribbon-two-row-panel relative bg-gradient-to-b from-sky-50/95 via-sky-100/75 to-blue-100/70 border-b border-sky-200/80 py-1 px-2 w-full overflow-y-auto overflow-x-hidden text-slate-800 text-[11px]"
+          >
             {/* ======================= TAB 1: HOME (الرئيسية) - سطرين ======================= */}
             {currentTab === 'home' && (
               <div className="ribbon-tab-content-group w-full">

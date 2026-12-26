@@ -8,6 +8,8 @@ import {
   PDF_TEXT_PAGE_SCALE,
   PDF_IMAGE_PAGE_QUALITY,
   PDF_IMAGE_PAGE_SCALE,
+  materializeListNumbersForPdf,
+  PDF_MATERIALIZED_LIST_MARKERS_CSS,
 } from './paperDimensions';
 
 export interface PdfSizeEstimate {
@@ -206,9 +208,13 @@ export async function renderDomSheetToVectorPdf(
       onclone: (clonedDoc, clonedEl) => {
         if (clonedEl) {
           clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
+          const sheetDir: 'rtl' | 'ltr' =
+            (clonedEl.getAttribute('dir') || clonedEl.style.direction || 'rtl').toLowerCase() === 'ltr' ? 'ltr' : 'rtl';
+          materializeListNumbersForPdf(clonedEl, sheetDir);
           clonedEl.querySelectorAll<HTMLElement>('p, div, li, h1, h2, h3, h4, h5, h6, td, th, blockquote, span, strong, b, em, i, u, a, font, mark').forEach((blk) => {
             if (
               blk.hasAttribute('data-pdf-list-marker') ||
+              blk.hasAttribute('data-pdf-marker') ||
               blk.hasAttribute('data-pdf-word-locked') ||
               blk.hasAttribute('data-pdf-locked-word') ||
               blk.closest('[data-pdf-word-locked="true"]') ||
@@ -260,7 +266,7 @@ export async function renderDomSheetToVectorPdf(
         const rtlFixStyle = clonedDoc.createElement('style');
         rtlFixStyle.textContent = `
           [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
-          [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
+          [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-marker]):not([data-pdf-list-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
           [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
           .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"] {
             letter-spacing: 0px !important;
@@ -269,6 +275,7 @@ export async function renderDomSheetToVectorPdf(
             font-variant-ligatures: normal common-ligatures contextual !important;
             font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
           }
+          ${PDF_MATERIALIZED_LIST_MARKERS_CSS}
         `;
         clonedDoc.head?.appendChild(rtlFixStyle);
       },

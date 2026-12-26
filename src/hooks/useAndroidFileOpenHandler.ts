@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 
 export const useAndroidFileOpenHandler = (
@@ -17,24 +18,30 @@ export const useAndroidFileOpenHandler = (
       onFileLoaded(fileUriOrFile);
     };
 
-    // 1. Capacitor Native Android Open Intent Listener
+    // 1. Capacitor Native Android Open Intent Listener (native platforms only)
     const handleOpenUrl = (event: { url: string }) => {
       if (event && event.url) {
         dispatchOnce(event.url);
       }
     };
 
-    const listenerPromise = CapacitorApp.addListener('appUrlOpen', handleOpenUrl);
-
-    CapacitorApp.getLaunchUrl()
-      .then((launchUrl) => {
-        if (launchUrl && launchUrl.url) {
-          dispatchOnce(launchUrl.url);
-        }
-      })
-      .catch((err) => {
-        console.warn('Capacitor launch URL notice:', err);
+    let listenerPromise: Promise<{ remove: () => Promise<void> }> | null = null;
+    if (Capacitor.isNativePlatform()) {
+      listenerPromise = CapacitorApp.addListener('appUrlOpen', handleOpenUrl).catch((err) => {
+        console.warn('Capacitor appUrlOpen listener notice:', err);
+        return { remove: async () => {} };
       });
+
+      CapacitorApp.getLaunchUrl()
+        .then((launchUrl) => {
+          if (launchUrl && launchUrl.url) {
+            dispatchOnce(launchUrl.url);
+          }
+        })
+        .catch((err) => {
+          console.warn('Capacitor launch URL notice:', err);
+        });
+    }
 
     // 2. Native MainActivity CustomEvent fallback (covers ACTION_SEND & content:// copied to cache)
     const handleCustomIncomingFile = (e: Event) => {
@@ -68,7 +75,7 @@ export const useAndroidFileOpenHandler = (
 
     return () => {
       window.removeEventListener('androidIncomingFile', handleCustomIncomingFile as EventListener);
-      listenerPromise.then((listener) => listener.remove()).catch(() => {});
+      listenerPromise?.then((listener) => listener.remove()).catch(() => {});
     };
   }, [onFileLoaded]);
 };

@@ -34,6 +34,7 @@ export interface AlignmentRibbonProps {
   onAlignmentChange: (alignment: WordAlignmentType, kashida: KashidaLevel) => void;
   onBeforeAction?: () => void;
   onAfterAction?: () => void;
+  afterAlignSlot?: React.ReactNode;
 }
 
 interface MenuCoords {
@@ -101,6 +102,7 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
   onAlignmentChange,
   onBeforeAction,
   onAfterAction,
+  afterAlignSlot,
 }) => {
   const [showKashidaMenu, setShowKashidaMenu] = useState<boolean>(false);
   const [showThresholdSettings, setShowThresholdSettings] = useState<boolean>(false);
@@ -342,6 +344,7 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
   return (
     <div
       dir="rtl"
+      data-home-unwrap="true"
       className="relative inline-flex items-center gap-1 bg-sky-100/55 px-1 h-[28px] rounded-lg border border-sky-200/80 select-none shrink-0"
     >
       {alignButtons.map((btn) => {
@@ -359,22 +362,29 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
             }}
             onClick={(e) => handleSelectAlignment(e, btn.id)}
             title={btn.label}
-            className={`flex items-center gap-1 px-2 h-[22px] rounded-md text-[11px] font-semibold border transition cursor-pointer shrink-0 whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg text-[11.5px] font-semibold border transition cursor-pointer shrink-0 whitespace-nowrap shadow-2xs ${
               isActive
-                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-                : 'bg-[#eef3f9] hover:bg-sky-50 text-slate-800 border-slate-300/75 hover:border-sky-300'
+                ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+                : 'bg-[#eef3f9] hover:bg-sky-100/80 text-slate-800 border-slate-300/80'
             }`}
           >
-            <span className="w-3.5 h-3.5 flex items-center justify-center [&>svg]:w-3.5 [&>svg]:h-3.5">{btn.icon}</span>
-            <span className="hidden sm:inline">{btn.label}</span>
+            <span className="w-4 h-4 flex items-center justify-center [&>svg]:w-4 [&>svg]:h-4 shrink-0">{btn.icon}</span>
+            <span>{btn.label}</span>
           </button>
         );
       })}
 
-      <div className="w-px h-3.5 bg-sky-300/60 mx-0.5 shrink-0" />
+      <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
+
+      {afterAlignSlot && (
+        <>
+          {afterAlignSlot}
+          <div className="w-px h-4 bg-sky-300/65 mx-0.5 shrink-0" />
+        </>
+      )}
 
       {/* زر القائمة المنسدلة للكشيدة العربية (Arabic Kashida Dropdown) */}
-      <div className="relative shrink-0">
+      <div className="relative inline-flex items-center shrink-0">
         <button
           ref={kashidaBtnRef}
           type="button"
@@ -397,13 +407,13 @@ export const AlignmentRibbon: React.FC<AlignmentRibbonProps> = ({
           aria-expanded={showKashidaMenu}
           aria-haspopup="menu"
           title="قائمة الكشيدة العربية (تطويل الحروف \u0640)"
-          className={`flex items-center gap-1 px-2 h-[22px] rounded-md text-[11px] font-semibold border transition cursor-pointer touch-manipulation whitespace-nowrap shrink-0 ${
+          className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg text-[11.5px] font-semibold border transition cursor-pointer touch-manipulation whitespace-nowrap shrink-0 shadow-2xs ${
             isKashidaActive || showKashidaMenu
-              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold shadow-2xs'
-              : 'bg-[#eef3f9] hover:bg-sky-50 text-slate-800 border-slate-300/75 hover:border-sky-300'
+              ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
+              : 'bg-[#eef3f9] hover:bg-sky-100/80 text-slate-800 border-slate-300/80'
           }`}
         >
-          <Sparkles className={`w-3.5 h-3.5 shrink-0 ${isKashidaActive || showKashidaMenu ? 'text-amber-700' : 'text-sky-700'}`} />
+          <Sparkles className={`w-4 h-4 shrink-0 ${isKashidaActive || showKashidaMenu ? 'text-amber-700' : 'text-sky-700'}`} />
           <span>{KASHIDA_SHORT_LABELS[activeKashida]}</span>
           <ChevronDown className={`w-3 h-3 transition-transform duration-150 ${showKashidaMenu ? 'rotate-180' : ''}`} />
         </button>

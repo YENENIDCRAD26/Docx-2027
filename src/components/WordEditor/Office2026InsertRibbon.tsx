@@ -62,6 +62,7 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
 }) => {
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [menuCoords, setMenuCoords] = useState<{ top?: number; bottom?: number; right: number; maxHeight?: number } | null>(null);
+  const [shapeTriggerEl, setShapeTriggerEl] = useState<HTMLElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // حالة محرك الذكاء الاصطناعي للمزايا الموسعة (AI Assets)
@@ -72,12 +73,15 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
   const [aiError, setAiError] = useState<string | null>(null);
   const [appliedAssetId, setAppliedAssetId] = useState<string | null>(null);
 
-  // إغلاق القوائم المنسدلة عند النقر خارج الشريط
+  // إغلاق القوائم المنسدلة عند النقر خارج الشريط أو خارج بوابة الأشكال
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-shape-gallery-portal="true"]')) return;
+      if (containerRef.current && !containerRef.current.contains(target as Node)) {
         setActiveDropdown(null);
         setMenuCoords(null);
+        setShapeTriggerEl(null);
       }
     };
     document.addEventListener('mousedown', handleOutsideClick);
@@ -90,10 +94,14 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
     if (activeDropdown === name) {
       setActiveDropdown(null);
       setMenuCoords(null);
+      setShapeTriggerEl(null);
       return;
     }
     if (name === 'shapes') {
       onBeforeOpenShapes?.();
+      setShapeTriggerEl(e.currentTarget);
+    } else {
+      setShapeTriggerEl(null);
     }
     const rect = e.currentTarget.getBoundingClientRect();
     const openUpward = rect.top > window.innerHeight * 0.55;
@@ -356,12 +364,12 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
           <button
             type="button"
             onClick={(e) => toggleDropdown('shapes', e)}
-            className={`flex items-center gap-1 px-2.5 h-[28px] rounded-lg cursor-pointer shadow-2xs ${
+            className={`insert-shapes-trigger flex items-center gap-1 px-2.5 h-[28px] rounded-lg cursor-pointer shadow-2xs ${
               activeDropdown === 'shapes'
                 ? '!bg-gradient-to-b !from-amber-100 !via-yellow-100 !to-orange-100 !border-amber-400 !text-amber-950 !font-bold'
                 : 'bg-[#eef3f9] border border-slate-300/80 hover:bg-sky-100/80 text-slate-800 font-semibold'
             }`}
-            title="إدراج أشكال أساسية وخطوط وأسهم ومربعات نص وإطارات زخرفية"
+            title="إدراج أشكال أساسية وهندسية ورموز رياضية وإطارات زخرفية إسلامية"
           >
             <Shapes className="w-3.5 h-3.5 text-indigo-600" />
             <span>أشكال</span>
@@ -369,6 +377,7 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
           </button>
           {activeDropdown === 'shapes' && menuCoords && (
             <ShapeGalleryPanel
+              anchorEl={shapeTriggerEl}
               style={getDropdownStyle()}
               onSelectShape={(shapeHtml, item) => {
                 if (onInsertShapeHtml) {
@@ -378,10 +387,12 @@ export const Office2026InsertRibbon: React.FC<Office2026InsertRibbonProps> = Rea
                 }
                 setActiveDropdown(null);
                 setMenuCoords(null);
+                setShapeTriggerEl(null);
               }}
               onClose={() => {
                 setActiveDropdown(null);
                 setMenuCoords(null);
+                setShapeTriggerEl(null);
               }}
             />
           )}

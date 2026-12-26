@@ -28,12 +28,14 @@ import {
   resolveWordDocumentMetrics,
   buildUnifiedWordPdfOptions,
   buildUnifiedWordContentCss,
+  buildReferenceA4LayoutSpec,
+  CSS_PX_PER_MM,
+  sanitizeWordHtmlForExportAndPreview,
   computePageNumberMap,
   formatPageNumberLabel,
   ensureDocumentFontsLoaded,
   extractDocumentFontNames
 } from '../utils/paperDimensions';
-import { stripSpellcheckMarkupFromHtml } from '../utils/wordHtmlNormalizer';
 import { PageBorderDecorator } from './WordEditor/PageBorderDecorator';
 import { resolvePageBackground } from '../utils/pageBackgroundConfig';
 import { 
@@ -207,16 +209,19 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
 
   const unifiedMetrics = useMemo(() => {
     if (mode === 'word' && wordState) {
-      return resolveWordDocumentMetrics(wordState);
+      return resolveWordDocumentMetrics(wordState, { zoom: 100 });
     }
     return calculateUnifiedPaperDimensionsAndScale({
       paperSize: 'A4',
       orientation: 'landscape',
+      zoom: 100,
       margins: 'narrow',
       showHeader: false,
       showFooter: false,
     });
   }, [mode, wordState]);
+
+  const refLayout = useMemo(() => buildReferenceA4LayoutSpec(unifiedMetrics), [unifiedMetrics]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -238,8 +243,9 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   const fitWidthZoom = useMemo(() => {
     const pad = viewportWidth < 640 ? 24 : 64;
     const usable = Math.max(220, viewportWidth - pad);
-    return Math.max(25, Math.min(100, Math.floor((usable / Math.max(1, unifiedMetrics.widthPx)) * 100)));
-  }, [viewportWidth, unifiedMetrics.widthPx]);
+    const exactWidthPx = unifiedMetrics.widthMm * CSS_PX_PER_MM;
+    return Math.max(25, Math.min(100, Math.floor((usable / Math.max(1, exactWidthPx)) * 100)));
+  }, [viewportWidth, unifiedMetrics.widthMm]);
 
   useEffect(() => {
     if (isOpen && !hasUserAdjustedZoom) {
@@ -252,7 +258,10 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   useEffect(() => {
     if (!isOpen || mode !== 'word' || !wordState) return;
     let cancelled = false;
-    ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200).then(() => {
+    Promise.all([
+      ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200).catch(() => {}),
+      typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
+    ]).then(() => {
       if (!cancelled) setFontsVersion((v) => v + 1);
     }).catch(() => {});
     return () => {
@@ -266,7 +275,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
       setHasUserAdjustedZoom(false);
       if (mode === 'word' && wordState) {
         const normalizedHtml = normalizeHtmlFontFamilies(
-          stripSpellcheckMarkupFromHtml(wordState.contentHtml || '<p>محتوى المستند فارغ</p>')
+          sanitizeWordHtmlForExportAndPreview(wordState.contentHtml || '<p>محتوى المستند فارغ</p>')
         );
         const pages = calculateUnifiedDocumentPages(normalizedHtml, unifiedMetrics);
         setPagesHtml(pages.map((p) => normalizeHtmlFontFamilies(p)));
@@ -486,26 +495,26 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
           </div>
         </div>
 
-        {/* PDF Page Canvas Preview Container */}
-        <div ref={containerRef} className="preview-modal-container print-container flex-1 p-3 sm:p-8 overflow-auto">
+        {/* PDF Page Canvas Preview Container (Viewport Scale Isolated to Outer Wrapper) */}
+        <div ref={containerRef} className="preview-modal-container print-container flex-1 p-3 sm:p-8 overflow-auto flex justify-center items-start">
           <div
             dir="ltr"
             style={{
-              width: '100%',
-              minHeight: `${Math.round(unifiedMetrics.heightPx * (zoomLevel / 100)) + 24}px`,
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'flex-start',
+              width: `${Math.round(unifiedMetrics.widthMm * CSS_PX_PER_MM * (zoomLevel / 100))}px`,
+              height: mode === 'word' ? `${Math.round(unifiedMetrics.heightMm * CSS_PX_PER_MM * (zoomLevel / 100))}px` : undefined,
+              minHeight: `${Math.round(unifiedMetrics.heightMm * CSS_PX_PER_MM * (zoomLevel / 100))}px`,
+              position: 'relative',
+              flexShrink: 0,
             }}
           >
             <div
               style={{
-                width: `${unifiedMetrics.widthCm}cm`,
-                minHeight: `${unifiedMetrics.heightCm}cm`,
-                height: mode === 'word' ? `${unifiedMetrics.heightCm}cm` : 'auto',
-                maxHeight: mode === 'word' ? `${unifiedMetrics.heightCm}cm` : 'none',
+                width: refLayout.widthCss,
+                minHeight: refLayout.heightCss,
+                height: mode === 'word' ? refLayout.heightCss : 'auto',
+                maxHeight: mode === 'word' ? refLayout.heightCss : 'none',
                 transform: `scale(${zoomLevel / 100})`,
-                transformOrigin: 'top center',
+                transformOrigin: 'top left',
                 transition: 'transform 0.1s ease-out',
                 backgroundColor: mode === 'word' ? resolvePageBackground(wordState).baseColor : '#ffffff',
                 border: 'none',
@@ -514,7 +523,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                 boxSizing: 'border-box',
               }}
               className="text-slate-900 rounded-xs relative flex flex-col justify-start"
-              dir={mode === 'word' ? unifiedMetrics.capacity.direction : 'rtl'}
+              dir={mode === 'word' ? refLayout.direction : 'rtl'}
             >
               {mode === 'word' && (
                 <style>{`
@@ -635,9 +644,9 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                         paddingRight: `${unifiedMetrics.marginsCm.right}cm`,
                         paddingTop: `${unifiedMetrics.bodyPaddingTopCm}cm`,
                         paddingBottom: `${unifiedMetrics.bodyPaddingBottomCm}cm`,
-                        height: `calc(${unifiedMetrics.heightCm}cm - ${unifiedMetrics.headerHeightCm + unifiedMetrics.footerHeightCm}cm)`,
-                        minHeight: `calc(${unifiedMetrics.heightCm}cm - ${unifiedMetrics.headerHeightCm + unifiedMetrics.footerHeightCm}cm)`,
-                        maxHeight: `calc(${unifiedMetrics.heightCm}cm - ${unifiedMetrics.headerHeightCm + unifiedMetrics.footerHeightCm}cm)`,
+                        height: refLayout.bodyHeightCss,
+                        minHeight: refLayout.bodyHeightCss,
+                        maxHeight: refLayout.bodyHeightCss,
                         boxSizing: 'border-box',
                       }
                     : {
@@ -648,24 +657,24 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                 className={mode === 'word' ? 'shrink-0 overflow-hidden relative z-10' : 'flex-1 relative z-10'}
               >
                 <div
-                  dir={mode === 'word' ? unifiedMetrics.capacity.direction : 'rtl'}
+                  dir={mode === 'word' ? refLayout.direction : 'rtl'}
                   className={mode === 'word' ? 'pdf-preview-word-content max-w-none' : 'max-w-none leading-relaxed break-words'}
                   style={
                     mode === 'word' && wordState
                       ? {
-                          fontFamily: unifiedMetrics.capacity.fontFamily,
-                          fontWeight: unifiedMetrics.capacity.fontWeight,
-                          fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(unifiedMetrics.capacity.fontWeight || '400', 10) || 400))}`,
-                          fontSize: `${unifiedMetrics.capacity.fontSizePt}pt`,
-                          lineHeight: unifiedMetrics.capacity.lineSpacing,
-                          textAlign: unifiedMetrics.capacity.textAlign as any,
-                          direction: unifiedMetrics.capacity.direction,
+                          fontFamily: refLayout.fontFamily,
+                          fontWeight: refLayout.fontWeight,
+                          fontVariationSettings: `"wght" ${Math.min(900, Math.max(100, parseInt(refLayout.fontWeight || '400', 10) || 400))}`,
+                          fontSize: `${refLayout.fontSizePt}pt`,
+                          lineHeight: refLayout.lineSpacing,
+                          textAlign: refLayout.textAlign as any,
+                          direction: refLayout.direction,
                           unicodeBidi: 'isolate',
                           wordBreak: 'normal',
                           overflowWrap: 'break-word',
                           whiteSpace: 'normal',
-                          wordSpacing: unifiedMetrics.capacity.wordSpacingCss,
-                          letterSpacing: unifiedMetrics.capacity.letterSpacingCss,
+                          wordSpacing: refLayout.wordSpacingCss,
+                          letterSpacing: refLayout.letterSpacingCss,
                           fontVariantLigatures: 'normal common-ligatures contextual',
                           fontFeatureSettings: '"kern" 1, "liga" 1, "calt" 1',
                           color: wordState.textColor || '#0f172a',

@@ -76,12 +76,14 @@ import {
   resolveWordDocumentMetrics,
   resolveWordEffectiveHeaderFooter,
   buildUnifiedWordContentCss,
+  buildReferenceA4LayoutSpec,
+  CSS_PX_PER_MM,
+  sanitizeWordHtmlForExportAndPreview,
   computePageNumberMap,
   formatPageNumberLabel,
   ensureDocumentFontsLoaded,
   extractDocumentFontNames
 } from '../utils/paperDimensions';
-import { stripSpellcheckMarkupFromHtml } from '../utils/wordHtmlNormalizer';
 import { PageBorderDecorator } from './WordEditor/PageBorderDecorator';
 import { resolvePageBackground } from '../utils/pageBackgroundConfig';
 
@@ -579,7 +581,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       setShowMarginGuides(wordState.showMarginGuides !== false);
 
       let cancelled = false;
-      ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200).then(() => {
+      Promise.all([
+        ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200).catch(() => {}),
+        typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
+      ]).then(() => {
         if (!cancelled) setFontsVersion((v) => v + 1);
       }).catch(() => {});
       return () => {
@@ -613,13 +618,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return () => window.removeEventListener('resize', updateSizes);
   }, [isOpen, showSettingsSidebar]);
 
-  // Unified mathematical calculation of dimensions, scale, margins, and capacity
+  // Unified mathematical calculation of physical dimensions, margins, and capacity (100% independent of preview viewport zoom)
   const unifiedPaperMetrics = useMemo(() => {
     if (mode === 'word') {
       return resolveWordDocumentMetrics(wordState, {
         paperSize: paperSizeId,
         orientation,
-        zoom,
+        zoom: 100,
         margins: marginPresetId,
         customMargins: marginPresetId === 'custom' ? customMargins : undefined,
         showHeader,
@@ -629,7 +634,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     return calculateUnifiedPaperDimensionsAndScale({
       paperSize: paperSizeId,
       orientation,
-      zoom,
+      zoom: 100,
       margins: marginPresetId,
       customMargins,
       showHeader: false,
@@ -640,19 +645,21 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
     wordState,
     paperSizeId,
     orientation,
-    zoom,
     marginPresetId,
     customMargins,
     showHeader,
     showFooter,
   ]);
 
+  const refLayout = useMemo(() => buildReferenceA4LayoutSpec(unifiedPaperMetrics), [unifiedPaperMetrics]);
+
   const fitWidthZoom = useMemo(() => {
     const horizontalPadding = canvasViewportWidth < 640 ? 24 : 72;
     const usableW = Math.max(220, canvasViewportWidth - horizontalPadding);
-    const ratio = (usableW / Math.max(1, unifiedPaperMetrics.widthPx)) * 100;
+    const exactWidthPx = unifiedPaperMetrics.widthMm * CSS_PX_PER_MM;
+    const ratio = (usableW / Math.max(1, exactWidthPx)) * 100;
     return Math.max(25, Math.min(110, Math.floor(ratio)));
-  }, [canvasViewportWidth, unifiedPaperMetrics.widthPx]);
+  }, [canvasViewportWidth, unifiedPaperMetrics.widthMm]);
 
   useEffect(() => {
     if (isOpen && !hasUserAdjustedZoom) {
@@ -670,8 +677,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   // Multi-page content slices for Word mode - uses unified calculation for 100% parity with WordEditor & PDF Export
   const pageContents = useMemo(() => {
-    if (mode !== 'word' || !wordState) return [stripSpellcheckMarkupFromHtml(wordState?.contentHtml || '')];
-    const normalizedHtml = normalizeHtmlFontFamilies(stripSpellcheckMarkupFromHtml(wordState.contentHtml || ''));
+    if (mode !== 'word' || !wordState) return [sanitizeWordHtmlForExportAndPreview(wordState?.contentHtml || '')];
+    const normalizedHtml = normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(wordState.contentHtml || ''));
     return calculateUnifiedDocumentPages(normalizedHtml, unifiedPaperMetrics);
   }, [mode, wordState, unifiedPaperMetrics, fontsVersion]);
 
@@ -984,12 +991,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
   const isPortrait = orientation === 'portrait';
 
-  // Paper dimensions in millimeters from unified metrics
+  // Paper dimensions in millimeters from unified metrics (viewport scale is isolated strictly to outer wrapper)
   const paperWidthMm = unifiedPaperMetrics.widthMm;
   const paperHeightMm = unifiedPaperMetrics.heightMm;
   const scaleRatio = zoom / 100;
-  const scaledPaperWidthPx = Math.round(unifiedPaperMetrics.widthPx * scaleRatio);
-  const scaledPaperHeightPx = Math.round(unifiedPaperMetrics.heightPx * scaleRatio);
+  const scaledPaperWidthPx = Math.round(unifiedPaperMetrics.widthMm * CSS_PX_PER_MM * scaleRatio);
+  const scaledPaperHeightPx = Math.round(unifiedPaperMetrics.heightMm * CSS_PX_PER_MM * scaleRatio);
 
   const buildPdfExportOptions = (): PdfExportOptions => ({
     orientation,
@@ -1129,6 +1136,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
     if (mode === 'word' && wordState) {
       await ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200);
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+      }
       await customDocumentPrintHandler(
         {
           ...wordState,
@@ -1347,7 +1360,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const renderDocumentPageContent = (pageIdx: number) => {
     if (mode === 'word' && wordState) {
       const pageHtml = normalizeHtmlFontFamilies(
-        stripSpellcheckMarkupFromHtml(pageContents[pageIdx] || pageContents[0] || wordState.contentHtml || '')
+        sanitizeWordHtmlForExportAndPreview(pageContents[pageIdx] || pageContents[0] || wordState.contentHtml || '')
       );
 
       return (
@@ -2575,26 +2588,27 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
               >
                 <div
                   style={{
-                    width: `${unifiedPaperMetrics.widthPx}px`,
-                    minHeight: `${unifiedPaperMetrics.heightPx}px`,
-                    height: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'auto',
+                    width: refLayout.widthCss,
+                    minHeight: refLayout.heightCss,
+                    height: mode === 'word' ? refLayout.heightCss : 'auto',
                     transform: `scale(${scaleRatio})`,
                     transformOrigin: 'top left',
                     transition: 'transform 0.1s ease-out',
                     filter: colorMode === 'grayscale' ? 'grayscale(100%)' : 'none',
                   }}
                 >
-                  {/* Single Physical Paper Sheet */}
+                  {/* Single Physical Paper Sheet (1:1 Reference A4 Node) */}
                   <div
                     id="print-preview-rendered-sheet"
                     data-preview-sheet="true"
-                    dir={mode === 'word' ? unifiedPaperMetrics.capacity.direction : 'rtl'}
+                    dir={mode === 'word' ? refLayout.direction : 'rtl'}
                     style={{
-                      width: `${unifiedPaperMetrics.widthCm}cm`,
-                      minHeight: `${unifiedPaperMetrics.heightCm}cm`,
-                      height: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'auto',
-                      maxHeight: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'none',
+                      width: refLayout.widthCss,
+                      minHeight: refLayout.heightCss,
+                      height: mode === 'word' ? refLayout.heightCss : 'auto',
+                      maxHeight: mode === 'word' ? refLayout.heightCss : 'none',
                       boxSizing: 'border-box',
+                      border: 'none',
                       backgroundColor: effectivePreviewSheetBgColor,
                       padding: 0,
                       margin: 0,
@@ -2687,9 +2701,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                             paddingRight: `${effectiveMargins.right}cm`,
                             paddingTop: `${unifiedPaperMetrics.bodyPaddingTopCm}cm`,
                             paddingBottom: `${unifiedPaperMetrics.bodyPaddingBottomCm}cm`,
-                            height: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
-                            minHeight: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
-                            maxHeight: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
+                            height: refLayout.bodyHeightCss,
+                            minHeight: refLayout.bodyHeightCss,
+                            maxHeight: refLayout.bodyHeightCss,
                             boxSizing: 'border-box',
                           }
                         : {
@@ -2789,9 +2803,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     >
                       <div
                         style={{
-                          width: `${unifiedPaperMetrics.widthPx}px`,
-                          minHeight: `${unifiedPaperMetrics.heightPx}px`,
-                          height: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'auto',
+                          width: refLayout.widthCss,
+                          minHeight: refLayout.heightCss,
+                          height: mode === 'word' ? refLayout.heightCss : 'auto',
                           transform: `scale(${scaleRatio})`,
                           transformOrigin: 'top left',
                           marginBottom: mode === 'excel' ? `${verticalScaleCompMargin}px` : '0px',
@@ -2801,13 +2815,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         <div
                           id={isSelected ? 'print-preview-rendered-sheet' : undefined}
                           data-preview-sheet={isSelected ? 'true' : undefined}
-                          dir={mode === 'word' ? unifiedPaperMetrics.capacity.direction : 'rtl'}
+                          dir={mode === 'word' ? refLayout.direction : 'rtl'}
                           style={{
-                            width: `${unifiedPaperMetrics.widthCm}cm`,
-                            minHeight: `${unifiedPaperMetrics.heightCm}cm`,
-                            height: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'auto',
-                            maxHeight: mode === 'word' ? `${unifiedPaperMetrics.heightCm}cm` : 'none',
+                            width: refLayout.widthCss,
+                            minHeight: refLayout.heightCss,
+                            height: mode === 'word' ? refLayout.heightCss : 'auto',
+                            maxHeight: mode === 'word' ? refLayout.heightCss : 'none',
                             boxSizing: 'border-box',
+                            border: 'none',
                             backgroundColor: effectivePreviewSheetBgColor,
                             padding: 0,
                             margin: 0,
@@ -2897,9 +2912,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                                     paddingRight: `${effectiveMargins.right}cm`,
                                     paddingTop: `${unifiedPaperMetrics.bodyPaddingTopCm}cm`,
                                     paddingBottom: `${unifiedPaperMetrics.bodyPaddingBottomCm}cm`,
-                                    height: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
-                                    minHeight: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
-                                    maxHeight: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
+                                    height: refLayout.bodyHeightCss,
+                                    minHeight: refLayout.bodyHeightCss,
+                                    maxHeight: refLayout.bodyHeightCss,
                                     boxSizing: 'border-box',
                                   }
                                 : {
@@ -3147,7 +3162,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           position: 'fixed',
           left: '0',
           top: '0',
-          width: `${unifiedPaperMetrics.widthPx}px`,
+          width: refLayout.widthCss,
           height: 'auto',
           overflow: 'visible',
           pointerEvents: 'none',
@@ -3162,13 +3177,14 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   key={`unscaled-export-page-${pIdx}`}
                   data-export-page-index={pIdx}
                   data-export-page-num={pageNum}
-                  dir={mode === 'word' ? unifiedPaperMetrics.capacity.direction : 'rtl'}
+                  dir={mode === 'word' ? refLayout.direction : 'rtl'}
                   style={{
-                    width: `${unifiedPaperMetrics.widthPx}px`,
-                    minHeight: `${unifiedPaperMetrics.heightPx}px`,
-                    height: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'auto',
-                    maxHeight: mode === 'word' ? `${unifiedPaperMetrics.heightPx}px` : 'none',
+                    width: refLayout.widthCss,
+                    minHeight: refLayout.heightCss,
+                    height: mode === 'word' ? refLayout.heightCss : 'auto',
+                    maxHeight: mode === 'word' ? refLayout.heightCss : 'none',
                     boxSizing: 'border-box',
+                    border: 'none',
                     backgroundColor: effectivePreviewSheetBgColor,
                     padding: 0,
                     margin: 0,
@@ -3267,9 +3283,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                             paddingRight: `${effectiveMargins.right}cm`,
                             paddingTop: `${unifiedPaperMetrics.bodyPaddingTopCm}cm`,
                             paddingBottom: `${unifiedPaperMetrics.bodyPaddingBottomCm}cm`,
-                            height: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
-                            minHeight: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
-                            maxHeight: `calc(${unifiedPaperMetrics.heightCm}cm - ${unifiedPaperMetrics.headerHeightCm + unifiedPaperMetrics.footerHeightCm}cm)`,
+                            height: refLayout.bodyHeightCss,
+                            minHeight: refLayout.bodyHeightCss,
+                            maxHeight: refLayout.bodyHeightCss,
                             boxSizing: 'border-box',
                             flexShrink: 0,
                             overflow: 'hidden',

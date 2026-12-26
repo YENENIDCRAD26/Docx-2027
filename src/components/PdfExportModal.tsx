@@ -43,7 +43,8 @@ import {
   resolveWordDocumentMetrics,
   resolveWordEffectiveHeaderFooter,
   ensureDocumentFontsLoaded,
-  extractDocumentFontNames
+  extractDocumentFontNames,
+  sanitizeWordHtmlForExportAndPreview
 } from '../utils/paperDimensions';
 
 interface PdfExportModalProps {
@@ -116,7 +117,10 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
       setMargins(hasEdge || wordState.margins === 'custom' ? 'custom' : (wordState.margins || 'minimum'));
 
       let cancelled = false;
-      ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200).then(() => {
+      Promise.all([
+        ensureDocumentFontsLoaded(extractDocumentFontNames(wordState), 2200).catch(() => {}),
+        typeof document !== 'undefined' && document.fonts?.ready ? document.fonts.ready.catch(() => {}) : Promise.resolve(),
+      ]).then(() => {
         if (!cancelled) setFontsVersion((v) => v + 1);
       }).catch(() => {});
       return () => {
@@ -150,7 +154,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   // Synchronized Total Page Count (Exact 100% parity with WordEditor, PrintPreviewModal, and PDF Export)
   const documentPages = useMemo(() => {
     if (type === 'word' && wordState) {
-      const normalizedHtml = normalizeHtmlFontFamilies(wordState.contentHtml || '');
+      const normalizedHtml = normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(wordState.contentHtml || ''));
       const pages = calculateUnifiedDocumentPages(normalizedHtml, unifiedMetrics);
       return Math.max(1, pages.length);
     }
@@ -210,6 +214,9 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     setActiveAction('export');
     setExportProgress(null);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
       if (saveAsDefault) {
         try {
           const defaults = {
@@ -274,6 +281,9 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     setActiveAction('share');
     setExportProgress(null);
     try {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => {});
+      }
       const passwordOptions = enablePassword && pdfPassword.trim() ? {
         enabled: true,
         password: pdfPassword.trim(),
