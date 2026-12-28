@@ -844,6 +844,9 @@ const PageBorderDecoratorComponent: React.FC<PageBorderDecoratorProps> = ({
         {renderPageLinesOverlay(0, `page-${pageNumber}`)}
         {resolved.appliesToPage && (
           <div
+            data-page-border-frame="true"
+            data-border-inside-margins="true"
+            data-frame-thickness-pt={resolved.frameThicknessPt}
             className="absolute pointer-events-none select-none transition-all duration-150"
             style={{
               position: 'absolute',
@@ -885,6 +888,9 @@ const PageBorderDecoratorComponent: React.FC<PageBorderDecoratorProps> = ({
               {renderPageLinesOverlay(pageIdx * pageHeightCm, `page-idx-${pageIdx}`)}
               {pageResolved.appliesToPage && (
                 <div
+                  data-page-border-frame="true"
+                  data-border-inside-margins="true"
+                  data-frame-thickness-pt={pageResolved.frameThicknessPt}
                   className="absolute pointer-events-none select-none transition-all duration-150"
                   style={{
                     position: 'absolute',
@@ -917,6 +923,9 @@ const PageBorderDecoratorComponent: React.FC<PageBorderDecoratorProps> = ({
       {renderPageLinesOverlay(0, 'single')}
       {resolved.appliesToPage && (
         <div
+          data-page-border-frame="true"
+          data-border-inside-margins="true"
+          data-frame-thickness-pt={resolved.frameThicknessPt}
           className="absolute pointer-events-none select-none transition-all duration-150"
           style={{
             position: 'absolute',
@@ -1009,7 +1018,7 @@ export const getPageBorderDecoratorHtml = (
   return `
     ${bgHtml}
     ${linesHtml}
-    <div style="position: absolute; pointer-events: none; user-select: none; z-index: ${resolved.zIndex}; top: ${resolved.insetPt.top}pt; right: ${resolved.insetPt.right}pt; bottom: ${resolved.insetPt.bottom}pt; left: ${resolved.insetPt.left}pt; box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
+    <div data-page-border-frame="true" data-border-inside-margins="true" data-frame-thickness-pt="${resolved.frameThicknessPt}" style="position: absolute; pointer-events: none; user-select: none; z-index: ${resolved.zIndex}; top: ${resolved.insetPt.top}pt; right: ${resolved.insetPt.right}pt; bottom: ${resolved.insetPt.bottom}pt; left: ${resolved.insetPt.left}pt; box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact;">
       ${innerHtml}
     </div>
   `;

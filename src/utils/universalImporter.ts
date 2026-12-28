@@ -2,10 +2,10 @@ import * as pdfjsLib from 'pdfjs-dist';
 import JSZip from 'jszip';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Capacitor } from '@capacitor/core';
-import { parsePdfFile, extractTextFromPdfRaw, parseExcelFile, parseCsvFile, decompressPdfDocStatePayload } from './fileHandlers';
+import { parsePdfFile, parseExcelFile, parseCsvFile, decompressPdfDocStatePayload } from './fileHandlers';
 import { memoryManager } from './memoryManager';
 import { cleanInvisibleTextChars, normalizeImportedWordHtml } from './wordHtmlNormalizer';
-import { extractRichPdfImportResult } from './pdfTextExtractor';
+import { extractRichPdfImportResult, validateExtractedPdfContent } from './pdfTextExtractor';
 import { extractRichDocxImport } from './docxImporter';
 import { ExcelSheet, WordDocumentState } from '../types';
 
@@ -337,17 +337,28 @@ export class UniversalImporter {
       }
 
       if (extension === 'txt') {
-        // حماية: التأكد من أن الملف نصي فعلاً ولا يحتوي على بايتات ثنائية فارغة
-        const sample = bytes.subarray(0, 512);
-        if (sample.some((b) => b === 0)) {
+        // حماية: التأكد من أن الملف نصي فعلاً ولا يحتوي على بايتات ثنائية أو ترويسات PDF أو Mojibake
+        const sample = bytes.subarray(0, 4096);
+        const sampleLatin = new TextDecoder('latin1').decode(bytes.subarray(0, 512));
+        if (
+          /%PDF-\d\.\d/.test(sampleLatin) ||
+          sample.some((b) => b === 0 || b < 9 || (b > 13 && b < 32 && b !== 27))
+        ) {
           return {
             success: false,
             htmlContent: '',
-            error: 'الملف يحتوي على بيانات ثنائية غير نصية؛ يرجى التأكد من اختيار ملف نصي أو مستند Word (.docx) صالح.',
+            error: 'الملف يحتوي على بيانات ثنائية أو ترويسات PDF غير نصية؛ تم رفض قراءته كنص خام.',
           };
         }
 
         const rawText = cleanInvisibleTextChars(new TextDecoder('utf-8').decode(bytes));
+        if (!validateExtractedPdfContent(rawText).isValid) {
+          return {
+            success: false,
+            htmlContent: '',
+            error: 'الملف يحتوي على رموز مشفّرة (Mojibake) أو بيانات غير نصية صالحة.',
+          };
+        }
         const hasArabic = /[\u0600-\u06FF]/.test(rawText);
         const docDir: 'rtl' | 'ltr' = hasArabic ? 'rtl' : 'ltr';
         const paragraphs = rawText
@@ -537,9 +548,9 @@ export class UniversalImporter {
 
       if (pdfDocument) {
         const richResult = await extractRichPdfImportResult(pdfDocument, {
-          renderScannedFallback: true,
+          renderScannedFallback: false,
           enableSmartOcr: true,
-          autoOcrLimit: 6,
+          autoOcrLimit: 1,
           sourceArrayBuffer: safeSourceBuffer.slice(0),
           title: title || originalFile?.name?.replace(/\.[^/.]+$/, '') || 'مستند PDF',
         });
@@ -547,55 +558,53 @@ export class UniversalImporter {
           await pdfDocument.destroy().catch(() => {});
         }
 
-        if (richResult.html && richResult.html.trim()) {
-          return {
-            success: true,
-            htmlContent: normalizeImportedWordHtml(richResult.html),
-            wordPartial: richResult.extractedMetadata,
-            pdfRecoverySessionId: richResult.sessionId,
-          };
-        }
+        const candidateHtml = richResult.html && richResult.html.trim() ? normalizeImportedWordHtml(richResult.html) : '';
+        const validation = validateExtractedPdfContent(candidateHtml);
+        const safeHtml = validation.isValid && candidateHtml ? candidateHtml : '<p dir="rtl"><br></p>';
+
+        return {
+          success: true,
+          htmlContent: safeHtml,
+          wordPartial: richResult.extractedMetadata,
+          pdfRecoverySessionId: richResult.sessionId,
+        };
       }
 
       if (originalFile) {
         try {
           const visualPdfResult = await parsePdfFile(originalFile);
-          if (visualPdfResult.html && visualPdfResult.html.trim()) {
+          const candidateHtml = visualPdfResult.html && visualPdfResult.html.trim() ? normalizeImportedWordHtml(visualPdfResult.html) : '';
+          const validation = validateExtractedPdfContent(candidateHtml);
+          const safeHtml = validation.isValid && candidateHtml ? candidateHtml : '<p dir="rtl"><br></p>';
+          if (safeHtml || visualPdfResult.pdfRecoverySessionId) {
             return {
               success: true,
-              htmlContent: normalizeImportedWordHtml(visualPdfResult.html),
+              htmlContent: safeHtml || '<p dir="rtl"><br></p>',
               wordPartial: visualPdfResult.restoredState,
               pdfRecoverySessionId: visualPdfResult.pdfRecoverySessionId || null,
             };
           }
-        } catch {}
+        } catch (fallbackErr: any) {
+          return {
+            success: false,
+            htmlContent: '',
+            error: fallbackErr?.message || 'تعذر تحليل بنية ملف PDF؛ تم منع قراءته كنص خام (text/latin1).',
+          };
+        }
       }
 
-      try {
-        const rawBytes = new Uint8Array(safeSourceBuffer);
-        const latin1 = new TextDecoder('latin1').decode(rawBytes);
-        const rawRes = extractTextFromPdfRaw(latin1);
-        if (rawRes.html && rawRes.html.trim().length > 20) {
-          return { success: true, htmlContent: normalizeImportedWordHtml(rawRes.html) };
-        }
-      } catch {}
-
-      return { success: false, htmlContent: '', error: 'ملف الـ PDF عبارة عن صور (Scanned) ولا يحتوي على نصوص نصية مباشرة.' };
+      return {
+        success: false,
+        htmlContent: '',
+        error: 'تعذر تحليل بنية ملف PDF أو أن الملف ممسوح ضوئياً وتالف؛ تم منع القراءة كنص خام.',
+      };
     } catch (pdfErr: any) {
       console.error('Error parsing pdf:', pdfErr);
-      if (originalFile) {
-        try {
-          const fallback = await parsePdfFile(originalFile);
-          if (fallback.html && fallback.html.trim()) {
-            return {
-              success: true,
-              htmlContent: normalizeImportedWordHtml(fallback.html),
-              wordPartial: fallback.restoredState,
-            };
-          }
-        } catch {}
-      }
-      return { success: false, htmlContent: '', error: `خطأ أثناء قراءة ملف الـ PDF: ${pdfErr.message || pdfErr}` };
+      return {
+        success: false,
+        htmlContent: '',
+        error: `تعذر قراءة ملف PDF دون التحويل لنص خام: ${pdfErr.message || pdfErr}`,
+      };
     }
   }
 }

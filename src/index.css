@@ -412,9 +412,98 @@ body {
   list-style-type: decimal;
 }
 
-[data-doc-editor="true"] ol[data-numbering-style="arabic-indic"],
-[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] {
+[data-doc-editor="true"] ol[data-numbering-style="arabic-indic"] {
   list-style-type: arabic-indic;
+}
+
+@counter-style word-arabic-abjad {
+  system: fixed;
+  symbols: "أ" "ب" "ج" "د" "هـ" "و" "ز" "ح" "ط" "ي" "ك" "ل" "م" "ن" "س" "ع" "ف" "ص" "ق" "ر" "ش" "ت" "ث" "خ" "ذ" "ض" "ظ" "غ";
+  suffix: "، ";
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"],
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"],
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] {
+  list-style: none !important;
+  list-style-type: none !important;
+  counter-reset: word-custom-ol var(--list-start-offset, 0);
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"]:not([data-explicit-dir="ltr"]),
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"]:not([data-explicit-dir="ltr"]),
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"]:not([data-explicit-dir="ltr"]) {
+  padding-right: var(--list-gutter-px, 34px);
+  padding-left: 0;
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"][data-explicit-dir="ltr"],
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"][data-explicit-dir="ltr"],
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"][data-explicit-dir="ltr"] {
+  padding-left: var(--list-gutter-px, 34px);
+  padding-right: 0;
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"] > li,
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"] > li,
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] > li {
+  list-style: none !important;
+  list-style-type: none !important;
+  position: relative;
+  counter-increment: word-custom-ol;
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"] > li:not([data-flow-part="cont"])::before {
+  content: "(" counter(word-custom-ol, decimal) ")";
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"] > li:not([data-flow-part="cont"])::before {
+  content: counter(word-custom-ol, decimal) ",";
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] > li:not([data-flow-part="cont"])::before {
+  content: counter(word-custom-ol, word-arabic-abjad);
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"] > li[data-list-marker]:not([data-flow-part="cont"])::before,
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"] > li[data-list-marker]:not([data-flow-part="cont"])::before,
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] > li[data-list-marker]:not([data-flow-part="cont"])::before {
+  content: attr(data-list-marker);
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"]:not([data-explicit-dir="ltr"]) > li:not([data-flow-part="cont"])::before,
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"]:not([data-explicit-dir="ltr"]) > li:not([data-flow-part="cont"])::before,
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"]:not([data-explicit-dir="ltr"]) > li:not([data-flow-part="cont"])::before {
+  position: absolute;
+  right: calc(-1 * var(--list-gutter-px, 34px));
+  top: 0;
+  width: calc(var(--list-gutter-px, 34px) - 6px);
+  text-align: left;
+  line-height: inherit;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+  pointer-events: none;
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"][data-explicit-dir="ltr"] > li:not([data-flow-part="cont"])::before,
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"][data-explicit-dir="ltr"] > li:not([data-flow-part="cont"])::before,
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"][data-explicit-dir="ltr"] > li:not([data-flow-part="cont"])::before {
+  position: absolute;
+  left: calc(-1 * var(--list-gutter-px, 34px));
+  top: 0;
+  width: calc(var(--list-gutter-px, 34px) - 6px);
+  text-align: right;
+  line-height: inherit;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+  pointer-events: none;
+}
+
+[data-doc-editor="true"] ol[data-numbering-style="decimal-parentheses"] > li[data-flow-part="cont"]::before,
+[data-doc-editor="true"] ol[data-numbering-style="decimal-comma"] > li[data-flow-part="cont"]::before,
+[data-doc-editor="true"] ol[data-numbering-style="arabic-abjad"] > li[data-flow-part="cont"]::before {
+  content: none !important;
+  display: none !important;
 }
 
 [data-doc-editor="true"] ul {
@@ -699,29 +788,28 @@ body {
    4. حاوية محرر المستندات والصفحات (Document Editor Workspace & A4 Pages)
    ========================================================================= */
 .document-editor-container {
-  display: flex !important;
-  flex-direction: column !important;
-  align-items: center !important;
-  justify-content: flex-start !important;
-  width: 100% !important;
+  display: block !important;
+  width: auto !important;
+  align-self: stretch !important;
   height: 100% !important;
   max-height: calc(100dvh - 1.6cm) !important;
   background-color: #5d6d7e;
   overflow-y: auto !important;
   overflow-x: auto !important;
-  box-sizing: border-box;
-  padding: 16px 14px 36px 14px;
+  box-sizing: border-box !important;
+  padding: 0.5cm !important;
+  direction: rtl;
   overscroll-behavior: contain;
   touch-action: pan-x pan-y;
   -webkit-overflow-scrolling: touch;
 }
 
 .editor-container[data-view-mode="web"] {
-  padding: 2rem;
+  padding: 0.5cm !important;
 }
 
 .document-editor-container.with-right-ruler {
-  padding-right: 28px !important;
+  padding: 0.5cm !important;
 }
 
 .dark .document-editor-container {
@@ -734,8 +822,8 @@ body {
   flex-direction: column !important;
   align-items: center !important;
   width: max-content !important;
-  margin: 0 auto !important;
-  transform-origin: top center !important;
+  margin: 0 !important;
+  transform-origin: top right !important;
 }
 
 .editable-content-stream:not(.pages-wrapper) {

@@ -596,7 +596,13 @@ export function normalizeBracketsPunctuationAndParagraphs(
 
   return out
     .split('\n')
-    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .map((line) =>
+      line
+        .replace(/[ \t]+/g, ' ')
+        .trim()
+        // Collapse duplicated item prefixes at line start (e.g. "5 - 5 -" or "٦. ٦." or "3) 3)") without touching financial figures like 3,360,000
+        .replace(/^((?:[1-9]\d?|[\u0661-\u0669][\u0660-\u0669]?)\s*[\-\.\)])\s*\1\s*/u, '$1 ')
+    )
     .filter((line) => line.length > 0)
     .join('\n');
 }

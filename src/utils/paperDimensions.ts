@@ -163,6 +163,67 @@ export const PT_PER_MM = 72 / 25.4;     // ~2.834645669 pt/mm
 export const PT_TO_PX = 96 / 72;        // ~1.333333333 px/pt
 
 /**
+ * Default surrounding safety frame around the A4 sheet inside the editor scroll container (0.5cm on all sides).
+ * Strictly visual viewport padding — never alters physical A4 print/PDF dimensions (210mm × 297mm).
+ */
+export const DEFAULT_VIEWPORT_SAFETY_PADDING_CM = 0.5;
+export const DEFAULT_VIEWPORT_SAFETY_PADDING_CSS = '0.5cm';
+export const DEFAULT_VIEWPORT_SAFETY_PADDING_PX =
+  Math.round(DEFAULT_VIEWPORT_SAFETY_PADDING_CM * CSS_PX_PER_CM * 100) / 100;
+
+export interface EditorViewportMetrics {
+  safetyPaddingCm: number;
+  safetyPaddingCss: string;
+  safetyPaddingPx: number;
+  scaledPageWidthMm: number;
+  scaledPageWidthCss: string;
+  scaledPageWidthPx: number;
+  scaledPageHeightPx: number;
+  requiresHorizontalScroll: boolean;
+  shouldCenterHorizontally: boolean;
+  fitWidthScale?: number;
+}
+
+/**
+ * Computes scroll-container centering & overflow metrics for a given zoom scale and viewport width.
+ * Leaves reference A4 (210mm × 297mm) layout/print/PDF dimensions strictly unchanged.
+ */
+export function computeEditorViewportMetrics(
+  metrics: UnifiedPaperMetrics,
+  scale: number,
+  containerWidthPx?: number
+): EditorViewportMetrics {
+  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+  const safetyPaddingPx = DEFAULT_VIEWPORT_SAFETY_PADDING_PX;
+  const scaledPageWidthMm = Math.round(metrics.widthMm * safeScale * 1000) / 1000;
+  const scaledPageWidthCss = safeScale === 1 ? `${metrics.widthMm}mm` : `${scaledPageWidthMm}mm`;
+  const scaledPageWidthPx = Math.round(metrics.widthPx * safeScale * 100) / 100;
+  const scaledPageHeightPx = Math.round(metrics.heightPx * safeScale * 100) / 100;
+
+  let requiresHorizontalScroll = false;
+  let fitWidthScale: number | undefined;
+  if (typeof containerWidthPx === 'number' && containerWidthPx > 0) {
+    const requiredTotalWidth = scaledPageWidthPx + safetyPaddingPx * 2;
+    requiresHorizontalScroll = containerWidthPx + 0.5 < requiredTotalWidth;
+    const availableW = Math.max(80, containerWidthPx - safetyPaddingPx * 2);
+    fitWidthScale = Math.min(2, Math.max(0.4, Math.round((availableW / metrics.widthPx) * 100) / 100));
+  }
+
+  return {
+    safetyPaddingCm: DEFAULT_VIEWPORT_SAFETY_PADDING_CM,
+    safetyPaddingCss: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS,
+    safetyPaddingPx,
+    scaledPageWidthMm,
+    scaledPageWidthCss,
+    scaledPageWidthPx,
+    scaledPageHeightPx,
+    requiresHorizontalScroll,
+    shouldCenterHorizontally: !requiresHorizontalScroll,
+    fitWidthScale,
+  };
+}
+
+/**
  * Computes standard margins in centimeters
  */
 export function getUnifiedMarginsCm(
@@ -360,7 +421,7 @@ export function calculateUnifiedPaperDimensionsAndScale(
 
   let fitWidthScale: number | undefined;
   if (params.containerWidth && params.containerWidth > 100) {
-    const availableW = params.containerWidth - 64; // subtract padding
+    const availableW = Math.max(80, params.containerWidth - DEFAULT_VIEWPORT_SAFETY_PADDING_PX * 2); // subtract 0.5cm padding on both sides
     fitWidthScale = Math.min(1.5, Math.max(0.2, Math.round((availableW / widthPx) * 100) / 100));
   }
 
@@ -685,10 +746,14 @@ export function resolveWordDocumentLayoutParams(
     ((!hasExplicitMarginsOverride || overridesMatchDocPreset) && !hasExplicitCustomOverride) ||
     (effectiveMargins === 'custom' && !hasExplicitCustomOverride);
 
+  const rawBorderStyle = String(doc?.borderStyle || doc?.pageBorderStyle || 'none').trim() || 'none';
+  const rawBorderArt = String(doc?.pageBorderArt || 'none').trim() || 'none';
+  const borderSides = doc?.pageBorderSides;
+  const anyBorderSideEnabled = !borderSides || borderSides.top !== false || borderSides.bottom !== false || borderSides.right !== false || borderSides.left !== false;
   const showBorders =
     overrides?.showBorders !== undefined
       ? overrides.showBorders
-      : Boolean(doc?.showBorders && (doc?.borderStyle || doc?.pageBorderStyle) && (doc?.borderStyle || doc?.pageBorderStyle) !== 'none');
+      : Boolean(doc?.showBorders && (rawBorderStyle !== 'none' || rawBorderArt !== 'none') && anyBorderSideEnabled);
 
   const { showHeader, showFooter } = resolveWordEffectiveHeaderFooter(doc, {
     showHeader: overrides?.showHeader,
@@ -1116,7 +1181,20 @@ export function enforcePdfExportRtlAndAlignment(
 
 const ARABIC_INDIC_DIGITS = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
 
-function toArabicIndicDigits(num: number): string {
+export const ARABIC_ABJAD_LETTERS = [
+  'أ', 'ب', 'ج', 'د', 'هـ', 'و', 'ز', 'ح', 'ط', 'ي',
+  'ك', 'ل', 'م', 'ن', 'س', 'ع', 'ف', 'ص', 'ق', 'ر',
+  'ش', 'ت', 'ث', 'خ', 'ذ', 'ض', 'ظ', 'غ',
+];
+
+export const ARABIC_LEGAL_ORDINALS = [
+  'أولاً:', 'ثانياً:', 'ثالثاً:', 'رابعاً:', 'خامساً:',
+  'سادساً:', 'سابعاً:', 'ثامناً:', 'تاسعاً:', 'عاشراً:',
+  'حادي عشر:', 'ثاني عشر:', 'ثالث عشر:', 'رابع عشر:', 'خامس عشر:',
+  'سادس عشر:', 'سابع عشر:', 'ثامن عشر:', 'تاسع عشر:', 'عشرون:',
+];
+
+export function toArabicIndicDigits(num: number): string {
   return String(num)
     .split('')
     .map((ch) => {
@@ -1126,7 +1204,16 @@ function toArabicIndicDigits(num: number): string {
     .join('');
 }
 
-function toAlphabeticCounter(num: number, uppercase: boolean): string {
+export function toArabicAbjadCounter(num: number): string {
+  if (!Number.isFinite(num) || num <= 0) return String(num);
+  const idx = Math.floor(num) - 1;
+  if (idx < ARABIC_ABJAD_LETTERS.length) {
+    return ARABIC_ABJAD_LETTERS[idx];
+  }
+  return toArabicIndicDigits(num);
+}
+
+export function toAlphabeticCounter(num: number, uppercase: boolean): string {
   if (num <= 0) return String(num);
   let n = num;
   let result = '';
@@ -1139,7 +1226,7 @@ function toAlphabeticCounter(num: number, uppercase: boolean): string {
   return uppercase ? result.toUpperCase() : result;
 }
 
-function toRomanCounter(num: number, uppercase: boolean): string {
+export function toRomanCounter(num: number, uppercase: boolean): string {
   if (num <= 0 || num >= 4000) return String(num);
   const table: Array<[number, string]> = [
     [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'],
@@ -1155,6 +1242,47 @@ function toRomanCounter(num: number, uppercase: boolean): string {
     }
   }
   return uppercase ? out.toUpperCase() : out;
+}
+
+export function formatNumberingCounter(num: number, styleId: string): string {
+  const key = (styleId || 'decimal').trim().toLowerCase();
+  if (key === 'decimal-parentheses') {
+    return `(${num})`;
+  }
+  if (key === 'decimal-comma') {
+    return `${num},`;
+  }
+  if (key === 'arabic-indic') {
+    return `${toArabicIndicDigits(num)}.`;
+  }
+  if (key === 'arabic-abjad') {
+    return `${toArabicAbjadCounter(num)}،`;
+  }
+  if (key === 'decimal-leading-zero') {
+    const abs = Math.abs(num);
+    const padded = abs < 10 ? `0${abs}` : String(abs);
+    return `${num < 0 ? `-${padded}` : padded}.`;
+  }
+  if (key === 'lower-alpha' || key === 'lower-latin') {
+    return `${toAlphabeticCounter(num, false)}.`;
+  }
+  if (key === 'upper-alpha' || key === 'upper-latin') {
+    return `${toAlphabeticCounter(num, true)}.`;
+  }
+  if (key === 'lower-roman') {
+    return `${toRomanCounter(num, false)}.`;
+  }
+  if (key === 'upper-roman') {
+    return `${toRomanCounter(num, true)}.`;
+  }
+  if (key === 'legal-ordinal') {
+    const idx = Math.floor(num) - 1;
+    if (idx >= 0 && idx < ARABIC_LEGAL_ORDINALS.length) {
+      return ARABIC_LEGAL_ORDINALS[idx];
+    }
+    return `البند ${toArabicIndicDigits(num)}:`;
+  }
+  return `${num}.`;
 }
 
 function formatPdfExplicitListMarkerText(
@@ -1178,9 +1306,9 @@ function formatPdfExplicitListMarkerText(
     return '•';
   }
 
-  if (styleKey === 'none') return '';
+  if (styleKey === 'none' && numStyle === 'none') return '';
 
-  const effective = styleKey || numStyle || (
+  const effective = numStyle || (styleKey !== 'none' ? styleKey : '') || (
     typeAttr === 'a' ? 'lower-alpha' :
     typeAttr === 'A' ? 'upper-alpha' :
     typeAttr === 'i' ? 'lower-roman' :
@@ -1188,27 +1316,8 @@ function formatPdfExplicitListMarkerText(
     'decimal'
   );
 
-  if (effective === 'arabic-indic' || effective === 'arabic-abjad') {
-    return `${toArabicIndicDigits(index)}.`;
-  }
-  if (effective === 'decimal-leading-zero') {
-    const abs = Math.abs(index);
-    const padded = abs < 10 ? `0${abs}` : String(abs);
-    return `${index < 0 ? `-${padded}` : padded}.`;
-  }
-  if (effective === 'lower-alpha' || effective === 'lower-latin') {
-    return `${toAlphabeticCounter(index, false)}.`;
-  }
-  if (effective === 'upper-alpha' || effective === 'upper-latin') {
-    return `${toAlphabeticCounter(index, true)}.`;
-  }
-  if (effective === 'lower-roman') {
-    return `${toRomanCounter(index, false)}.`;
-  }
-  if (effective === 'upper-roman') {
-    return `${toRomanCounter(index, true)}.`;
-  }
-  return `${index}.`;
+  if (effective === 'none') return '';
+  return formatNumberingCounter(index, effective);
 }
 
 export const PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS = `
@@ -1569,6 +1678,83 @@ export function transformPdfCloneListsToExplicitRtlMarkers(
   });
 }
 
+export const PDF_EXPORT_UI_IGNORE_SELECTOR = [
+  '.no-print',
+  '.ui-floating-tools',
+  '.resize-handle',
+  '.shape-selection-overlay',
+  '.shape-resize-handle',
+  '.image-selection-overlay',
+  '.image-resize-handle',
+  '.page-boundary-dot',
+  '.crop-mark',
+  '.ruler',
+  '[data-ruler]',
+  '.editor-ruler',
+  '.word-ruler',
+  '.horizontal-ruler',
+  '.vertical-ruler',
+  '[data-word-caret="1"]',
+  '.word-caret',
+  '.caret-indicator',
+  '.selection-overlay',
+  '[data-selection-overlay="true"]',
+  '[data-preview-guide="true"]',
+  '[data-print-margin-guide="true"]',
+  '[data-ui-badge="true"]',
+  '[data-temp-badge="true"]',
+  '[data-editing-badge="true"]',
+  '[data-pdf-status-banner="true"]',
+  '[data-print-hide="true"]',
+  '[data-export-ignore="true"]',
+  '[data-shape-gallery-portal="true"]',
+  '.floating-toolbar',
+  'script',
+].join(', ');
+
+export const PDF_BIDI_ISOLATION_CSS = `
+  bdi,
+  [data-numeric="true"],
+  [data-financial="true"],
+  [data-bidi-isolate="true"],
+  .bidi-isolate,
+  .financial-amount,
+  [data-currency="true"] {
+    unicode-bidi: isolate !important;
+  }
+  [data-word-caret="1"],
+  .word-caret,
+  .caret-indicator,
+  .ruler,
+  [data-ruler],
+  .editor-ruler,
+  .word-ruler,
+  .horizontal-ruler,
+  .vertical-ruler,
+  [data-editing-badge="true"],
+  [data-temp-badge="true"],
+  [data-pdf-status-banner="true"],
+  [data-selection-overlay="true"],
+  .selection-overlay,
+  [data-print-margin-guide="true"],
+  [data-preview-guide="true"],
+  .shape-selection-overlay,
+  .shape-resize-handle,
+  .image-selection-overlay,
+  .image-resize-handle,
+  [data-export-ignore="true"] {
+    display: none !important;
+    visibility: hidden !important;
+  }
+  ::selection {
+    background: transparent !important;
+    color: inherit !important;
+  }
+  * {
+    caret-color: transparent !important;
+  }
+`;
+
 export const PDF_MATERIALIZED_LIST_MARKERS_CSS = `
   ol[data-pdf-materialized-list="true"],
   ul[data-pdf-materialized-list="true"],
@@ -1768,7 +1954,7 @@ export function materializeListNumbersForPdf(
     const minGutterPx =
       tagName === 'ul'
         ? (bulletCharAttr ? 28 : 24)
-        : (maxNumberAbs >= 100 ? 40 : maxNumberAbs >= 10 ? 32 : 24);
+        : (maxNumberAbs >= 100 ? 44 : maxNumberAbs >= 10 ? 34 : 26);
 
     const existingPadPx = parsePxFromInlineLength(
       listDir === 'rtl'
@@ -1839,13 +2025,33 @@ export function materializeListNumbersForPdf(
         return;
       }
 
-      // Compute visible marker text (strictly Arabic-Indic digits for RTL <ol> numeric styles)
+      // Compute visible marker text preserving explicit data-numbering-style (including custom start, parentheses, comma, and Arabic Abjad)
       const liBulletAttr = li.getAttribute('data-bullet-char') || bulletCharAttr;
-      const effectiveStyle = (liOwnStyleType || rawListStyleType || numberingStyleAttr || '').trim().toLowerCase();
+      const effectiveNumStyle = numberingStyleAttr.trim().toLowerCase();
+      const effectiveStyle = (effectiveNumStyle || liOwnStyleType || rawListStyleType || '').trim().toLowerCase();
       let markerText = '';
       if (tagName === 'ol') {
         if (effectiveStyle === 'none') {
           markerText = '';
+        } else if (
+          effectiveNumStyle &&
+          [
+            'decimal',
+            'decimal-parentheses',
+            'decimal-comma',
+            'decimal-leading-zero',
+            'arabic-indic',
+            'arabic-abjad',
+            'lower-alpha',
+            'lower-latin',
+            'upper-alpha',
+            'upper-latin',
+            'lower-roman',
+            'upper-roman',
+            'legal-ordinal',
+          ].includes(effectiveNumStyle)
+        ) {
+          markerText = formatNumberingCounter(currentNumber, effectiveNumStyle);
         } else if (
           listDir === 'rtl' &&
           !['lower-alpha', 'lower-latin', 'upper-alpha', 'upper-latin', 'lower-roman', 'upper-roman', 'decimal-leading-zero'].includes(effectiveStyle)
@@ -1887,7 +2093,8 @@ export function materializeListNumbersForPdf(
             textNode.textContent = raw.replace(/^\s*[•·▪▫■□◆◇●○◦🔹🔸✔️✔☑✅⁃]+\s+/, '');
           }
         } else if (tagName === 'ol') {
-          const dupNumRegex = /^\s*(?:\(?[0-9٠-٩]+\)|[0-9٠-٩]+[.\-)]|[أ-ي][.\-)])\s+/;
+          const dupNumRegex =
+            /^\s*(?:\([0-9٠-٩]+\)|[0-9٠-٩]+[.\-،,)]|[IVXLCDMivxlcdm]+\.|[A-Za-z][.\-)]|(?:هـ|[أبتثجحخدذرزسشصضطظعغفقكلمنوي])[.\-،,)])\s+/;
           if (dupNumRegex.test(raw)) {
             textNode.textContent = raw.replace(dupNumRegex, '');
           }
@@ -1968,6 +2175,9 @@ export function materializeListNumbersForPdf(
         markerSpan.style.setProperty('font-family', '"Segoe UI Symbol", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "DejaVu Sans", sans-serif', 'important');
       } else {
         markerSpan.style.setProperty('font-weight', li.style.fontWeight || 'inherit', 'important');
+        if (li.style.fontSize) {
+          markerSpan.style.setProperty('font-size', li.style.fontSize, 'important');
+        }
         if (li.style.fontFamily) {
           markerSpan.style.setProperty('font-family', li.style.fontFamily, 'important');
         }
@@ -1989,11 +2199,11 @@ export function materializeListNumbersForPdf(
 export const NEWSPAPER_COLUMN_GAP_PX = 24;
 export const NEWSPAPER_COLUMN_RULE = '1px solid #cbd5e1';
 
-/** Adjustable PDF Export Compression & Quality Constants (Easily modifiable per user request) */
-export const PDF_TEXT_PAGE_QUALITY = 0.94;
-export const PDF_TEXT_PAGE_SCALE = 2.5;
-export const PDF_IMAGE_PAGE_QUALITY = 0.95;
-export const PDF_IMAGE_PAGE_SCALE = 2.8;
+/** Adjustable PDF Export Compression & Quality Constants (balanced JPEG 0.82–0.85, scale 2) */
+export const PDF_TEXT_PAGE_QUALITY = 0.84;
+export const PDF_TEXT_PAGE_SCALE = 2;
+export const PDF_IMAGE_PAGE_QUALITY = 0.83;
+export const PDF_IMAGE_PAGE_SCALE = 2;
 
 export function applyNewspaperColumnsAttributes(
   el: HTMLElement,

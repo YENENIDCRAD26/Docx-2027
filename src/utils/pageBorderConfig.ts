@@ -212,6 +212,95 @@ export interface ResolvedPageBorderLayout {
   alignWithText: boolean;
   applyTo: PageBorderApplyTo;
   zIndex: number;
+  frameThicknessPt: number;
+  innerGapPt: number;
+  isOrnateFrame: boolean;
+}
+
+/**
+ * Computes the real visual thickness (in pt) from the outer edge of the frame
+ * to its innermost stroke/ornament so thick or decorative borders sit inside the margin band
+ * without touching the text or numbered lines.
+ */
+export function computeFrameThicknessPt(
+  artFrame: string,
+  patternId: string,
+  preset: PageBorderPreset,
+  widthPt: number
+): { frameThicknessPt: number; innerGapPt: number; isOrnateFrame: boolean } {
+  const effectiveStyle = artFrame !== 'none' ? artFrame : patternId;
+  if (!effectiveStyle || effectiveStyle === 'none') {
+    return { frameThicknessPt: 0, innerGapPt: 0, isOrnateFrame: false };
+  }
+
+  const isShadowOr3D = preset === 'shadow' || preset === '3d' || effectiveStyle === 'shadow';
+  const shadowReservePt = isShadowOr3D ? 3 : 0;
+
+  if (
+    effectiveStyle === 'royal' ||
+    effectiveStyle === 'islamic' ||
+    effectiveStyle === 'andalous' ||
+    effectiveStyle === 'diwani'
+  ) {
+    const outerW = Math.max(widthPt, 2);
+    // outer border + 10px (~7.5pt) inner dashed ring + slight visual cushion
+    return { frameThicknessPt: Math.round((outerW + 8.5 + shadowReservePt) * 10) / 10, innerGapPt: 8, isOrnateFrame: true };
+  }
+
+  if (effectiveStyle === 'certificate') {
+    const outerW = Math.max(widthPt, 3);
+    // outer border + 12px (~9pt) inner dashed ring
+    return { frameThicknessPt: Math.round((outerW + 9.5 + shadowReservePt) * 10) / 10, innerGapPt: 8, isOrnateFrame: true };
+  }
+
+  if (effectiveStyle === 'gold') {
+    const outerW = Math.max(widthPt, 2.75);
+    // outer border + 6px (~4.5pt) gold inner ring + corner diamond
+    return { frameThicknessPt: Math.round((outerW + 6.5 + shadowReservePt) * 10) / 10, innerGapPt: 7.5, isOrnateFrame: true };
+  }
+
+  if (effectiveStyle === 'triple') {
+    const linePt = Math.max(0.75, widthPt * 0.35);
+    const step1Pt = Math.max(2.6, linePt + 2);
+    return {
+      frameThicknessPt: Math.round((step1Pt * 2 + linePt + shadowReservePt) * 10) / 10,
+      innerGapPt: 7,
+      isOrnateFrame: false,
+    };
+  }
+
+  if (
+    effectiveStyle === 'court' ||
+    effectiveStyle === 'double' ||
+    effectiveStyle === 'double-navy' ||
+    effectiveStyle === 'thick-thin' ||
+    effectiveStyle === 'thin-thick'
+  ) {
+    const isThickThin = effectiveStyle === 'thick-thin' || effectiveStyle === 'court';
+    const isThinThick = effectiveStyle === 'thin-thick';
+    const outerPt = isThickThin
+      ? Math.max(1.5, widthPt * 0.65)
+      : isThinThick
+      ? Math.max(0.75, widthPt * 0.28)
+      : Math.max(0.75, widthPt * 0.42);
+    const innerPt = isThickThin
+      ? Math.max(0.75, widthPt * 0.25)
+      : isThinThick
+      ? Math.max(1.5, widthPt * 0.65)
+      : outerPt;
+    const gapPt = Math.max(2.25, outerPt + 1.5);
+    return {
+      frameThicknessPt: Math.round((gapPt + innerPt + shadowReservePt) * 10) / 10,
+      innerGapPt: 6.5,
+      isOrnateFrame: false,
+    };
+  }
+
+  return {
+    frameThicknessPt: Math.round((widthPt + shadowReservePt) * 10) / 10,
+    innerGapPt: isShadowOr3D ? 7 : 6,
+    isOrnateFrame: false,
+  };
 }
 
 export function resolvePageBorderLayout(
@@ -271,30 +360,75 @@ export function resolvePageBorderLayout(
   const headerHeightCm = showHeader ? Math.max(0.65, Math.min(1.4, marginsCm.top * 0.55)) : 0;
   const footerHeightCm = showFooter ? Math.max(0.5, Math.min(1.2, marginsCm.bottom * 0.5)) : 0;
 
+  const { frameThicknessPt, innerGapPt, isOrnateFrame } = enabled
+    ? computeFrameThicknessPt(artFrame, patternId, preset, widthPt)
+    : { frameThicknessPt: 0, innerGapPt: 0, isOrnateFrame: false };
+
+  // Hard minimum print-safe clearance from the outer A4 paper edge (~0.28cm–0.42cm)
+  // so frames never glue to the physical edge of the sheet even when margins are narrow.
+  const minPaperEdgeSafePt = isOrnateFrame ? 10 : 8;
+  const bandOutwardPt = frameThicknessPt + innerGapPt;
+
+  const computeMarginAnchoredInsetPt = (
+    boundaryPt: number,
+    userOffsetPt: number,
+    preferInsideMarginBand: boolean
+  ): number => {
+    const safeOuterMax = Math.max(minPaperEdgeSafePt, boundaryPt - frameThicknessPt - 3);
+    const idealFramedPos = Math.max(minPaperEdgeSafePt, boundaryPt - bandOutwardPt);
+
+    if (preferInsideMarginBand) {
+      // Anchor officially inside the document margin band around the text area
+      // while allowing subtle user customization within [minPaperEdgeSafePt, safeOuterMax].
+      const hasCustomMarginOffset =
+        docState?.pageBorderMarginsPt !== undefined &&
+        userOffsetPt !== DEFAULT_BORDER_MARGINS_PT.top;
+      if (hasCustomMarginOffset && boundaryPt > bandOutwardPt + minPaperEdgeSafePt) {
+        const clampedCustom = Math.max(minPaperEdgeSafePt, Math.min(safeOuterMax, userOffsetPt));
+        return Math.round(clampedCustom * 10) / 10;
+      }
+      return Math.round(idealFramedPos * 10) / 10;
+    }
+
+    // Measure outward from printable text bounds (bounded so frame stays off the paper edge and off the text)
+    const desiredFromText = boundaryPt - Math.min(userOffsetPt, Math.max(frameThicknessPt + 2, boundaryPt - minPaperEdgeSafePt));
+    const clampedFromText = Math.max(minPaperEdgeSafePt, Math.min(safeOuterMax, Math.min(desiredFromText, idealFramedPos)));
+    return Math.round(clampedFromText * 10) / 10;
+  };
+
   let insetPt: PageBorderMarginsPt;
-  if (measureFrom === 'edge') {
-    insetPt = {
-      top: Math.round((marginsPt.top + (!surroundHeader && showHeader ? headerHeightCm * CM_TO_PT : 0)) * 10) / 10,
-      bottom: Math.round((marginsPt.bottom + (!surroundFooter && showFooter ? footerHeightCm * CM_TO_PT : 0)) * 10) / 10,
-      right: marginsPt.right,
-      left: marginsPt.left,
-    };
+  if (!enabled) {
+    insetPt = { top: 0, bottom: 0, right: 0, left: 0 };
   } else {
-    // Measure outward from printable text bounds
-    const bodyTopCm = showHeader
-      ? Math.max(marginsCm.top, headerHeightCm + 0.1)
-      : marginsCm.top;
-    const bodyBottomCm = showFooter
-      ? Math.max(marginsCm.bottom, footerHeightCm + 0.1)
-      : marginsCm.bottom;
-    const textTopBoundaryCm = surroundHeader && showHeader ? marginsCm.top : bodyTopCm;
-    const textBottomBoundaryCm = surroundFooter && showFooter ? marginsCm.bottom : bodyBottomCm;
+    const bodyTopBoundaryPt = (showHeader ? Math.max(marginsCm.top, headerHeightCm + 0.1) : marginsCm.top) * CM_TO_PT;
+    const bodyBottomBoundaryPt = (showFooter ? Math.max(marginsCm.bottom, footerHeightCm + 0.1) : marginsCm.bottom) * CM_TO_PT;
+
+    const topBoundaryPt = showHeader && !surroundHeader
+      ? Math.max(bodyTopBoundaryPt, headerHeightCm * CM_TO_PT + bandOutwardPt * 0.5)
+      : marginsCm.top * CM_TO_PT;
+    const bottomBoundaryPt = showFooter && !surroundFooter
+      ? Math.max(bodyBottomBoundaryPt, footerHeightCm * CM_TO_PT + bandOutwardPt * 0.5)
+      : marginsCm.bottom * CM_TO_PT;
+
+    const rightBoundaryPt = marginsCm.right * CM_TO_PT;
+    const leftBoundaryPt = marginsCm.left * CM_TO_PT;
+
+    const useMarginBand = measureFrom === 'edge';
+    // When surrounding header/footer, ensure top/bottom border sits neatly above header/footer content
+    const effectiveTopPt =
+      showHeader && surroundHeader
+        ? Math.max(minPaperEdgeSafePt, Math.min(topBoundaryPt - innerGapPt, 12))
+        : computeMarginAnchoredInsetPt(topBoundaryPt, marginsPt.top, useMarginBand);
+    const effectiveBottomPt =
+      showFooter && surroundFooter
+        ? Math.max(minPaperEdgeSafePt, Math.min(bottomBoundaryPt - innerGapPt, 12))
+        : computeMarginAnchoredInsetPt(bottomBoundaryPt, marginsPt.bottom, useMarginBand);
 
     insetPt = {
-      top: Math.max(2, Math.round((textTopBoundaryCm * CM_TO_PT - Math.min(marginsPt.top, textTopBoundaryCm * CM_TO_PT - 2)) * 10) / 10),
-      bottom: Math.max(2, Math.round((textBottomBoundaryCm * CM_TO_PT - Math.min(marginsPt.bottom, textBottomBoundaryCm * CM_TO_PT - 2)) * 10) / 10),
-      right: Math.max(2, Math.round((marginsCm.right * CM_TO_PT - Math.min(marginsPt.right, Math.max(0, marginsCm.right * CM_TO_PT - 2))) * 10) / 10),
-      left: Math.max(2, Math.round((marginsCm.left * CM_TO_PT - Math.min(marginsPt.left, Math.max(0, marginsCm.left * CM_TO_PT - 2))) * 10) / 10),
+      top: Math.round(effectiveTopPt * 10) / 10,
+      bottom: Math.round(effectiveBottomPt * 10) / 10,
+      right: computeMarginAnchoredInsetPt(rightBoundaryPt, marginsPt.right, useMarginBand),
+      left: computeMarginAnchoredInsetPt(leftBoundaryPt, marginsPt.left, useMarginBand),
     };
   }
 
@@ -318,6 +452,9 @@ export function resolvePageBorderLayout(
     alignWithText,
     applyTo,
     zIndex: alwaysInFront ? 22 : 3,
+    frameThicknessPt,
+    innerGapPt,
+    isOrnateFrame,
   };
 }
 

@@ -35,7 +35,17 @@ export interface DocumentContextCache {
 }
 
 const LEARNED_WORDS_STORAGE_KEY = 'arab_office_keyboard_learned_words_v1';
-const MAX_LEARNED_WORDS = 160;
+const MAX_LEARNED_WORDS = 240;
+
+export interface LearnedWordEntry {
+  word: string;
+  count: number;
+  lastUsed: number;
+}
+
+let learnedWordsMemoryCache: Record<string, { count: number; lastUsed: number }> | null = null;
+let learnedWordsFlushTimer: number | null = null;
+let learnedWordsDirty = false;
 
 // Common Excel Formulas for Spreadsheet mode
 const EXCEL_FORMULAS = [
@@ -304,51 +314,148 @@ export function extractTypingContext(
 }
 
 /**
- * Persist accepted predictions locally so user vocabulary ranks higher over time
+ * Persist accepted & typed words locally with frequency + recency ranking
  */
-function getLearnedWordsMap(): Record<string, number> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
-  try {
-    const raw = window.localStorage.getItem(LEARNED_WORDS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
+function scoreLearnedEntry(entry: { count: number; lastUsed: number }, now: number): number {
+  const ageHours = Math.max(0, (now - (entry.lastUsed || 0)) / 3600000);
+  const recencyBoost = 24 / (1 + ageHours / 18);
+  return entry.count * 6 + recencyBoost;
 }
 
-export function recordLearnedWord(rawText: string): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  const clean = (rawText || '').trim();
-  if (!clean || clean.length < 2 || clean.startsWith('=')) return;
-  // Store individual words if short phrase, or full short token (up to 40 chars)
+function loadLearnedWordsCache(): Record<string, { count: number; lastUsed: number }> {
+  if (learnedWordsMemoryCache !== null) return learnedWordsMemoryCache;
+  const fresh: Record<string, { count: number; lastUsed: number }> = {};
+  if (typeof window === 'undefined' || !window.localStorage) {
+    learnedWordsMemoryCache = fresh;
+    return fresh;
+  }
   try {
-    const map = getLearnedWordsMap();
-    map[clean] = (map[clean] || 0) + 1;
-
-    // Also record last/first tokens for single words in short phrases
-    const parts = clean.split(/\s+/).filter((p) => p.length >= 2);
-    if (parts.length > 1 && parts.length <= 5) {
-      for (const part of parts) {
-        map[part] = (map[part] || 0) + 1;
+    const raw = window.localStorage.getItem(LEARNED_WORDS_STORAGE_KEY);
+    if (!raw) {
+      learnedWordsMemoryCache = fresh;
+      return fresh;
+    }
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      const now = Date.now();
+      for (const [key, val] of Object.entries(parsed)) {
+        if (!key || key.length < 2) continue;
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          fresh[key] = { count: Math.max(1, val), lastUsed: now - 86400000 };
+        } else if (val && typeof val === 'object') {
+          const obj = val as { count?: number; lastUsed?: number };
+          const count = typeof obj.count === 'number' && Number.isFinite(obj.count) ? Math.max(1, obj.count) : 1;
+          const lastUsed = typeof obj.lastUsed === 'number' && Number.isFinite(obj.lastUsed) ? obj.lastUsed : now;
+          fresh[key] = { count, lastUsed };
+        }
       }
     }
+  } catch {
+    // ignore corrupted storage
+  }
+  learnedWordsMemoryCache = fresh;
+  return fresh;
+}
 
-    const entries = Object.entries(map);
-    if (entries.length > MAX_LEARNED_WORDS) {
-      entries.sort((a, b) => b[1] - a[1]);
-      const trimmed: Record<string, number> = {};
-      for (const [k, v] of entries.slice(0, MAX_LEARNED_WORDS)) {
-        trimmed[k] = v;
-      }
-      window.localStorage.setItem(LEARNED_WORDS_STORAGE_KEY, JSON.stringify(trimmed));
-    } else {
-      window.localStorage.setItem(LEARNED_WORDS_STORAGE_KEY, JSON.stringify(map));
-    }
+function trimLearnedWordsCache(map: Record<string, { count: number; lastUsed: number }>): void {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_LEARNED_WORDS) return;
+  const now = Date.now();
+  entries.sort((a, b) => scoreLearnedEntry(b[1], now) - scoreLearnedEntry(a[1], now));
+  const next: Record<string, { count: number; lastUsed: number }> = {};
+  for (const [k, v] of entries.slice(0, MAX_LEARNED_WORDS)) {
+    next[k] = v;
+  }
+  learnedWordsMemoryCache = next;
+}
+
+export function flushLearnedWords(): void {
+  if (learnedWordsFlushTimer !== null) {
+    window.clearTimeout(learnedWordsFlushTimer);
+    learnedWordsFlushTimer = null;
+  }
+  if (!learnedWordsDirty || !learnedWordsMemoryCache) return;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    trimLearnedWordsCache(learnedWordsMemoryCache);
+    window.localStorage.setItem(LEARNED_WORDS_STORAGE_KEY, JSON.stringify(learnedWordsMemoryCache));
+    learnedWordsDirty = false;
   } catch {
     // ignore storage quota errors
   }
+}
+
+export function getLearnedWordsList(): LearnedWordEntry[] {
+  const map = loadLearnedWordsCache();
+  const now = Date.now();
+  return Object.entries(map)
+    .map(([word, meta]) => ({ word, count: meta.count, lastUsed: meta.lastUsed }))
+    .sort((a, b) => scoreLearnedEntry(b, now) - scoreLearnedEntry(a, now));
+}
+
+export function removeLearnedWord(word: string): LearnedWordEntry[] {
+  const map = loadLearnedWordsCache();
+  if (word in map) {
+    delete map[word];
+    learnedWordsDirty = true;
+    flushLearnedWords();
+  }
+  return getLearnedWordsList();
+}
+
+export function clearAllLearnedWords(): void {
+  learnedWordsMemoryCache = {};
+  learnedWordsDirty = false;
+  if (learnedWordsFlushTimer !== null) {
+    window.clearTimeout(learnedWordsFlushTimer);
+    learnedWordsFlushTimer = null;
+  }
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.removeItem(LEARNED_WORDS_STORAGE_KEY);
+    } catch {}
+  }
+}
+
+function getLearnedWordsMap(): Record<string, { count: number; lastUsed: number }> {
+  return loadLearnedWordsCache();
+}
+
+function isLearnableToken(raw: string): boolean {
+  const clean = (raw || '').trim();
+  if (clean.length < 2 || clean.length > 42 || clean.startsWith('=')) return false;
+  if (PURE_NUMBER_OR_AMOUNT_REGEX.test(clean)) return false;
+  return ARABIC_CHAR_REGEX.test(clean) || LATIN_CHAR_REGEX.test(clean);
+}
+
+export function queueLearnedWord(rawText: string, flushDelayMs = 900): void {
+  const clean = (rawText || '')
+    .trim()
+    .replace(/^[«"'(\[{،؛.!?؟:]+|[»"')\]}،؛.!?؟:]+$/g, '');
+  if (!isLearnableToken(clean)) return;
+  const map = loadLearnedWordsCache();
+  const now = Date.now();
+  const prev = map[clean];
+  map[clean] = { count: (prev?.count || 0) + 1, lastUsed: now };
+
+  const parts = clean.split(/\s+/).filter((p) => isLearnableToken(p));
+  if (parts.length > 1 && parts.length <= 5) {
+    for (const part of parts) {
+      const pPrev = map[part];
+      map[part] = { count: (pPrev?.count || 0) + 1, lastUsed: now };
+    }
+  }
+  learnedWordsDirty = true;
+  if (typeof window === 'undefined') return;
+  if (learnedWordsFlushTimer !== null) return;
+  learnedWordsFlushTimer = window.setTimeout(() => {
+    flushLearnedWords();
+  }, flushDelayMs);
+}
+
+export function recordLearnedWord(rawText: string): void {
+  queueLearnedWord(rawText, 0);
+  flushLearnedWords();
 }
 
 /**
@@ -436,12 +543,12 @@ export function getContextualKeyboardSuggestions(params: {
   // -------------------------------------------------------------------------
   if (prefix.length > 0 && isNumericPrefix) {
     if (detectedLang === 'ar') {
-      for (const unit of ['ريال', 'ريال يمني', 'ألف', 'مليون', 'عام', '٪', 'م', 'ساعة']) {
+      for (const unit of ['ريال', 'دولار', 'ألف', 'مليون', '٪', 'ريال يمني', 'ساعة', 'م']) {
         pushSuggestion({
           text: unit,
           category: 'finance',
           source: 'context',
-          confidence: 0.9,
+          confidence: 0.92,
           actionType: 'insert-next',
         });
       }
@@ -451,7 +558,7 @@ export function getContextualKeyboardSuggestions(params: {
           text: unit,
           category: 'finance',
           source: 'context',
-          confidence: 0.9,
+          confidence: 0.92,
           actionType: 'insert-next',
         });
       }
@@ -483,7 +590,10 @@ export function getContextualKeyboardSuggestions(params: {
 
     const isArabicPrefix = ARABIC_CHAR_REGEX.test(prefix) || detectedLang === 'ar';
     const learnedMap = getLearnedWordsMap();
-    const learnedEntries = Object.entries(learnedMap).sort((a, b) => b[1] - a[1]);
+    const scoreNow = Date.now();
+    const learnedEntries = Object.entries(learnedMap).sort(
+      (a, b) => scoreLearnedEntry(b[1], scoreNow) - scoreLearnedEntry(a[1], scoreNow)
+    );
 
     if (isArabicPrefix && !prefix.startsWith('=')) {
       const normPrefix = normalizeArabic(prefix);
@@ -502,7 +612,21 @@ export function getContextualKeyboardSuggestions(params: {
         }
       }
 
-      // 1B. Active paragraph words matching Arabic prefix (highest contextual relevance)
+      // 1B. Learned user vocabulary matching Arabic prefix (ranked by frequency + recency)
+      for (const [word, meta] of learnedEntries) {
+        if (!ARABIC_CHAR_REGEX.test(word)) continue;
+        const normWord = normalizeArabic(word);
+        if (normWord.startsWith(normPrefix) && normWord !== normPrefix) {
+          pushSuggestion({
+            text: word,
+            source: 'history',
+            confidence: 0.985 + Math.min(0.014, meta.count * 0.002),
+            actionType: 'replace-prefix',
+          });
+        }
+      }
+
+      // 1C. Active paragraph words matching Arabic prefix (high contextual relevance)
       if (paragraphCtx?.words.length) {
         for (const pWord of paragraphCtx.words) {
           if (!ARABIC_CHAR_REGEX.test(pWord)) continue;
@@ -511,24 +635,10 @@ export function getContextualKeyboardSuggestions(params: {
             pushSuggestion({
               text: pWord,
               source: 'context',
-              confidence: 0.985,
+              confidence: 0.98,
               actionType: 'replace-prefix',
             });
           }
-        }
-      }
-
-      // 1C. Learned words matching Arabic prefix
-      for (const [word, count] of learnedEntries) {
-        if (!ARABIC_CHAR_REGEX.test(word)) continue;
-        const normWord = normalizeArabic(word);
-        if (normWord.startsWith(normPrefix) && normWord !== normPrefix) {
-          pushSuggestion({
-            text: word,
-            source: 'history',
-            confidence: 0.98 + Math.min(0.015, count * 0.002),
-            actionType: 'replace-prefix',
-          });
         }
       }
 

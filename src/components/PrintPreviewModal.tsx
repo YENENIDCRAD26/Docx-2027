@@ -23,7 +23,6 @@ import {
   FileCheck,
   Sparkles,
   Table,
-  Camera,
   Folder,
   Smartphone,
   HardDrive,
@@ -36,10 +35,8 @@ import {
   Globe
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
-import { ScreenshotPreviewModal } from './ScreenshotPreviewModal';
 import { FolderManagerModal } from './FolderManagerModal';
 import { 
-  captureElementScreenshot300Dpi, 
   downloadBlob, 
   generateWordPdfBlob, 
   generateExcelPdfBlob, 
@@ -215,7 +212,7 @@ export interface ComprehensiveDestination {
   badgeColor: string;
   iconBg: string;
   shortName: string;
-  actionType: 'pdf' | 'print' | 'whatsapp' | 'bluetooth' | 'download' | 'network' | 'scan';
+  actionType: 'pdf' | 'print' | 'whatsapp' | 'bluetooth' | 'download' | 'network';
 }
 
 export const COMPREHENSIVE_DESTINATIONS: ComprehensiveDestination[] = [
@@ -278,16 +275,6 @@ export const COMPREHENSIVE_DESTINATIONS: ComprehensiveDestination[] = [
     iconBg: 'bg-sky-500/20 text-sky-300',
     shortName: 'طباعة Wi-Fi',
     actionType: 'network'
-  },
-  {
-    id: 'scan_snapshot',
-    title: 'لقطة مستند 300 DPI',
-    subtitle: 'مسح ضوئي عالي الدقة مقصوص كصورة',
-    badge: 'مسح',
-    badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-    iconBg: 'bg-purple-500/20 text-purple-300',
-    shortName: 'لقطة 300 DPI',
-    actionType: 'scan'
   }
 ];
 
@@ -298,7 +285,6 @@ export const PRINTERS_LIST: PrinterDevice[] = [
   { id: 'bluetooth', name: 'مشاركة عبر بلوتوث وقريب (Bluetooth & Quick Share)', type: 'system', status: 'نقل لاسلكي 📶' },
   { id: 'download_folder', name: 'حفظ في مجلد أندرويد المعتمد (Android Storage)', type: 'system', status: 'حفظ محلي في التخزين 📱' },
   { id: 'cloud_print', name: 'طباعة شبكية وسحابية (Wi-Fi / Network)', type: 'network', status: 'طابعات Wi-Fi والشبكة ☁️' },
-  { id: 'scan_snapshot', name: 'لقطة مستند ممسوح ضوئياً (300 DPI Snapshot)', type: 'system', status: 'مسح ضوئي عالي الدقة 📸' },
 ];
 
 interface PrintPreviewModalProps {
@@ -432,12 +418,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
   const [appliedNotification, setAppliedNotification] = useState<boolean>(false);
 
-  // Preview page screenshot states (لقطة شاشة الصفحة المعاينة بدقة 300 DPI)
-  const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
-  const [screenshotBlob, setScreenshotBlob] = useState<Blob | null>(null);
-  const [isScreenshotPreviewOpen, setIsScreenshotPreviewOpen] = useState(false);
-  const [isCapturingScreenshot, setIsCapturingScreenshot] = useState(false);
-  const [screenshotToast, setScreenshotToast] = useState<string | null>(null);
+  // Toast notification state for save destination & preview feedback
+  const [previewToast, setPreviewToast] = useState<string | null>(null);
 
   // Storage Location & Folder Selection states (تحديد واختيار مجلد الحفظ في وحدة التخزين أو SD)
   const [storageType, setStorageType] = useState<'internal' | 'sd'>(() => {
@@ -463,81 +445,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       localStorage.setItem('office_save_active_folder', folderName);
       localStorage.setItem('office_save_storage_type', storage);
     } catch {}
-    setScreenshotToast(`تم تحديد مجلد الحفظ: ${folderName} (${storage === 'internal' ? 'وحدة التخزين الداخلية 📱' : 'بطاقة الذاكرة SD 💾'}) ✓`);
-    setTimeout(() => setScreenshotToast(null), 3000);
-  };
-
-  // Capture current preview sheet cleanly at 300 DPI
-  const handleCapturePreviewScreenshot = async () => {
-    setIsCapturingScreenshot(true);
-    setScreenshotToast('جاري التقاط لقطة شاشة الصفحة بدقة 300 نقطة في البوصة...');
-    try {
-      const target =
-        document.querySelector<HTMLElement>(
-          `#print-preview-export-source .print-preview-export-sheet[data-export-page-index="${currentPage - 1}"]`
-        ) || document.getElementById('print-preview-rendered-sheet');
-      if (!target) {
-        throw new Error('Preview sheet element not found');
-      }
-
-      const res = await captureElementScreenshot300Dpi(target, { format: 'png' });
-      setScreenshotDataUrl(res.dataUrl);
-      setScreenshotBlob(res.blob);
-      setIsScreenshotPreviewOpen(true);
-      setScreenshotToast('تم التقاط لقطة الشاشة بدقة 300 DPI مقصوصة تماماً على مقاس الورقة بنجاح ✓');
-    } catch (e) {
-      console.error('Failed to capture preview sheet screenshot', e);
-      setScreenshotToast('تعذر التقاط لقطة الشاشة، يرجى إعادة المحاولة');
-    } finally {
-      setIsCapturingScreenshot(false);
-      setTimeout(() => setScreenshotToast(null), 3000);
-    }
-  };
-
-  // Instant direct PNG download (300 DPI)
-  const handleDirectPngSave = async () => {
-    try {
-      setScreenshotToast('جاري تنزيل صورة PNG فائقة النقاء (300 DPI)...');
-      const target =
-        document.querySelector<HTMLElement>(
-          `#print-preview-export-source .print-preview-export-sheet[data-export-page-index="${currentPage - 1}"]`
-        ) || document.getElementById('print-preview-rendered-sheet');
-      if (target) {
-        const res = await captureElementScreenshot300Dpi(target, { format: 'png' });
-        const docTitle = (mode === 'word' ? wordState?.title : excelTitle) || 'مستند';
-        const cleanName = docTitle.replace(/\.[^/.]+$/, '');
-        downloadBlob(res.blob, `${cleanName}_صفحة_${currentPage}_300dpi.png`);
-        setScreenshotToast('تم تنزيل صفحة المعاينة كصورة PNG فائقة النقاء بنجاح ✓');
-      }
-    } catch (e) {
-      console.error(e);
-      setScreenshotToast('حدث خطأ أثناء تنزيل PNG');
-    } finally {
-      setTimeout(() => setScreenshotToast(null), 3000);
-    }
-  };
-
-  // Instant direct JPG download (Lightweight)
-  const handleDirectJpgSave = async () => {
-    try {
-      setScreenshotToast('جاري تنزيل صورة JPG خفيفة وعالية الوضوح...');
-      const target =
-        document.querySelector<HTMLElement>(
-          `#print-preview-export-source .print-preview-export-sheet[data-export-page-index="${currentPage - 1}"]`
-        ) || document.getElementById('print-preview-rendered-sheet');
-      if (target) {
-        const res = await captureElementScreenshot300Dpi(target, { format: 'jpeg', quality: 0.95 });
-        const docTitle = (mode === 'word' ? wordState?.title : excelTitle) || 'مستند';
-        const cleanName = docTitle.replace(/\.[^/.]+$/, '');
-        downloadBlob(res.blob, `${cleanName}_صفحة_${currentPage}.jpg`);
-        setScreenshotToast('تم تنزيل صفحة المعاينة كصورة JPG خفيفة بنجاح ✓');
-      }
-    } catch (e) {
-      console.error(e);
-      setScreenshotToast('حدث خطأ أثناء تنزيل JPG');
-    } finally {
-      setTimeout(() => setScreenshotToast(null), 3000);
-    }
+    setPreviewToast(`تم تحديد مجلد الحفظ: ${folderName} (${storage === 'internal' ? 'وحدة التخزين الداخلية 📱' : 'بطاقة الذاكرة SD 💾'}) ✓`);
+    setTimeout(() => setPreviewToast(null), 3000);
   };
 
   // Reset viewport-aware state when modal opens or mode switches
@@ -1123,12 +1032,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       return;
     }
 
-    // If Scan snapshot selected
-    if (selectedPrinterId === 'scan_snapshot') {
-      handleCapturePreviewScreenshot();
-      return;
-    }
-
     if (onPrint) {
       onPrint();
       return;
@@ -1532,8 +1435,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         return <HardDrive className={`${className} text-teal-300`} />;
       case 'cloud_print':
         return <Globe className={`${className} text-sky-300`} />;
-      case 'scan_snapshot':
-        return <Camera className={`${className} text-purple-300`} />;
       default:
         return <Printer className={`${className} text-slate-300`} />;
     }
@@ -1836,59 +1737,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   </div>
                 </div>
 
-                {/* 5. ميزة التقاط لقطة شاشة الصفحة المعاينة (لقطة الصفحة 📸) */}
-                <div className="bg-gradient-to-r from-slate-900 via-slate-800/90 to-teal-950/60 border border-teal-800/60 rounded-2xl p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className="w-7 h-7 rounded-lg bg-teal-600/30 flex items-center justify-center text-teal-300">
-                        <Camera className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h4 className="text-xs font-bold text-white flex items-center gap-1.5">
-                          <span>لقطة شاشة الورقة المعاينة للطباعة 📸</span>
-                        </h4>
-                        <p className="text-[10px] text-teal-200/80">
-                          بدقة 300 نقطة في البوصة مقصوصة تماماً على مقاس الورقة
-                        </p>
-                      </div>
-                    </div>
-                    <span className="text-[10px] bg-teal-500/20 text-teal-300 border border-teal-500/40 px-2 py-0.5 rounded-full font-mono font-bold">
-                      300 DPI
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                    <button
-                      onClick={handleCapturePreviewScreenshot}
-                      disabled={isCapturingScreenshot}
-                      className="py-2 px-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold flex items-center justify-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer text-xs disabled:opacity-50"
-                      title="فتح نافذة المعاينة مع أدوات التنزيل والمشاركة والطباعة"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>{isCapturingScreenshot ? 'جاري الالتقاط...' : 'معاينة اللقطة 📸'}</span>
-                    </button>
-
-                    <button
-                      onClick={handleDirectPngSave}
-                      className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer text-xs"
-                      title="حفظ وتنزيل فوري بصيغة PNG فائقة النقاء 300 DPI"
-                    >
-                      <Download className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>تحميل PNG فوري 🖼️</span>
-                    </button>
-
-                    <button
-                      onClick={handleDirectJpgSave}
-                      className="py-2 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer text-xs"
-                      title="حفظ وتنزيل فوري بصيغة JPG خفيفة"
-                    >
-                      <Download className="w-3.5 h-3.5 text-blue-400" />
-                      <span>تحميل JPG فوري 📸</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* 6. تحديد واختيار مجلد الحفظ في وحدة التخزين أندرويد للهاتف الجوال أو SD */}
+                {/* 5. تحديد واختيار مجلد الحفظ في وحدة التخزين أندرويد للهاتف الجوال أو SD */}
                 <div className="bg-slate-800/80 border border-slate-700/80 rounded-2xl p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="font-bold text-slate-200 text-xs flex items-center gap-1.5">
@@ -1915,8 +1764,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         try {
                           localStorage.setItem('office_save_storage_type', 'internal');
                         } catch {}
-                        setScreenshotToast('تم التبديل إلى وحدة التخزين الداخلية للهاتف الجوال 📱');
-                        setTimeout(() => setScreenshotToast(null), 2500);
+                        setPreviewToast('تم التبديل إلى وحدة التخزين الداخلية للهاتف الجوال 📱');
+                        setTimeout(() => setPreviewToast(null), 2500);
                       }}
                       className={`py-1.5 px-2 rounded-xl border flex items-center justify-center gap-1.5 font-bold transition cursor-pointer text-[11px] ${
                         storageType === 'internal'
@@ -1935,8 +1784,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         try {
                           localStorage.setItem('office_save_storage_type', 'sd');
                         } catch {}
-                        setScreenshotToast('تم التبديل إلى بطاقة الذاكرة SD 💾 (النسخ الاحتياطي للمكتب)');
-                        setTimeout(() => setScreenshotToast(null), 2500);
+                        setPreviewToast('تم التبديل إلى بطاقة الذاكرة SD 💾 (النسخ الاحتياطي للمكتب)');
+                        setTimeout(() => setPreviewToast(null), 2500);
                       }}
                       className={`py-1.5 px-2 rounded-xl border flex items-center justify-center gap-1.5 font-bold transition cursor-pointer text-[11px] ${
                         storageType === 'sd'
@@ -2638,7 +2487,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                     )}
 
                     {/* Optional Dashed Margin Guides (clean rectangle without text label) */}
-                    {showMarginGuides && !isCapturingScreenshot && (
+                    {showMarginGuides && (
                       <div
                         data-preview-guide="true"
                         style={{
@@ -2666,7 +2515,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         boxSizing: 'border-box',
                       }}
                       className={`border-b flex items-center justify-between text-xs text-slate-500 shrink-0 relative z-10 ${
-                        showMarginGuides && !isCapturingScreenshot
+                        showMarginGuides
                           ? 'border-dashed border-slate-300'
                           : 'border-transparent'
                       }`}
@@ -2731,7 +2580,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         boxSizing: 'border-box',
                       }}
                       className={`border-t flex items-center justify-between text-xs text-slate-500 shrink-0 relative z-10 ${
-                        showMarginGuides && !isCapturingScreenshot
+                        showMarginGuides
                           ? 'border-dashed border-slate-300'
                           : 'border-transparent'
                       }`}
@@ -2851,7 +2700,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                             </div>
                           )}
 
-                          {showMarginGuides && !isCapturingScreenshot && (
+                          {showMarginGuides && (
                             <div
                               data-preview-guide="true"
                               style={{
@@ -2878,7 +2727,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                                 boxSizing: 'border-box',
                               }}
                               className={`border-b flex items-center justify-between text-xs text-slate-500 shrink-0 relative z-10 ${
-                                showMarginGuides && !isCapturingScreenshot
+                                showMarginGuides
                                   ? 'border-dashed border-slate-300'
                                   : 'border-transparent'
                               }`}
@@ -2941,7 +2790,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                                 boxSizing: 'border-box',
                               }}
                               className={`border-t flex items-center justify-between text-xs text-slate-500 shrink-0 relative z-10 ${
-                                showMarginGuides && !isCapturingScreenshot
+                                showMarginGuides
                                   ? 'border-dashed border-slate-300'
                                   : 'border-transparent'
                               }`}
@@ -2983,7 +2832,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         dir="rtl"
       >
         {/* السطر الأول: أزرار العمليات والتصدير */}
-        <div className="grid grid-cols-5 gap-1.5 w-full">
+        <div className="grid grid-cols-4 gap-1.5 w-full">
           <button
             type="button"
             id="print-preview-execute-button"
@@ -3021,17 +2870,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           >
             <Share2 className="w-3.5 h-3.5 shrink-0" />
             <span>مشاركة</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleCapturePreviewScreenshot}
-            disabled={isCapturingScreenshot}
-            className="toolbar-item-btn btn-light cursor-pointer disabled:opacity-50"
-            title="التقاط وتصدير الصفحة كصورة عالية الدقة 300 DPI"
-          >
-            <Camera className="w-3.5 h-3.5 shrink-0 text-teal-300" />
-            <span>{isCapturingScreenshot ? 'جاري...' : 'تصدير صورة'}</span>
           </button>
 
           <button
@@ -3358,16 +3196,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             })}
         </div>
 
-      {/* Screenshot Preview Modal (نافذة معاينة لقطة الشاشة مع أدوات التحميل والطباعة والمشاركة) */}
-      <ScreenshotPreviewModal
-        isOpen={isScreenshotPreviewOpen}
-        onClose={() => setIsScreenshotPreviewOpen(false)}
-        screenshotDataUrl={screenshotDataUrl || ''}
-        screenshotBlob={screenshotBlob}
-        documentTitle={(mode === 'word' ? wordState?.title : excelTitle) || 'مستند'}
-        pageNumber={currentPage}
-      />
-
       {/* Folder Manager Modal (نافذة اختيار وإدارة مجلدات الحفظ في وحدة التخزين أو SD) */}
       <FolderManagerModal
         isOpen={isFolderManagerOpen}
@@ -3378,13 +3206,13 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
       />
 
       {/* Toast notification banner (rendered above bottom dock) */}
-      {screenshotToast && (
+      {previewToast && (
         <div
           style={{ bottom: `${bottomDockHeight + 14}px` }}
           className="fixed left-1/2 -translate-x-1/2 z-[300] bg-slate-900 border border-teal-500/80 text-white px-4 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 text-xs font-bold animate-in fade-in slide-in-from-bottom-2"
         >
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{screenshotToast}</span>
+          <span>{previewToast}</span>
         </div>
       )}
     </div>

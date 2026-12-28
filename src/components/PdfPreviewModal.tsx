@@ -11,7 +11,8 @@ import {
   Search, 
   ShieldCheck,
   BookOpen,
-  Maximize2
+  Maximize2,
+  Edit3
 } from 'lucide-react';
 import { WordDocumentState, ExcelSheet } from '../types';
 import {
@@ -61,6 +62,7 @@ interface PdfPreviewModalProps {
   mode: 'word' | 'excel';
   wordState?: WordDocumentState;
   excelSheets?: ExcelSheet[];
+  onSwitchToEditMode?: () => void;
 }
 
 function escapePdfPreviewHtml(text: string): string {
@@ -193,6 +195,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
   mode,
   wordState,
   excelSheets,
+  onSwitchToEditMode,
 }) => {
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [hasUserAdjustedZoom, setHasUserAdjustedZoom] = useState<boolean>(false);
@@ -442,6 +445,22 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
                   : 'تحميل PDF'}
               </span>
             </button>
+
+            {/* Switch to Full Edit Mode */}
+            {onSwitchToEditMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSwitchToEditMode();
+                }}
+                className="flex items-center gap-1 bg-blue-600 hover:bg-blue-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition shadow-xs cursor-pointer"
+                title="الانتقال المباشر إلى وضع التحرير الكامل داخل محرر النصوص"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>وضع التحرير الكامل</span>
+              </button>
+            )}
 
             <button
               onClick={onClose}
@@ -761,12 +780,27 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <span>تم التحقق من سلامة ملف PDF وتوافقه التام مع متصفحات وهواتف أندرويد</span>
           </div>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg font-bold transition"
-          >
-            إغلاق المعاينة
-          </button>
+          <div className="flex items-center gap-2">
+            {onSwitchToEditMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onSwitchToEditMode();
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-bold transition text-xs shadow-xs cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>فتح في وضع التحرير الكامل</span>
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg font-bold transition cursor-pointer"
+            >
+              إغلاق المعاينة
+            </button>
+          </div>
         </div>
 
       </div>

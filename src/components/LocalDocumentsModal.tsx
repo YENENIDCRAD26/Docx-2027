@@ -20,7 +20,6 @@ import {
   Folder,
   Settings,
   Eye,
-  Camera,
   Layers,
   Sliders,
   Share2,
@@ -58,11 +57,9 @@ import {
   exportExcelAsPdf,
   exportExcelAsPng,
   exportExcelAsJpg,
-  captureElementScreenshot300Dpi,
   downloadBlob
 } from '../utils/fileHandlers';
 import { FolderManagerModal } from './FolderManagerModal';
-import { ScreenshotPreviewModal } from './ScreenshotPreviewModal';
 import { buildUnifiedWordPdfOptions } from '../utils/paperDimensions';
 
 export interface LocalStoredDoc {
@@ -152,12 +149,6 @@ export const LocalDocumentsModal: React.FC<LocalDocumentsModalProps> = ({
 
   // Margin quick presets
   const [activeMarginPreset, setActiveMarginPreset] = useState<'minimum' | 'normal' | 'narrow' | 'moderate'>('minimum');
-
-  // Screenshot capture & preview state
-  const [screenshotDataUrl, setScreenshotDataUrl] = useState<string | null>(null);
-  const [screenshotBlob, setScreenshotBlob] = useState<Blob | null>(null);
-  const [isScreenshotPreviewOpen, setIsScreenshotPreviewOpen] = useState(false);
-  const [isCapturingScreenshot, setIsCapturingScreenshot] = useState(false);
 
   // Saved documents & Android device files state
   const [documents, setDocuments] = useState<LocalStoredDoc[]>([]);
@@ -634,46 +625,6 @@ export const LocalDocumentsModal: React.FC<LocalDocumentsModalProps> = ({
     }
   };
 
-  // 4. Capture & Preview Screenshot (لقطة شاشة الصفحة المعاينة بدقة 300 DPI)
-  const handleCaptureScreenshot = async () => {
-    setIsCapturingScreenshot(true);
-    showNotification('جاري التقاط لقطة شاشة الصفحة بدقة 300 نقطة في البوصة...');
-    try {
-      // Find rendered paper sheet or editor container
-      let targetEl = document.getElementById('print-preview-rendered-sheet') || 
-                     document.getElementById('word-document-unified-page-0') ||
-                     document.getElementById('word-body-editable') ||
-                     document.querySelector('.word-document-sheet') as HTMLElement | null;
-
-      if (!targetEl) {
-        // Fallback: render temporary clean page container
-        const temp = document.createElement('div');
-        temp.style.position = 'fixed';
-        temp.style.left = '-9999px';
-        temp.style.width = '210mm';
-        temp.style.minHeight = '290mm';
-        temp.style.padding = '2.54cm';
-        temp.style.backgroundColor = currentWordState.pageBgColor || '#ffffff';
-        temp.style.direction = 'rtl';
-        temp.style.fontFamily = `'${currentWordState.fontFamily || 'Cairo'}', 'Amiri', serif`;
-        temp.innerHTML = currentWordState.contentHtml || '';
-        document.body.appendChild(temp);
-        targetEl = temp;
-      }
-
-      const res = await captureElementScreenshot300Dpi(targetEl, { format: 'png' });
-      setScreenshotDataUrl(res.dataUrl);
-      setScreenshotBlob(res.blob);
-      setIsScreenshotPreviewOpen(true);
-      showNotification('تم التقاط لقطة الشاشة بدقة 300 DPI بنجاح ✓');
-    } catch (e) {
-      console.error('Screenshot capture failed', e);
-      showNotification('تعذر التقاط لقطة الشاشة، يرجى المحاولة ثانية');
-    } finally {
-      setIsCapturingScreenshot(false);
-    }
-  };
-
   // Direct print trigger
   const handleQuickPrint = () => {
     if (onOpenPrintPreview) {
@@ -1025,59 +976,7 @@ export const LocalDocumentsModal: React.FC<LocalDocumentsModalProps> = ({
                 </div>
               </div>
 
-              {/* 3. ميزة التقاط لقطة شاشة الصفحة المعاينة (لقطة الصفحة 📸) */}
-              <div className="bg-gradient-to-r from-slate-900 via-slate-800/90 to-teal-950/60 border border-teal-800/50 rounded-xl p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-6 h-6 rounded-md bg-teal-600/30 flex items-center justify-center text-teal-300">
-                      <Camera className="w-3.5 h-3.5" />
-                    </div>
-                    <div>
-                      <h4 className="text-xs font-bold text-white">
-                        ميزة التقاط لقطة شاشة الصفحة المعاينة (لقطة الصفحة 📸)
-                      </h4>
-                      <p className="text-[10px] text-teal-200/80">
-                        بدقة 300 نقطة في البوصة مقصوصة تماماً على مقاس وإطار الورقة دون أي عناصر أو هوامش خارجية
-                      </p>
-                    </div>
-                  </div>
-                  <span className="text-[10px] bg-teal-500/20 text-teal-300 border border-teal-500/40 px-2 py-0.5 rounded-full font-mono font-bold">
-                    300 DPI
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-                  {/* Capture & Preview Button */}
-                  <button
-                    onClick={handleCaptureScreenshot}
-                    disabled={isCapturingScreenshot}
-                    className="py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold flex items-center justify-center gap-1.5 shadow-md transition active:scale-95 cursor-pointer text-xs disabled:opacity-50"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{isCapturingScreenshot ? 'جاري الالتقاط...' : 'التقاط ومعاينة لقطة الشاشة 📸'}</span>
-                  </button>
-
-                  {/* Quick PNG download */}
-                  <button
-                    onClick={handleDirectPngSave}
-                    className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer text-xs"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>تحميل PNG فوري 🖼️</span>
-                  </button>
-
-                  {/* Quick JPG download */}
-                  <button
-                    onClick={handleDirectJpgSave}
-                    className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer text-xs"
-                  >
-                    <Download className="w-3.5 h-3.5 text-blue-400" />
-                    <span>تحميل JPG فوري 📸</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 4. اسم الملف وتحديد موقع الحفظ (وحدة التخزين و SD) */}
+              {/* 3. اسم الملف وتحديد موقع الحفظ (وحدة التخزين و SD) */}
               <div className="bg-slate-800/60 border border-slate-700/70 rounded-xl p-3 space-y-2.5">
                 <span className="font-bold text-slate-200 text-xs block">
                   اسم الملف وموقع الحفظ النشط:
@@ -1842,15 +1741,6 @@ export const LocalDocumentsModal: React.FC<LocalDocumentsModalProps> = ({
           setStorageType(sType);
           showNotification(`تم تحديد مجلد الحفظ النشط: ${fName}`);
         }}
-      />
-
-      <ScreenshotPreviewModal
-        isOpen={isScreenshotPreviewOpen}
-        onClose={() => setIsScreenshotPreviewOpen(false)}
-        screenshotDataUrl={screenshotDataUrl || ''}
-        screenshotBlob={screenshotBlob}
-        documentTitle={docName}
-        pageNumber={1}
       />
 
       {/* Delete Confirmation Modal */}

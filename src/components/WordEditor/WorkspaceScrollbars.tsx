@@ -184,7 +184,7 @@ export const WorkspaceScrollbars: React.FC<WorkspaceScrollbarsProps> = React.mem
         className="h-[17px] bg-slate-100 border-t border-slate-300 flex items-center justify-between select-none shadow-2xs z-30 shrink-0 no-print"
         style={{
           marginRight: showRuler ? '24px' : '0px',
-          marginLeft: showRuler ? '24px' : '0px',
+          marginLeft: '14px',
         }}
       >
         {/* Left Arrow Button (<) */}

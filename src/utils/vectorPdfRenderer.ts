@@ -8,6 +8,8 @@ import {
   PDF_TEXT_PAGE_SCALE,
   PDF_IMAGE_PAGE_QUALITY,
   PDF_IMAGE_PAGE_SCALE,
+  PDF_EXPORT_UI_IGNORE_SELECTOR,
+  PDF_BIDI_ISOLATION_CSS,
   materializeListNumbersForPdf,
   PDF_MATERIALIZED_LIST_MARKERS_CSS,
 } from './paperDimensions';
@@ -164,16 +166,12 @@ export async function renderDomSheetToVectorPdf(
 
   const widthMm = options.widthMm;
   const heightMm = options.heightMm;
-  const widthPx = Math.max(1, Math.round(sheetEl.offsetWidth || options.widthPx || widthMm * 3.7795275591));
-  const heightPx = Math.max(1, Math.round(sheetEl.offsetHeight || options.heightPx || heightMm * 3.7795275591));
+  const widthPx = Math.max(1, Math.round(options.widthPx || widthMm * 3.7795275591 || sheetEl.offsetWidth || 794));
+  const heightPx = Math.max(1, Math.round(options.heightPx || heightMm * 3.7795275591 || sheetEl.offsetHeight || 1123));
   const hasImagesOrGraphics = Boolean(
     sheetEl.querySelector('img, svg, table, [data-word-shape], .word-shape-wrapper, canvas, figure')
   );
-  const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-  const targetScale = hasImagesOrGraphics
-    ? (isMobile ? 2.4 : PDF_IMAGE_PAGE_SCALE)
-    : (isMobile ? 2.2 : PDF_TEXT_PAGE_SCALE);
-  const scale = Math.max(2, Math.min(3, targetScale));
+  const scale = hasImagesOrGraphics ? PDF_IMAGE_PAGE_SCALE : PDF_TEXT_PAGE_SCALE;
   const jpegQuality = hasImagesOrGraphics
     ? PDF_IMAGE_PAGE_QUALITY
     : PDF_TEXT_PAGE_QUALITY;
@@ -207,7 +205,19 @@ export async function renderDomSheetToVectorPdf(
       y: 0,
       onclone: (clonedDoc, clonedEl) => {
         if (clonedEl) {
-          clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .page-boundary-dot, .crop-mark, [data-preview-guide="true"], [data-ui-badge="true"]').forEach((n) => n.remove());
+          clonedEl.style.position = 'relative';
+          clonedEl.style.left = '0';
+          clonedEl.style.top = '0';
+          clonedEl.style.transform = 'none';
+          clonedEl.style.zoom = '1';
+          clonedEl.style.margin = '0';
+          clonedEl.style.opacity = '1';
+          clonedEl.style.visibility = 'visible';
+          clonedEl.style.width = `${widthPx}px`;
+          clonedEl.style.height = `${heightPx}px`;
+          clonedEl.querySelectorAll(PDF_EXPORT_UI_IGNORE_SELECTOR).forEach((n) => n.remove());
+          clonedEl.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
+          clonedEl.querySelectorAll('[data-editing-shape-text]').forEach((n) => n.removeAttribute('data-editing-shape-text'));
           const sheetDir: 'rtl' | 'ltr' =
             (clonedEl.getAttribute('dir') || clonedEl.style.direction || 'rtl').toLowerCase() === 'ltr' ? 'ltr' : 'rtl';
           materializeListNumbersForPdf(clonedEl, sheetDir);
@@ -240,11 +250,16 @@ export async function renderDomSheetToVectorPdf(
               blk.style.setProperty('text-justify', 'auto', 'important');
               blk.style.setProperty('text-align-last', 'right', 'important');
             }
-            if ((compStyle?.wordSpacing && compStyle.wordSpacing !== '0px' && compStyle.wordSpacing !== 'normal') || (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal')) {
-              blk.style.setProperty('word-spacing', '0px', 'important');
-            }
-            if ((compStyle?.letterSpacing && compStyle.letterSpacing !== '0px' && compStyle.letterSpacing !== 'normal') || (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal')) {
-              blk.style.setProperty('letter-spacing', '0px', 'important');
+            const hasCustomSpacing =
+              blk.getAttribute('data-custom-spacing') === 'true' ||
+              Boolean(blk.closest('[data-custom-spacing="true"]'));
+            if (!hasCustomSpacing) {
+              if ((compStyle?.wordSpacing && compStyle.wordSpacing !== '0px' && compStyle.wordSpacing !== 'normal') || (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal')) {
+                blk.style.setProperty('word-spacing', '0px', 'important');
+              }
+              if ((compStyle?.letterSpacing && compStyle.letterSpacing !== '0px' && compStyle.letterSpacing !== 'normal') || (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal')) {
+                blk.style.setProperty('letter-spacing', '0px', 'important');
+              }
             }
           });
           let ancestor = clonedEl.parentElement;
@@ -265,16 +280,19 @@ export async function renderDomSheetToVectorPdf(
         }
         const rtlFixStyle = clonedDoc.createElement('style');
         rtlFixStyle.textContent = `
-          [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
-          [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-marker]):not([data-pdf-list-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
-          [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
-          .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"] {
+          [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]):not([data-custom-spacing="true"]),
+          [dir="rtl"]:not([data-custom-spacing="true"]) *:not([dir="ltr"]):not([data-pdf-marker]):not([data-pdf-list-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]):not([data-custom-spacing="true"]):not([data-custom-spacing="true"] *),
+          [dir="rtl"]:not([data-custom-spacing="true"]) .preview-word-content:not([data-custom-spacing="true"]),
+          [dir="rtl"]:not([data-custom-spacing="true"]) .print-worksheet-content:not([data-custom-spacing="true"]),
+          .preview-word-content[dir="rtl"]:not([data-custom-spacing="true"]),
+          .print-worksheet-content[dir="rtl"]:not([data-custom-spacing="true"]) {
             letter-spacing: 0px !important;
             word-spacing: 0px !important;
             text-justify: auto !important;
             font-variant-ligatures: normal common-ligatures contextual !important;
             font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
           }
+          ${PDF_BIDI_ISOLATION_CSS}
           ${PDF_MATERIALIZED_LIST_MARKERS_CSS}
         `;
         clonedDoc.head?.appendChild(rtlFixStyle);

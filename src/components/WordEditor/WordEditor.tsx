@@ -51,6 +51,9 @@ import {
   getHyperlinkTypeLabelAr,
   sanitizeHyperlinkUrl,
   WORD_EDITOR_FLUSH_SYNC_EVENT,
+  DEFAULT_VIEWPORT_SAFETY_PADDING_CSS,
+  DEFAULT_VIEWPORT_SAFETY_PADDING_PX,
+  computeEditorViewportMetrics,
 } from '../../utils/paperDimensions';
 import {
   unwrapPageFlowContainer,
@@ -62,7 +65,9 @@ import {
 import { recalculateActiveKashidaBlocks } from '../../utils/paragraphAlignmentEngine';
 import {
   pdfImportSessionManager,
-  PdfRecoverySession
+  PdfRecoverySession,
+  classifyPdfOcrError,
+  validateExtractedPdfContent,
 } from '../../utils/pdfTextExtractor';
 import {
   analyzePdfArabicText,
@@ -106,7 +111,9 @@ import {
   Edit3,
   Lock,
   Unlock,
-  AlertTriangle
+  AlertTriangle,
+  CheckCircle,
+  Eye
 } from 'lucide-react';
 import { getShapeCatalogItem, createShapeUid, type ShapeControlPoint } from '../../utils/shapeCatalog';
 import { InlineImageCanvasOverlay } from './InlineImageCanvasOverlay';
@@ -172,6 +179,7 @@ interface WordEditorProps {
   onTargetFocus?: (target: 'body' | 'header' | 'footer') => void;
   isDarkMode?: boolean;
   isReadMode?: boolean;
+  onToggleReadMode?: () => void;
   suppressSystemKeyboard?: boolean;
   onAddNewPage?: (position?: 'end' | 'cursor') => void;
   onInsertPageBreak?: () => void;
@@ -185,7 +193,7 @@ interface WordEditorProps {
   canRedo?: boolean;
   onExecCommand?: (command: string, value?: string) => void;
   activePdfSessionId?: string | null;
-  onAppendPdfRecoveredHtml?: (html: string) => void;
+  onAppendPdfRecoveredHtml?: (html: string, pageResults?: Array<{ pageNumber: number; html: string }>) => void;
   onDismissPdfSession?: () => void;
   isAiPanelOpen?: boolean;
   aiPanelTab?: WordAiPanelTab;
@@ -268,6 +276,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   onTargetFocus,
   isDarkMode = false,
   isReadMode = false,
+  onToggleReadMode,
   suppressSystemKeyboard = true,
   onAddNewPage,
   onInsertPageBreak,
@@ -314,7 +323,18 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   // Progressive PDF Recovery Session tracking
   const [pdfSessionTick, setPdfSessionTick] = useState(0);
   const [isAutoRecoveringPdf, setIsAutoRecoveringPdf] = useState(false);
+  const [pdfRateLimitCooldownSec, setPdfRateLimitCooldownSec] = useState(0);
+  const [showPdfPagesOverview, setShowPdfPagesOverview] = useState(false);
+  const pdfRateLimitAttemptsRef = useRef(0);
   const pdfAutoStopRef = useRef(false);
+
+  useEffect(() => {
+    if (pdfRateLimitCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setPdfRateLimitCooldownSec((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pdfRateLimitCooldownSec > 0]);
 
   useEffect(() => {
     const unsub = pdfImportSessionManager.subscribe(() => {
@@ -326,6 +346,9 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   useEffect(() => {
     pdfAutoStopRef.current = true;
     setIsAutoRecoveringPdf(false);
+    setPdfRateLimitCooldownSec(0);
+    setShowPdfPagesOverview(false);
+    pdfRateLimitAttemptsRef.current = 0;
   }, [activePdfSessionId]);
 
   const activePdfSession: PdfRecoverySession | null = useMemo(
@@ -333,43 +356,281 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     [activePdfSessionId, pdfSessionTick]
   );
 
-  const handleRecoverNextPdfBatch = useCallback(async () => {
-    if (!activePdfSessionId || !onAppendPdfRecoveredHtml) return;
-    const res = await pdfImportSessionManager.processNextOcrBatch(activePdfSessionId, 6);
-    if (res.html) {
-      onAppendPdfRecoveredHtml(res.html);
+  const pdfPostExtractActionsRef = useRef<{
+    pushUndo: () => void;
+    syncFlow: () => void;
+    openReview: () => void;
+  }>({
+    pushUndo: () => {},
+    syncFlow: () => {},
+    openReview: () => {},
+  });
+
+  const isRateLimitResponse = useCallback((errorCode?: number | null, errorMsg?: string | null) => {
+    return errorCode === 429 || /429|RESOURCE_EXHAUSTED|quota|تجاوز حد الطلبات/i.test(String(errorMsg || ''));
+  }, []);
+
+  const lastRateLimitSessionKeyRef = useRef<string | null>(null);
+
+  const triggerPdfRateLimitCooldown = useCallback(() => {
+    pdfRateLimitAttemptsRef.current = Math.min(3, pdfRateLimitAttemptsRef.current + 1);
+    const cooldownSec = pdfRateLimitAttemptsRef.current === 1 ? 15 : pdfRateLimitAttemptsRef.current === 2 ? 30 : 45;
+    setPdfRateLimitCooldownSec(cooldownSec);
+  }, []);
+
+  useEffect(() => {
+    if (!activePdfSession || activePdfSession.isProcessing) return;
+    if (!isRateLimitResponse(activePdfSession.lastErrorCode, activePdfSession.lastError)) return;
+    const key = `${activePdfSession.id}:${activePdfSession.failedPageNumbers.join(',')}:${activePdfSession.lastErrorCode || 429}`;
+    if (lastRateLimitSessionKeyRef.current === key) return;
+    lastRateLimitSessionKeyRef.current = key;
+    if (pdfRateLimitCooldownSec <= 0) {
+      triggerPdfRateLimitCooldown();
     }
-  }, [activePdfSessionId, onAppendPdfRecoveredHtml]);
+  }, [activePdfSession, isRateLimitResponse, pdfRateLimitCooldownSec, triggerPdfRateLimitCooldown]);
+
+  const finalizeSuccessfulPdfExtraction = useCallback((shouldOpenReview: boolean, skipUndo = false) => {
+    const currentDomHtml =
+      pageRefs.current.map((p) => p?.innerHTML || '').join('\n') ||
+      editorRef.current?.innerHTML ||
+      docState.contentHtml ||
+      '';
+    const contentGuard = validateExtractedPdfContent(currentDomHtml);
+    if (!contentGuard.isValid) {
+      return;
+    }
+    if (!skipUndo) {
+      try {
+        pdfPostExtractActionsRef.current.pushUndo();
+      } catch {}
+    }
+    requestAnimationFrame(() => {
+      try {
+        pdfPostExtractActionsRef.current.syncFlow();
+      } catch {}
+      if (shouldOpenReview) {
+        window.setTimeout(() => {
+          try {
+            pdfPostExtractActionsRef.current.openReview();
+          } catch {}
+        }, 120);
+      }
+    });
+  }, [docState.contentHtml, editorRef]);
+
+  const handleStopPdfRecovery = useCallback(() => {
+    pdfAutoStopRef.current = true;
+    setIsAutoRecoveringPdf(false);
+    if (activePdfSessionId) {
+      pdfImportSessionManager.stopSession(activePdfSessionId);
+    }
+  }, [activePdfSessionId]);
+
+  const handleRecoverCurrentPdfPageOnly = useCallback(async () => {
+    if (!activePdfSessionId || !onAppendPdfRecoveredHtml || pdfRateLimitCooldownSec > 0) return;
+    const session = pdfImportSessionManager.getSession(activePdfSessionId);
+    if (!session || session.totalPages <= 0) return;
+
+    const focusedPage = Math.max(1, Math.min(session.totalPages, (activeFocusedPageIdxRef.current || 0) + 1));
+    const targetPage =
+      session.pendingPageNumbers.includes(focusedPage) || session.failedPageNumbers.includes(focusedPage)
+        ? focusedPage
+        : session.failedPageNumbers[0] ?? session.pendingPageNumbers[0] ?? focusedPage;
+
+    let pushedAtomicUndo = false;
+    const res = await pdfImportSessionManager.processNextOcrBatch(activePdfSessionId, 1, {
+      targetPageNumber: targetPage,
+      onPageDone: (pageResult) => {
+        const pageGuard = validateExtractedPdfContent(pageResult.html);
+        if (!pageGuard.isValid) return;
+        if (!pushedAtomicUndo) {
+          pushedAtomicUndo = true;
+          try {
+            pdfPostExtractActionsRef.current.pushUndo();
+          } catch {}
+        }
+        pdfRateLimitAttemptsRef.current = 0;
+        setPdfRateLimitCooldownSec(0);
+        onAppendPdfRecoveredHtml(pageResult.html, [pageResult]);
+        requestAnimationFrame(() => {
+          try {
+            pdfPostExtractActionsRef.current.syncFlow();
+          } catch {}
+        });
+      },
+    });
+
+    if (isRateLimitResponse(res.errorCode, res.error)) {
+      triggerPdfRateLimitCooldown();
+      return;
+    }
+
+    if (res.processedCount > 0 && pushedAtomicUndo) {
+      const updated = pdfImportSessionManager.getSession(activePdfSessionId);
+      const finishedAll = Boolean(updated && updated.pendingPageNumbers.length === 0);
+      finalizeSuccessfulPdfExtraction(!res.error && !res.hasTimeoutError && finishedAll, pushedAtomicUndo);
+    }
+  }, [activePdfSessionId, onAppendPdfRecoveredHtml, pdfRateLimitCooldownSec, isRateLimitResponse, triggerPdfRateLimitCooldown, finalizeSuccessfulPdfExtraction]);
+
+  const handleRecoverNextPdfBatch = useCallback(async () => {
+    if (!activePdfSessionId || !onAppendPdfRecoveredHtml || pdfRateLimitCooldownSec > 0) return;
+    let pushedAtomicUndo = false;
+    const res = await pdfImportSessionManager.processNextOcrBatch(activePdfSessionId, 3, {
+      onPageDone: (pageResult) => {
+        const pageGuard = validateExtractedPdfContent(pageResult.html);
+        if (!pageGuard.isValid) return;
+        if (!pushedAtomicUndo) {
+          pushedAtomicUndo = true;
+          try {
+            pdfPostExtractActionsRef.current.pushUndo();
+          } catch {}
+        }
+        pdfRateLimitAttemptsRef.current = 0;
+        setPdfRateLimitCooldownSec(0);
+        onAppendPdfRecoveredHtml(pageResult.html, [pageResult]);
+        requestAnimationFrame(() => {
+          try {
+            pdfPostExtractActionsRef.current.syncFlow();
+          } catch {}
+        });
+      },
+    });
+    if (isRateLimitResponse(res.errorCode, res.error)) {
+      triggerPdfRateLimitCooldown();
+      return;
+    }
+    if (res.processedCount > 0 && pushedAtomicUndo) {
+      const updated = pdfImportSessionManager.getSession(activePdfSessionId);
+      const finishedAll = Boolean(updated && updated.pendingPageNumbers.length === 0);
+      finalizeSuccessfulPdfExtraction(!res.error && !res.hasTimeoutError && finishedAll, pushedAtomicUndo);
+    }
+  }, [activePdfSessionId, onAppendPdfRecoveredHtml, pdfRateLimitCooldownSec, isRateLimitResponse, triggerPdfRateLimitCooldown, finalizeSuccessfulPdfExtraction]);
 
   const handleToggleAutoRecoverAllPdf = useCallback(async () => {
     if (!activePdfSessionId || !onAppendPdfRecoveredHtml) return;
     if (isAutoRecoveringPdf) {
-      pdfAutoStopRef.current = true;
-      setIsAutoRecoveringPdf(false);
+      handleStopPdfRecovery();
       return;
     }
+    if (pdfRateLimitCooldownSec > 0) return;
     pdfAutoStopRef.current = false;
     setIsAutoRecoveringPdf(true);
+    let totalAdded = 0;
+    let pushedAtomicUndo = false;
+    let encounteredError = false;
     try {
       while (!pdfAutoStopRef.current) {
         const curr = pdfImportSessionManager.getSession(activePdfSessionId);
         if (!curr || curr.pendingPageNumbers.length === 0) break;
-        const res = await pdfImportSessionManager.processNextOcrBatch(activePdfSessionId, 6);
-        if (res.html) {
-          onAppendPdfRecoveredHtml(res.html);
+        const res = await pdfImportSessionManager.processNextOcrBatch(activePdfSessionId, 1, {
+          onPageDone: (pageResult) => {
+            const pageGuard = validateExtractedPdfContent(pageResult.html);
+            if (!pageGuard.isValid) return;
+            if (!pushedAtomicUndo) {
+              pushedAtomicUndo = true;
+              try {
+                pdfPostExtractActionsRef.current.pushUndo();
+              } catch {}
+            }
+            pdfRateLimitAttemptsRef.current = 0;
+            setPdfRateLimitCooldownSec(0);
+            totalAdded += 1;
+            onAppendPdfRecoveredHtml(pageResult.html, [pageResult]);
+            requestAnimationFrame(() => {
+              try {
+                pdfPostExtractActionsRef.current.syncFlow();
+              } catch {}
+            });
+          },
+        });
+        // Immediately stop loop on any 429 / 504 / corrupted output / timeout / error without hammering the server or inserting images
+        if (isRateLimitResponse(res.errorCode, res.error)) {
+          encounteredError = true;
+          triggerPdfRateLimitCooldown();
+          break;
         }
-        if (res.error || res.processedCount === 0) break;
+        if (res.error || res.hasTimeoutError || res.processedCount === 0) {
+          if (res.error || res.hasTimeoutError) encounteredError = true;
+          break;
+        }
+      }
+      if (totalAdded > 0) {
+        const after = pdfImportSessionManager.getSession(activePdfSessionId);
+        const finishedAll = Boolean(after && after.pendingPageNumbers.length === 0);
+        finalizeSuccessfulPdfExtraction(!encounteredError && finishedAll, pushedAtomicUndo);
       }
     } finally {
       setIsAutoRecoveringPdf(false);
     }
-  }, [activePdfSessionId, isAutoRecoveringPdf, onAppendPdfRecoveredHtml]);
+  }, [activePdfSessionId, isAutoRecoveringPdf, pdfRateLimitCooldownSec, handleStopPdfRecovery, onAppendPdfRecoveredHtml, isRateLimitResponse, triggerPdfRateLimitCooldown, finalizeSuccessfulPdfExtraction]);
+
+  const handleRetryFullPdf = useCallback(async () => {
+    if (!activePdfSessionId || !onAppendPdfRecoveredHtml || pdfRateLimitCooldownSec > 0) return;
+    pdfAutoStopRef.current = true;
+    pdfImportSessionManager.resetForFullRetry(activePdfSessionId);
+    setIsAutoRecoveringPdf(true);
+    pdfAutoStopRef.current = false;
+    let totalAdded = 0;
+    let pushedAtomicUndo = false;
+    let encounteredError = false;
+    try {
+      while (!pdfAutoStopRef.current) {
+        const curr = pdfImportSessionManager.getSession(activePdfSessionId);
+        if (!curr || curr.pendingPageNumbers.length === 0) break;
+        const res = await pdfImportSessionManager.processNextOcrBatch(activePdfSessionId, 1, {
+          onPageDone: (pageResult) => {
+            const pageGuard = validateExtractedPdfContent(pageResult.html);
+            if (!pageGuard.isValid) return;
+            if (!pushedAtomicUndo) {
+              pushedAtomicUndo = true;
+              try {
+                pdfPostExtractActionsRef.current.pushUndo();
+              } catch {}
+            }
+            pdfRateLimitAttemptsRef.current = 0;
+            setPdfRateLimitCooldownSec(0);
+            totalAdded += 1;
+            onAppendPdfRecoveredHtml(pageResult.html, [pageResult]);
+            requestAnimationFrame(() => {
+              try {
+                pdfPostExtractActionsRef.current.syncFlow();
+              } catch {}
+            });
+          },
+        });
+        if (isRateLimitResponse(res.errorCode, res.error)) {
+          encounteredError = true;
+          triggerPdfRateLimitCooldown();
+          break;
+        }
+        if (res.error || res.hasTimeoutError || res.processedCount === 0) {
+          if (res.error || res.hasTimeoutError) encounteredError = true;
+          break;
+        }
+      }
+      if (totalAdded > 0) {
+        const after = pdfImportSessionManager.getSession(activePdfSessionId);
+        const finishedAll = Boolean(after && after.pendingPageNumbers.length === 0);
+        finalizeSuccessfulPdfExtraction(!encounteredError && finishedAll, pushedAtomicUndo);
+      }
+    } finally {
+      setIsAutoRecoveringPdf(false);
+    }
+  }, [activePdfSessionId, onAppendPdfRecoveredHtml, pdfRateLimitCooldownSec, isRateLimitResponse, triggerPdfRateLimitCooldown, finalizeSuccessfulPdfExtraction]);
 
   const handleRenderRemainingPdfImages = useCallback(async () => {
     if (!activePdfSessionId || !onAppendPdfRecoveredHtml) return;
     const res = await pdfImportSessionManager.renderRemainingBatchAsImages(activePdfSessionId, 10);
-    if (res.html) {
-      onAppendPdfRecoveredHtml(res.html);
+    if (res.html || (res.pageResults && res.pageResults.length > 0)) {
+      try {
+        pdfPostExtractActionsRef.current.pushUndo();
+      } catch {}
+      onAppendPdfRecoveredHtml(res.html, res.pageResults);
+      requestAnimationFrame(() => {
+        try {
+          pdfPostExtractActionsRef.current.syncFlow();
+        } catch {}
+      });
     }
   }, [activePdfSessionId, onAppendPdfRecoveredHtml]);
 
@@ -641,6 +902,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     wrapMode: string;
     ctrlHandle?: { leftPct: number; topPct: number; label: string } | null;
   } | null>(null);
+  const [shapeXInput, setShapeXInput] = useState('');
+  const [shapeYInput, setShapeYInput] = useState('');
   const [showShapeStylePanel, setShowShapeStylePanel] = useState(false);
   const [shapeWidthInput, setShapeWidthInput] = useState('');
   const [shapeHeightInput, setShapeHeightInput] = useState('');
@@ -1176,6 +1439,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     effectiveShowFooter,
     docState.showBorders,
     docState.borderStyle,
+    docState.pageBorderStyle,
+    docState.pageBorderArt,
+    docState.pageBorderPreset,
+    docState.pageBorderSides,
+    docState.pageBorderWidth,
+    docState.pageBorderMeasureFrom,
+    docState.pageBorderMarginsPt,
     docState.fontSize,
     docState.lineSpacing,
     docState.linesPerPage,
@@ -1193,6 +1463,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   ]);
 
   const refLayout = useMemo(() => buildReferenceA4LayoutSpec(paperMetrics), [paperMetrics]);
+
+  const [workspaceViewportWidth, setWorkspaceViewportWidth] = useState<number>(0);
+  const [scaledPagesHeightPx, setScaledPagesHeightPx] = useState<number>(0);
+  const pagesWrapperRef = useRef<HTMLDivElement>(null);
+
+  const editorViewportMetrics = useMemo(
+    () => computeEditorViewportMetrics(paperMetrics, editorScale, workspaceViewportWidth),
+    [paperMetrics, editorScale, workspaceViewportWidth]
+  );
 
   const isLandscape = paperMetrics.isLandscape;
   const pageWidthCm = paperMetrics.widthCm;
@@ -1242,22 +1521,28 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   // Unified Document Pages + Manual Break Metadata
   const paginationMeta = useMemo(() => {
+    const rawHtml = docState.contentHtml || '';
+    const guard = validateExtractedPdfContent(rawHtml);
+    const safeContentHtml =
+      guard.isValid || (!guard.isBinaryOrHeader && !activePdfSessionId)
+        ? rawHtml
+        : '<p dir="rtl"><br></p>';
     if (isWebMode) {
-      const mergedHtml = mergeLinkedFlowHtml(docState.contentHtml || '');
+      const mergedHtml = mergeLinkedFlowHtml(safeContentHtml);
       return {
         pages: [mergedHtml || '<p><br></p>'],
         manualBreakAfter: [false],
       };
     }
     const inc = incrementalPaginationRef.current;
-    if (inc && inc.metricsSig === paperMetricsSig && inc.contentHtml === (docState.contentHtml || '')) {
+    if (inc && inc.metricsSig === paperMetricsSig && inc.contentHtml === safeContentHtml) {
       return {
         pages: inc.pages,
         manualBreakAfter: inc.manualBreakAfter,
       };
     }
-    return calculateUnifiedDocumentPagesWithMeta(docState.contentHtml, paperMetrics);
-  }, [docState.contentHtml, paperMetrics, paperMetricsSig, fontsVersion, isWebMode]);
+    return calculateUnifiedDocumentPagesWithMeta(safeContentHtml, paperMetrics);
+  }, [docState.contentHtml, activePdfSessionId, paperMetrics, paperMetricsSig, fontsVersion, isWebMode]);
 
   const unifiedPages = paginationMeta.pages;
   const manualBreakAfter = paginationMeta.manualBreakAfter;
@@ -1657,10 +1942,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               const isRtlList = hasArabic || el.getAttribute('dir') === 'rtl' || el.style.direction === 'rtl';
               el.setAttribute('dir', isRtlList ? 'rtl' : 'ltr');
               el.style.direction = isRtlList ? 'rtl' : 'ltr';
+              el.style.unicodeBidi = 'isolate';
               el.style.textAlign = isRtlList ? 'right' : 'left';
-              el.style.listStylePosition = 'inside';
-              el.style.paddingRight = isRtlList ? '0.9em' : '0';
-              el.style.paddingLeft = isRtlList ? '0' : '1.1em';
+              el.style.listStylePosition = 'outside';
+              el.style.paddingRight = isRtlList ? '24px' : '0';
+              el.style.paddingLeft = isRtlList ? '0' : '24px';
+              el.style.marginLeft = '0';
+              el.style.marginRight = '0';
               el.style.maxWidth = '100%';
               el.style.boxSizing = 'border-box';
             }
@@ -1687,6 +1975,43 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             if (el.style.wordBreak === 'keep-all') {
               el.style.wordBreak = '';
             }
+          }
+        });
+
+        // Flatten redundant unstyled <span> wrappers & collapse duplicated leading item numbers on paste
+        for (let pass = 0; pass < 3; pass++) {
+          let unwrappedSpan = false;
+          host.querySelectorAll('span').forEach((sp) => {
+            if (!sp.parentNode) return;
+            const hasStyleOrAttr = Array.from(sp.attributes).some(
+              (a) => a.name !== 'dir' || (a.value !== 'rtl' && a.value !== 'auto')
+            );
+            if (!hasStyleOrAttr) {
+              while (sp.firstChild) sp.parentNode.insertBefore(sp.firstChild, sp);
+              sp.remove();
+              unwrappedSpan = true;
+            }
+          });
+          if (!unwrappedSpan) break;
+        }
+        host.querySelectorAll<HTMLElement>('p, li').forEach((blk) => {
+          if (blk.querySelector('table, img, svg, [data-word-shape]')) return;
+          const tw = document.createTreeWalker(blk, NodeFilter.SHOW_TEXT, null);
+          let firstTxt: Text | null = null;
+          let tn: Text | null;
+          while ((tn = tw.nextNode() as Text | null)) {
+            if ((tn.nodeValue || '').trim().length > 0) {
+              firstTxt = tn;
+              break;
+            }
+          }
+          if (!firstTxt || !firstTxt.nodeValue) return;
+          let nextVal = firstTxt.nodeValue.replace(/^([\d\u0660-\u0669]{1,3}\s*[\-\.،\)\/])\s*\1\s*/, '$1 ');
+          if (blk.tagName === 'LI' && blk.parentElement?.tagName === 'OL') {
+            nextVal = nextVal.replace(/^[\d\u0660-\u0669]{1,3}\s*[\-\.،\)]\s+/, '');
+          }
+          if (nextVal !== firstTxt.nodeValue) {
+            firstTxt.nodeValue = nextVal;
           }
         });
 
@@ -2612,7 +2937,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const pendingCaret = pendingCaretRestoreRef.current;
     const forceReflowSync = Boolean(pendingCaret) || forceDomReflowSyncRef.current || layoutChanged;
     forceDomReflowSyncRef.current = false;
-    const normalizedIncoming = docState.contentHtml || '';
+    const rawIncoming = docState.contentHtml || '';
+    const incomingGuard = validateExtractedPdfContent(rawIncoming);
+    const normalizedIncoming =
+      incomingGuard.isValid || (!incomingGuard.isBinaryOrHeader && !activePdfSessionId)
+        ? rawIncoming
+        : '<p dir="rtl"><br></p>';
     const isExternalChange = lastSyncedHtmlRef.current !== normalizedIncoming;
 
     if (isExternalChange || forceReflowSync) {
@@ -2710,7 +3040,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     try {
       window.dispatchEvent(new CustomEvent('word-editor-dom-synced', { detail: { pageCount: unifiedPages.length } }));
     } catch {}
-  }, [unifiedPages, docState.contentHtml, saveCaretPosition, restoreCaretPosition, restoreCaretToTarget, placeCaretInEditableBody, saveExactRange, editorRef]);
+  }, [unifiedPages, docState.contentHtml, activePdfSessionId, saveCaretPosition, restoreCaretPosition, restoreCaretToTarget, placeCaretInEditableBody, saveExactRange, editorRef]);
 
   useEffect(() => {
     try {
@@ -3052,6 +3382,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         ? deduplicateConsecutiveHtmlBlocks(rawCombined)
         : rawCombined;
 
+    const flowGuard = validateExtractedPdfContent(cleanCombined);
+    if (!flowGuard.isValid && (flowGuard.isBinaryOrHeader || Boolean(activePdfSessionId))) {
+      isUpdatingFromState.current = false;
+      return;
+    }
+
     const resolveActivePageIdx = (): number => {
       if (activePageIndex !== undefined) return activePageIndex;
       try {
@@ -3275,11 +3611,20 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     onUpdateContent,
     editorRef,
     isWebMode,
+    activePdfSessionId,
   ]);
 
   const autoOverflowGuardRef = useRef<{ sig: string; count: number }>({ sig: '', count: 0 });
   useEffect(() => {
     if (isReadMode || isWebMode) return;
+    if (activePdfSession && (activePdfSession.isProcessing || isAutoRecoveringPdf)) return;
+    if (
+      activePdfSession &&
+      activePdfSession.cleanPageCount + activePdfSession.completedPageNumbers.length === 0 &&
+      (activePdfSession.hasTimeoutError || activePdfSession.lastError || activePdfSession.scannedPageNumbers.length > 0)
+    ) {
+      return;
+    }
     if (lastSyncedByTypingRef.current) {
       lastSyncedByTypingRef.current = false;
       return;
@@ -3316,7 +3661,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       }
     });
     return () => cancelAnimationFrame(rafId);
-  }, [unifiedPages, manualBreakAfter, paperMetrics, showPageBreaks, fontsVersion, isReadMode, isWebMode, measureUnscaledContentHeightPx, syncLinkedDocumentFlow, editorRef]);
+  }, [unifiedPages, manualBreakAfter, paperMetrics, showPageBreaks, fontsVersion, isReadMode, isWebMode, activePdfSession, isAutoRecoveringPdf, measureUnscaledContentHeightPx, syncLinkedDocumentFlow, editorRef]);
 
   const handleUnlockPageBreak = useCallback((boundaryPageIdx: number, caretOwnerPageIdx?: number) => {
     const updatedBreaks = [...manualBreakAfter];
@@ -3961,13 +4306,17 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   useEffect(() => {
     const handleExternalFlushSync = () => {
+      const hadPending = typingSyncTimerRef.current !== null || pendingTypingPageIdxRef.current !== undefined;
       flushPendingTypingSync(activeFocusedPageIdxRef.current);
+      if (!hadPending && !isReadMode && !isWebMode) {
+        syncLinkedDocumentFlow(activeFocusedPageIdxRef.current, false);
+      }
     };
     window.addEventListener(WORD_EDITOR_FLUSH_SYNC_EVENT, handleExternalFlushSync);
     return () => {
       window.removeEventListener(WORD_EDITOR_FLUSH_SYNC_EVENT, handleExternalFlushSync);
     };
-  }, [flushPendingTypingSync]);
+  }, [flushPendingTypingSync, isReadMode, isWebMode, syncLinkedDocumentFlow]);
 
   useEffect(() => {
     return () => {
@@ -4083,8 +4432,10 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
   const alignCaretToViewportCenter = useCallback((isImmediate = false) => {
     if (isComposingRef.current) return;
+    if ((window as any).__officeUserIsTouchDragging) return;
+    if (!isImmediate && (window as any).__officeUserIsScrolling) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (!isImmediate && now - lastAlignCaretAtRef.current < 160) {
+    if (!isImmediate && now - lastAlignCaretAtRef.current < 150) {
       return;
     }
     lastAlignCaretAtRef.current = now;
@@ -4095,15 +4446,40 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     alignCaretRafRef.current = requestAnimationFrame(() => {
       alignCaretRafRef.current = null;
       try {
-        if (isComposingRef.current) return;
+        if (isComposingRef.current || (window as any).__officeUserIsTouchDragging) return;
         const sel = window.getSelection();
         if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return;
         const range = sel.getRangeAt(0);
         const container = (workspaceRef.current || document.getElementById('editor-main-container')) as HTMLElement | null;
         if (!container) return;
 
+        // اختيار آخر مستطيل غير فارغ لدعم الأسطر الملتفة والتشكيل العربي واتجاه RTL دون قفزات
         const clientRects = range.getClientRects();
-        let rect: DOMRect | null = clientRects.length > 0 ? clientRects[0] : range.getBoundingClientRect();
+        let rect: DOMRect | null = null;
+        for (let i = clientRects.length - 1; i >= 0; i--) {
+          const cand = clientRects[i];
+          if (cand && (cand.top !== 0 || cand.height > 0 || cand.width > 0)) {
+            rect = cand;
+            break;
+          }
+        }
+        if (!rect) {
+          rect = range.getBoundingClientRect();
+        }
+
+        if ((!rect || (rect.top === 0 && rect.height === 0)) && range.startContainer.nodeType === Node.TEXT_NODE) {
+          const tn = range.startContainer as Text;
+          if (tn.length > 0) {
+            const probe = document.createRange();
+            const probeStart = Math.max(0, Math.min(range.startOffset > 0 ? range.startOffset - 1 : 0, tn.length - 1));
+            probe.setStart(tn, probeStart);
+            probe.setEnd(tn, Math.min(tn.length, probeStart + 1));
+            const pRect = probe.getBoundingClientRect();
+            if (pRect && (pRect.top !== 0 || pRect.height > 0)) {
+              rect = pRect;
+            }
+          }
+        }
 
         if (!rect || (rect.top === 0 && rect.height === 0)) {
           const fallbackEl = range.startContainer.nodeType === Node.ELEMENT_NODE
@@ -4121,24 +4497,34 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         if (rect && (rect.top !== 0 || rect.height > 0)) {
           const containerRect = container.getBoundingClientRect();
           const stripEl = document.querySelector('[data-virtual-keyboard-strip="true"]') as HTMLElement | null;
+          const isDockedStrip =
+            stripEl && stripEl.getAttribute('data-keyboard-layout-mode') !== 'floating';
           const statusEl = document.getElementById('unified-status-bar');
           const vvBottom = window.visualViewport
             ? window.visualViewport.offsetTop + window.visualViewport.height
             : window.innerHeight;
-          const guardBottomEl = stripEl || statusEl;
+          const guardBottomEl = isDockedStrip ? stripEl : statusEl;
           const barTop = guardBottomEl ? guardBottomEl.getBoundingClientRect().top : vvBottom;
-          const safeTop = Math.max(containerRect.top + 28, 56);
-          const safeBottom = Math.min(containerRect.bottom - 24, barTop - 14, vvBottom - 14);
+          const safeTop = Math.max(containerRect.top + 22, 56);
+          const safeBottom = Math.min(containerRect.bottom - 18, barTop - 18, vvBottom - 18);
 
           if (rect.top < safeTop || rect.bottom > safeBottom) {
-            const targetBandCenter = safeTop + Math.max(40, (safeBottom - safeTop) * 0.45);
+            const targetBandCenter = safeTop + Math.max(36, (safeBottom - safeTop) * 0.45);
             const caretY = (rect.top + rect.bottom) / 2;
             const deltaY = caretY - targetBandCenter;
-            if (Math.abs(deltaY) > 16) {
+            if (Math.abs(deltaY) > 18) {
+              (window as any).__officeAutoScrollingCaret = true;
+              if ((window as any).__officeAutoScrollTimer) {
+                window.clearTimeout((window as any).__officeAutoScrollTimer);
+              }
               container.scrollBy({
                 top: deltaY,
                 behavior: 'auto',
               });
+              (window as any).__officeAutoScrollTimer = window.setTimeout(() => {
+                (window as any).__officeAutoScrollingCaret = false;
+                (window as any).__officeAutoScrollTimer = null;
+              }, 120);
             }
           }
         }
@@ -4588,6 +4974,18 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     });
   }, [captureCaretAnchorForPdf, editorRef]);
 
+  pdfPostExtractActionsRef.current = {
+    pushUndo: () => {
+      pushUndoSnapshot();
+    },
+    syncFlow: () => {
+      syncLinkedDocumentFlow(activeFocusedPageIdxRef.current, true);
+    },
+    openReview: () => {
+      openPdfArabicReviewModal('document', '', '', activeFocusedPageIdxRef.current);
+    },
+  };
+
   const handleCommitPdfDiffReview = useCallback((useOriginalRaw = false) => {
     const modal = pdfReviewModal;
     const anchor = pdfCaretAnchorRef.current;
@@ -4596,6 +4994,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     if (useOriginalRaw) {
       setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
       if (modal.mode === 'paste') {
+        const rawGuard = validateExtractedPdfContent(modal.rawHtml || modal.rawText);
+        if (!rawGuard.isValid && rawGuard.isBinaryOrHeader) return;
         const resolvedIdx = restoreCaretAnchorForPdf(anchor);
         const { nodes, hasBlocks } = sanitizeAndFormatPastedNodes(modal.rawHtml, modal.rawText);
         if (nodes.length > 0) {
@@ -4618,6 +5018,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     }
 
     const { text: finalText, html: finalHtml } = buildFinalNormalizedPdfTextAndHtml(modal.analysis, modal.diffItems);
+    const normalizedGuard = validateExtractedPdfContent(finalHtml || finalText);
+    if (!normalizedGuard.isValid) {
+      setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
+      return;
+    }
     setPdfReviewModal((prev) => ({ ...prev, isOpen: false }));
 
     // Single atomic Undo/Redo snapshot before inserting/applying normalized Arabic PDF text
@@ -4780,6 +5185,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         plainCandidate = (tmp.textContent || '').trim();
       }
       const hasComplexNonTextMarkup = /<(?:table|img|svg)\b|data-word-shape/i.test(htmlData || '');
+
+      const pasteContentGuard = validateExtractedPdfContent(plainCandidate || htmlData || '');
+      if (!hasComplexNonTextMarkup && !pasteContentGuard.isValid && (pasteContentGuard.isBinaryOrHeader || pasteContentGuard.isMojibake)) {
+        return false;
+      }
 
       if (!skipPdfReview && !hasComplexNonTextMarkup && plainCandidate && looksLikeCorruptedArabicPdfText(plainCandidate)) {
         const analysis = analyzePdfArabicText(plainCandidate);
@@ -8205,6 +8615,25 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     [handleStyleShapeAdvanced]
   );
 
+  const handleUpdateShapePositionXY = useCallback((targetX?: number, targetY?: number) => {
+    const shapeEl = activeShapeNode;
+    if (!shapeEl) return;
+    const pageEl = (shapeEl.closest('[data-doc-editor="true"]') as HTMLElement) || editorRef.current;
+    if (!pageEl) return;
+    dispatchShapeAtomicHistory();
+    const curX = shapeEl.offsetLeft || 0;
+    const curY = shapeEl.offsetTop || 0;
+    const nextX = targetX !== undefined && Number.isFinite(targetX) ? Math.max(0, Math.min(pageEl.offsetWidth - 60, targetX)) : curX;
+    const nextY = targetY !== undefined && Number.isFinite(targetY) ? Math.max(0, Math.min(pageEl.offsetHeight - 60, targetY)) : curY;
+    shapeEl.style.position = 'absolute';
+    shapeEl.style.left = `${Math.round(nextX)}px`;
+    shapeEl.style.top = `${Math.round(nextY)}px`;
+    shapeEl.setAttribute('data-free-position', 'true');
+    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === pageEl));
+    syncLinkedDocumentFlow(pIdx, true);
+    setTimeout(() => updateActiveShapeBox(), 20);
+  }, [activeShapeNode, dispatchShapeAtomicHistory, syncLinkedDocumentFlow, updateActiveShapeBox]);
+
   const handleUpdateShapeDimensions = useCallback(
     (targetW?: number, targetH?: number) => {
       const shapeEl = activeShapeNode;
@@ -9655,6 +10084,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   // Exact Dynamic Synchronization between Paper Page and Rulers
   const workspaceRef = useRef<HTMLDivElement>(null);
   const horizontalRulerRef = useRef<HTMLDivElement>(null);
+  const verticalRulerRef = useRef<HTMLDivElement>(null);
   const cursorYRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const cursorYLabelRefs = useRef<Record<number, HTMLSpanElement | null>>({});
   const activeCursorYPageRef = useRef<number | null>(null);
@@ -9689,13 +10119,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     const pageRect = pageEl.getBoundingClientRect();
     const wsRect = ws.getBoundingClientRect();
     const rulerRect = rulerEl ? rulerEl.getBoundingClientRect() : wsRect;
+    const verticalRulerRect = verticalRulerRef.current ? verticalRulerRef.current.getBoundingClientRect() : wsRect;
 
-    const computedRight = rulerEl 
-      ? Math.round(rulerRect.right - pageRect.right) 
-      : Math.max(0, Math.round(wsRect.right - pageRect.right));
+    const computedRight = rulerEl
+      ? Math.round(rulerRect.right - pageRect.right)
+      : Math.round(wsRect.right - pageRect.right);
 
-    const nextTop = Math.round(pageRect.top - wsRect.top);
-    const nextLeft = Math.max(0, Math.round(pageRect.left - wsRect.left));
+    const nextTop = Math.round(pageRect.top - verticalRulerRect.top);
+    const nextLeft = Math.round(pageRect.left - wsRect.left);
     const nextWidth = Math.round(pageRect.width);
     const nextHeight = Math.round(pageRect.height);
 
@@ -9806,28 +10237,50 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   ]);
 
   useEffect(() => {
-    if (!docState.showRuler) return;
     const ws = workspaceRef.current;
     const pageEl = document.getElementById('word-document-page');
-    const pagesWrapperEl = document.getElementById('pages-wrapper');
-    if (!ws || !pageEl || typeof ResizeObserver === 'undefined') return;
+    const pagesWrapperEl = pagesWrapperRef.current || document.getElementById('pages-wrapper');
+    if (!ws || typeof ResizeObserver === 'undefined') return;
 
     let lastWsWidth = Math.round(ws.clientWidth);
-    let lastPageW = Math.round(pageEl.clientWidth);
-    let lastPageH = Math.round(pageEl.clientHeight);
+    let lastPageW = pageEl ? Math.round(pageEl.clientWidth) : 0;
+    let lastPageH = pageEl ? Math.round(pageEl.clientHeight) : 0;
+    let lastWrapperH = pagesWrapperEl ? Math.round(pagesWrapperEl.scrollHeight || pagesWrapperEl.offsetHeight) : 0;
     let roRaf: number | null = null;
+
+    setWorkspaceViewportWidth((prev) => (prev === lastWsWidth ? prev : lastWsWidth));
+    if (lastWrapperH > 0) {
+      setScaledPagesHeightPx((prev) => (prev === lastWrapperH ? prev : lastWrapperH));
+    }
 
     const ro = new ResizeObserver(() => {
       const curWsW = Math.round(ws.clientWidth);
-      const curPageW = Math.round(pageEl.clientWidth);
-      const curPageH = Math.round(pageEl.clientHeight);
+      const curPageEl = document.getElementById('word-document-page');
+      const curWrapperEl = pagesWrapperRef.current || document.getElementById('pages-wrapper');
+      const curPageW = curPageEl ? Math.round(curPageEl.clientWidth) : 0;
+      const curPageH = curPageEl ? Math.round(curPageEl.clientHeight) : 0;
+      const curWrapperH = curWrapperEl ? Math.round(curWrapperEl.scrollHeight || curWrapperEl.offsetHeight) : 0;
+
       // Ignore pure vertical height shifts of workspace (virtual keyboard open/close) when horizontal width & page dimensions are unchanged
-      if (curWsW === lastWsWidth && curPageW === lastPageW && curPageH === lastPageH) {
+      if (
+        curWsW === lastWsWidth &&
+        curPageW === lastPageW &&
+        curPageH === lastPageH &&
+        curWrapperH === lastWrapperH
+      ) {
         return;
       }
       lastWsWidth = curWsW;
       lastPageW = curPageW;
       lastPageH = curPageH;
+      lastWrapperH = curWrapperH;
+
+      setWorkspaceViewportWidth((prev) => (prev === curWsW ? prev : curWsW));
+      if (curWrapperH > 0) {
+        setScaledPagesHeightPx((prev) => (prev === curWrapperH ? prev : curWrapperH));
+      }
+
+      if (!docState.showRuler) return;
       if (roRaf !== null) cancelAnimationFrame(roRaf);
       roRaf = requestAnimationFrame(() => {
         roRaf = null;
@@ -9835,13 +10288,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       });
     });
     ro.observe(ws);
-    ro.observe(pageEl);
+    if (pageEl) ro.observe(pageEl);
     if (pagesWrapperEl) ro.observe(pagesWrapperEl);
     return () => {
       if (roRaf !== null) cancelAnimationFrame(roRaf);
       ro.disconnect();
     };
-  }, [docState.showRuler, updateRulerAlignment, unifiedPages.length]);
+  }, [docState.showRuler, updateRulerAlignment, unifiedPages.length, editorScale]);
 
   useEffect(() => {
     let pendingReflowRaf: number | null = null;
@@ -10139,6 +10592,113 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     }
   };
 
+  const handleFitWidth = useCallback(() => {
+    const ws = workspaceRef.current;
+    if (!ws) return;
+    const availableW = Math.max(80, ws.clientWidth - DEFAULT_VIEWPORT_SAFETY_PADDING_PX * 2);
+    const pagePx = paperMetrics.widthPx;
+    if (pagePx > 0 && onUpdateDoc) {
+      const targetZoom = Math.min(200, Math.max(40, Math.round((availableW / pagePx) * 100)));
+      onUpdateDoc({ zoom: targetZoom });
+    }
+  }, [paperMetrics.widthPx, onUpdateDoc]);
+
+  useEffect(() => {
+    const listener = () => handleFitWidth();
+    window.addEventListener('word-fit-width', listener);
+    return () => window.removeEventListener('word-fit-width', listener);
+  }, [handleFitWidth]);
+
+  const lastViewportFlowSigRef = useRef<string>('');
+  useEffect(() => {
+    const ws = workspaceRef.current;
+    const sig = `${editorZoom}|${effectivePaperSize}|${docState.orientation}|${docState.showRuler ? 1 : 0}`;
+    const prevSig = lastViewportFlowSigRef.current;
+    lastViewportFlowSigRef.current = sig;
+
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      if (ws) {
+        const curW = Math.round(ws.clientWidth);
+        setWorkspaceViewportWidth((prev) => (prev === curW ? prev : curW));
+        const wrapEl = pagesWrapperRef.current || document.getElementById('pages-wrapper');
+        if (wrapEl) {
+          const curH = Math.round(wrapEl.scrollHeight || wrapEl.offsetHeight);
+          if (curH > 0) setScaledPagesHeightPx((prev) => (prev === curH ? prev : curH));
+        }
+        // In RTL scroll container, scrollLeft = 0 anchors strictly to the right edge including the 0.5cm safety frame.
+        if (ws.scrollWidth > ws.clientWidth) {
+          ws.scrollLeft = 0;
+        }
+      }
+      if (prevSig && prevSig !== sig && !isReadMode && !isComposingRef.current) {
+        syncLinkedDocumentFlow(activeFocusedPageIdxRef.current, false);
+      }
+      raf2 = requestAnimationFrame(() => {
+        updateRulerAlignment(false);
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [
+    editorZoom,
+    effectivePaperSize,
+    docState.orientation,
+    docState.showRuler,
+    isReadMode,
+    syncLinkedDocumentFlow,
+    updateRulerAlignment,
+  ]);
+
+  const lastPageBorderSigRef = useRef<string>('');
+  useEffect(() => {
+    const sides = docState.pageBorderSides;
+    const marginsPt = docState.pageBorderMarginsPt;
+    const sig = JSON.stringify({
+      on: Boolean(docState.showBorders),
+      s: docState.borderStyle || '',
+      ps: docState.pageBorderStyle || '',
+      art: docState.pageBorderArt || '',
+      pr: docState.pageBorderPreset || '',
+      w: docState.pageBorderWidth ?? docState.borderWidth ?? '',
+      c: docState.borderColor || docState.pageBorderColor || '',
+      mf: docState.pageBorderMeasureFrom || 'edge',
+      sh: docState.pageBorderSurroundHeader !== false,
+      sf: docState.pageBorderSurroundFooter !== false,
+      sides: sides ? [sides.top, sides.bottom, sides.right, sides.left] : null,
+      m: marginsPt ? [marginsPt.top, marginsPt.bottom, marginsPt.right, marginsPt.left] : null,
+    });
+    const prevSig = lastPageBorderSigRef.current;
+    lastPageBorderSigRef.current = sig;
+    if (!prevSig || prevSig === sig || isReadMode || isComposingRef.current) return;
+    pushUndoSnapshot();
+    const raf = requestAnimationFrame(() => {
+      syncLinkedDocumentFlow(activeFocusedPageIdxRef.current, false);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [
+    docState.showBorders,
+    docState.borderStyle,
+    docState.pageBorderStyle,
+    docState.pageBorderArt,
+    docState.pageBorderPreset,
+    docState.pageBorderWidth,
+    docState.borderWidth,
+    docState.borderColor,
+    docState.pageBorderColor,
+    docState.pageBorderMeasureFrom,
+    docState.pageBorderSurroundHeader,
+    docState.pageBorderSurroundFooter,
+    docState.pageBorderSides,
+    docState.pageBorderMarginsPt,
+    isReadMode,
+    pushUndoSnapshot,
+    syncLinkedDocumentFlow,
+  ]);
+
   // Sync computedTotalPages with docState
   useEffect(() => {
     if (onUpdateDoc && docState.totalPages !== computedTotalPages) {
@@ -10419,7 +10979,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
       {/* Interactive Vertical Ruler (المسطرة القياسية التفاعلية العمودية في الحافة الجانبية اليمنى) */}
       {docState.showRuler ? (
-        <div 
+        <div
+          ref={verticalRulerRef}
           className={`absolute bottom-0 right-0 w-[24px] border-l select-none shadow-2xs z-30 overflow-hidden no-print flex flex-col items-center ${
             isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-slate-100 border-slate-300'
           }`}
@@ -10599,29 +11160,29 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         </div>
       ) : null}
 
-      {/* Lateral Peripheral Spaces (المساحة الجانبية المحيطية: 2 سم بالجنب الأيسر و 2 سم بالجنب الأيمن) */}
-      {/* Left Lateral Peripheral Space (2.0 cm) */}
-      <div 
-        className="absolute top-0 bottom-0 left-0 w-[2.0cm] bg-transparent pointer-events-none z-20 no-print"
-        style={{ width: '2.0cm' }}
-        title="المساحة المحيطية الجانبية اليسرى (2.0 سم)" 
+      {/* Lateral Peripheral Safety Frames (المساحة المحيطية الافتراضية: 0.5 سم من الجانب الأيمن والأيسر) */}
+      {/* Left Lateral Peripheral Space (0.5 cm) */}
+      <div
+        className="absolute top-0 bottom-0 left-[14px] bg-transparent pointer-events-none z-20 no-print"
+        style={{ width: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS }}
+        title="المساحة المحيطية الجانبية اليسرى (0.5 سم)"
       />
 
-      {/* Right Lateral Peripheral Space (2.0 cm) */}
-      <div 
+      {/* Right Lateral Peripheral Space (0.5 cm) */}
+      <div
         className="absolute top-0 bottom-0 bg-transparent pointer-events-none z-20 no-print"
-        style={{ right: docState.showRuler ? '24px' : '0px', width: '2.0cm' }}
-        title="المساحة المحيطية الجانبية اليمنى (2.0 سم)" 
+        style={{ right: docState.showRuler ? '24px' : '0px', width: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS }}
+        title="المساحة المحيطية الجانبية اليمنى (0.5 سم)"
       />
 
       {/* Horizontal Ruler (المسطرة الأفقية القياسية المتزامنة تلقائياً) */}
       {docState.showRuler && (
-        <div 
+        <div
           ref={horizontalRulerRef}
           className="bg-slate-100 border-b border-slate-300 h-7 select-none shadow-2xs overflow-hidden no-print shrink-0 relative"
           style={{
             marginRight: '24px',
-            marginLeft: '24px',
+            marginLeft: '14px',
           }}
         >
           {(() => {
@@ -10779,113 +11340,48 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
       {/* Top Peripheral Separating Space Line between Horizontal Ruler and Editor Container Box (سطر المساحة المحيطة الفاصلة = 0.3 cm) */}
       <div 
-        className="top-peripheral-separator-strip w-full shrink-0 select-none no-print border-b border-slate-300/80 shadow-2xs z-20 transition-colors"
+        className="top-peripheral-separator-strip shrink-0 select-none no-print border-b border-slate-300/80 shadow-2xs z-20 transition-colors"
         style={{
           height: '0.3cm',
           minHeight: '0.3cm',
           maxHeight: '0.3cm',
           backgroundColor: isDarkMode ? '#1e293b' : '#cbd5e1',
           marginRight: docState.showRuler ? '24px' : '0px',
-          marginLeft: docState.showRuler ? '24px' : '0px',
+          marginLeft: '14px',
         }}
         title="سطر المساحة المحيطة الفاصلة بين شريط المسطرة الأفقية في الأعلى وصفحة حاوية المحرر (0.3 سم)"
       />
 
-      {activePdfSession && (activePdfSession.pendingPageNumbers.length > 0 || activePdfSession.lastError) && !isReadMode && (
+      {/* Imported PDF Status Banner in Read Mode */}
+      {activePdfSession && isReadMode && (
         <div
           dir="rtl"
-          className="no-print shrink-0 px-3 py-2 bg-amber-50 dark:bg-slate-800/95 border-b border-amber-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs z-30"
+          className="no-print shrink-0 px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs z-30 bg-blue-50 dark:bg-slate-800 border-blue-200 dark:border-slate-700"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <FileText className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="font-bold text-slate-800 dark:text-slate-100 truncate">
-                تحسين استيراد PDF: تمت قراءة {activePdfSession.cleanPageCount + activePdfSession.completedPageNumbers.length} من {activePdfSession.totalPages} صفحة
-                {activePdfSession.pendingPageNumbers.length > 0 && (
-                  <span className="text-amber-700 dark:text-amber-300 font-semibold mr-1">
-                    (متبقي {activePdfSession.pendingPageNumbers.length} صفحة)
-                  </span>
-                )}
-              </div>
-              {activePdfSession.lastError && (
-                <div className="text-[11px] text-rose-600 dark:text-rose-400 truncate">
-                  {activePdfSession.lastError}
-                </div>
-              )}
-            </div>
+            <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+              مستند PDF مستورد: {activePdfSession.title || 'مستند'} ({activePdfSession.totalPages} صفحات) — وضع القراءة والاستعراض 👁️
+            </span>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {activePdfSession.pendingPageNumbers.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  disabled={activePdfSession.isProcessing && !isAutoRecoveringPdf}
-                  onClick={handleRecoverNextPdfBatch}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold transition cursor-pointer"
-                >
-                  {activePdfSession.isProcessing && !isAutoRecoveringPdf ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  <span>استخراج +{Math.min(6, activePdfSession.pendingPageNumbers.length)} صفحات</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleToggleAutoRecoverAllPdf}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold transition cursor-pointer ${
-                    isAutoRecoveringPdf
-                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                  }`}
-                >
-                  {isAutoRecoveringPdf ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5" />
-                      <span>إيقاف الاستخراج</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>استخراج الكل تلقائياً</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={activePdfSession.isProcessing}
-                  onClick={handleRenderRemainingPdfImages}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-100 border border-slate-300 dark:border-slate-600 font-bold disabled:opacity-50 transition cursor-pointer"
-                  title="إدراج الدفعة التالية كصور صفحات واضحة"
-                >
-                  <ImageIcon className="w-3.5 h-3.5" />
-                  <span>إدراج كصور (+{Math.min(10, activePdfSession.pendingPageNumbers.length)})</span>
-                </button>
-              </>
+          <div className="flex items-center gap-1.5">
+            {onToggleReadMode && (
+              <button
+                type="button"
+                onClick={onToggleReadMode}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-bold transition text-xs cursor-pointer shadow-2xs"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>التبديل إلى وضع التحرير الكامل</span>
+              </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => openPdfArabicReviewModal('document', '', '', activeFocusedPageIdxRef.current)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition cursor-pointer"
-              title="فحص وتطبيع النص العربي ومراجعة فروقات الأسماء والألقاب قبل الاعتماد النهائي"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>مراجعة وتطبيع نص PDF</span>
-            </button>
-
             <button
               type="button"
               onClick={() => {
-                pdfAutoStopRef.current = true;
-                setIsAutoRecoveringPdf(false);
                 if (activePdfSessionId) pdfImportSessionManager.dismissSession(activePdfSessionId);
                 onDismissPdfSession?.();
               }}
-              className="p-1 rounded hover:bg-amber-200/70 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
               title="إخفاء الشريط"
             >
               <X className="w-4 h-4" />
@@ -10894,18 +11390,544 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         </div>
       )}
 
-      <div 
+      {/* Imported PDF Status Banner when all pages are ready */}
+      {activePdfSession && !isReadMode && activePdfSession.pendingPageNumbers.length === 0 && !activePdfSession.lastError && !activePdfSession.hasTimeoutError && (
+        <div
+          dir="rtl"
+          className="no-print shrink-0 px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs z-30 bg-emerald-50 dark:bg-slate-800 border-emerald-200 dark:border-slate-700"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold text-[11px] shrink-0 shadow-2xs">
+              <Edit3 className="w-3 h-3" />
+              <span>وضع تحرير نصي قابل للتعديل</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-bold text-slate-800 dark:text-slate-100 truncate">
+              <CheckCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>
+                {activePdfSession.title || 'مستند PDF'} ({unifiedPages.length} صفحة A4 • RTL)
+              </span>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowPdfPagesOverview((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold transition text-xs cursor-pointer border ${
+                showPdfPagesOverview
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : 'bg-white dark:bg-slate-700 hover:bg-emerald-100/70 dark:hover:bg-slate-600 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+              }`}
+              title="عرض الصفحات المستخرجة والتنقل السريع بينها دون فقدان التعديلات"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{showPdfPagesOverview ? 'إخفاء الصفحات والعودة للتحرير' : 'عرض الصفحات المستخرجة'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openPdfArabicReviewModal('document', '', '', activeFocusedPageIdxRef.current)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition cursor-pointer text-xs"
+              title="فحص وتطبيع النص العربي ومراجعة فروقات الأسماء والألقاب قبل الاعتماد النهائي"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>مراجعة وتطبيع النص</span>
+            </button>
+            {onToggleReadMode && (
+              <button
+                type="button"
+                onClick={onToggleReadMode}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-600 font-bold transition text-xs cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>وضع القراءة</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShowPdfPagesOverview(false);
+                if (activePdfSessionId) pdfImportSessionManager.dismissSession(activePdfSessionId);
+                onDismissPdfSession?.();
+              }}
+              className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              title="إخفاء الشريط"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Imported PDF Recovery & Extraction Banner */}
+      {activePdfSession && (activePdfSession.pendingPageNumbers.length > 0 || activePdfSession.lastError || activePdfSession.hasTimeoutError) && !isReadMode && (() => {
+        const savedCount = activePdfSession.cleanPageCount + activePdfSession.completedPageNumbers.length;
+        const pendingCount = activePdfSession.pendingPageNumbers.length;
+        const totalCount = Math.max(activePdfSession.totalPages || 0, savedCount + pendingCount);
+        const hasErrorState = Boolean(
+          activePdfSession.hasTimeoutError ||
+          activePdfSession.lastErrorCode === 504 ||
+          activePdfSession.lastErrorCode === 408 ||
+          activePdfSession.lastErrorCode === 429 ||
+          activePdfSession.lastError
+        );
+        const errorKind =
+          activePdfSession.errorKind ||
+          (hasErrorState
+            ? classifyPdfOcrError(activePdfSession.lastErrorCode, activePdfSession.lastError, activePdfSession.hasTimeoutError)
+            : activePdfSession.scannedPageNumbers.length > 0 && savedCount === 0
+            ? 'scanned_no_text'
+            : null);
+        const isTimeoutErr = errorKind === 'timeout_504';
+        const isRateLimitErr = errorKind === 'rate_limit_429';
+        const isCorruptedBinaryErr = errorKind === 'corrupted_binary';
+        const isScannedOnly = errorKind === 'scanned_no_text' && !hasErrorState;
+        const isAiUnconfigured = errorKind === 'ai_unconfigured';
+        const isCooldownActive = pdfRateLimitCooldownSec > 0;
+        const isActive = activePdfSession.isProcessing || isAutoRecoveringPdf;
+        const focusedPageCandidate = Math.max(
+          1,
+          Math.min(activePdfSession.totalPages || 1, (activeFocusedPageIdxRef.current || 0) + 1)
+        );
+        const singleTargetPage =
+          activePdfSession.pendingPageNumbers.includes(focusedPageCandidate) ||
+          activePdfSession.failedPageNumbers.includes(focusedPageCandidate)
+            ? focusedPageCandidate
+            : activePdfSession.failedPageNumbers[0] ??
+              activePdfSession.pendingPageNumbers[0] ??
+              focusedPageCandidate;
+        const pct =
+          totalCount > 0
+            ? Math.min(100, Math.round((savedCount / totalCount) * 100))
+            : 0;
+        const cleanDetailMessage = (activePdfSession.lastError || '')
+          .replace(/\.?\s*تم إيقاف العملية فوراً دون إدراج صور تلقائياً\.?/g, '')
+          .replace(/\.?\s*أُوقفت العملية فوراً دون إدراج صور تلقائياً\.?/g, '')
+          .trim();
+
+        return (
+          <div
+            dir="rtl"
+            className={`no-print shrink-0 px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs z-30 ${
+              hasErrorState && !isActive
+                ? isRateLimitErr
+                  ? 'bg-orange-50 dark:bg-orange-950/50 border-orange-300 dark:border-orange-800'
+                  : isAiUnconfigured
+                  ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800'
+                  : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800'
+                : isScannedOnly && !isActive
+                ? 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800'
+                : 'bg-amber-50 dark:bg-slate-800/95 border-amber-200 dark:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {isActive ? (
+                <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+              ) : hasErrorState ? (
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 ${
+                    isRateLimitErr
+                      ? 'text-orange-600 dark:text-orange-400'
+                      : isAiUnconfigured
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                />
+              ) : (
+                <FileText className={`w-4 h-4 shrink-0 ${isScannedOnly ? 'text-sky-600 dark:text-sky-400' : 'text-amber-600 dark:text-amber-400'}`} />
+              )}
+              <div className="min-w-0">
+                <div className="font-bold text-slate-800 dark:text-slate-100 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  {isActive ? (
+                    <>
+                      <span>جاري استخراج الصفحة {activePdfSession.currentProcessingPage ?? '...'} من {totalCount}</span>
+                      <span className="text-blue-700 dark:text-blue-300 font-semibold">
+                        (تم استخراج {savedCount} • متبقي {pendingCount})
+                      </span>
+                    </>
+                  ) : hasErrorState ? (
+                    <span
+                      className={
+                        isRateLimitErr
+                          ? 'text-orange-900 dark:text-orange-200'
+                          : isAiUnconfigured
+                          ? 'text-amber-900 dark:text-amber-200'
+                          : 'text-rose-800 dark:text-rose-200'
+                      }
+                    >
+                      {isRateLimitErr
+                        ? 'تجاوز حد الطلبات المؤقت لـ Gemini API (429) — أُوقفت العملية فوراً'
+                        : isTimeoutErr
+                        ? `انتهت مهلة استخراج نص PDF (${activePdfSession.lastErrorCode || 504}) — أُوقفت العملية فوراً`
+                        : isCorruptedBinaryErr
+                        ? 'تم حظر مخرجات PDF تالفة أو مشفّرة (رموز/ترويسات خام)'
+                        : isAiUnconfigured
+                        ? 'مفتاح Gemini API غير مهيأ (503) — يتطلب التهيئة لقراءة الصفحات المصوّرة'
+                        : `تعذر إكمال استخراج نص PDF${activePdfSession.lastErrorCode ? ` (${activePdfSession.lastErrorCode})` : ''}`}
+                    </span>
+                  ) : isScannedOnly ? (
+                    <span className="text-sky-900 dark:text-sky-200">
+                      ملف PDF ممسوح ضوئياً (صور فقط بلا طبقة نصية مباشرة)
+                    </span>
+                  ) : (
+                    <>
+                      <span>استيراد PDF: تمت قراءة {savedCount} من {totalCount} صفحة</span>
+                      {pendingCount > 0 && (
+                        <span className="text-amber-700 dark:text-amber-300 font-semibold">
+                          (متبقي {pendingCount} صفحة)
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {!isActive && totalCount > 0 && (
+                    <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                      المستخرج: {savedCount} / {totalCount} • المتبقي: {pendingCount}
+                    </span>
+                  )}
+                </div>
+
+                {!hasErrorState && totalCount > 0 && (
+                  <div className="mt-1 h-1.5 w-48 max-w-full rounded-full bg-amber-200/80 dark:bg-slate-700 overflow-hidden">
+                    <div
+                      className="h-full bg-blue-600 dark:bg-blue-500 transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                )}
+
+                {hasErrorState && !isActive && (
+                  <div
+                    className={`text-[11px] mt-0.5 leading-snug ${
+                      isRateLimitErr
+                        ? 'text-orange-800 dark:text-orange-200/90'
+                        : isAiUnconfigured
+                        ? 'text-amber-800 dark:text-amber-200/90'
+                        : 'text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {savedCount > 0
+                      ? `تم حفظ ${savedCount} من ${totalCount} صفحة ناجحة بأمان (متبقي ${pendingCount}) دون إدراج صور تلقائياً.`
+                      : `لم تُستخرج أي صفحة بعد (0 من ${totalCount}) — أُوقفت العملية دون إدراج صور تلقائياً.`}{' '}
+                    {isRateLimitErr ? (
+                      <>
+                        {isCooldownActive && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-orange-200/80 dark:bg-orange-900/70 text-orange-950 dark:text-orange-100 font-bold">
+                            تهدئة الطلبات: إعادة التفعيل بعد {pdfRateLimitCooldownSec} ثانية
+                          </span>
+                        )}{' '}
+                        عند استمرار 429، راجع Settings &gt; Secrets أو بدّل مفتاح/مشروع Gemini API، أو جرّب «استخراج الصفحة الحالية فقط».
+                      </>
+                    ) : isTimeoutErr ? (
+                      'يمكنك استخراج صفحة واحدة فقط لتجنب انتهاء المهلة أو إعادة محاولة الملف بالكامل.'
+                    ) : isCorruptedBinaryErr ? (
+                      'تم رفض البيانات الثنائية وترويسات PDF المكسورة لحماية المستند وعدّاد الكلمات. جرّب «استخراج الصفحة الحالية فقط» أو «إعادة محاولة الملف بالكامل».'
+                    ) : isAiUnconfigured ? (
+                      'أضف GEMINI_API_KEY في Settings > Secrets ثم أعد المحاولة.'
+                    ) : (
+                      cleanDetailMessage ? cleanDetailMessage : ''
+                    )}
+                  </div>
+                )}
+
+                {isScannedOnly && !isActive && (
+                  <div className="text-[11px] mt-0.5 leading-snug text-sky-800 dark:text-sky-300">
+                    لا يحتوي هذا الملف على طبقة نصية قابلة للنسخ؛ لن يتم إدراج صور تلقائياً. ابدأ باستخراج الصفحة الحالية أو الملف تدريجياً صفحةً تلو الأخرى.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isActive ? (
+                <button
+                  type="button"
+                  onClick={handleStopPdfRecovery}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold transition cursor-pointer"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  <span>إيقاف فوراً</span>
+                </button>
+              ) : hasErrorState ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isCooldownActive}
+                    onClick={handleRecoverCurrentPdfPageOnly}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="تقليل استهلاك الحصة باستخراج صفحة واحدة فقط"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {isCooldownActive
+                        ? `الصفحة الحالية (${pdfRateLimitCooldownSec}ث)`
+                        : `استخراج الصفحة الحالية فقط (ص ${singleTargetPage})`}
+                    </span>
+                  </button>
+
+                  {pendingCount > 0 && savedCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={isCooldownActive}
+                      onClick={handleToggleAutoRecoverAllPdf}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>
+                        {isCooldownActive
+                          ? `انتظر ${pdfRateLimitCooldownSec}ث`
+                          : `إعادة محاولة المتبقي (${pendingCount})`}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isCooldownActive}
+                    onClick={handleRetryFullPdf}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      {isCooldownActive
+                        ? `إعادة المحاولة (${pdfRateLimitCooldownSec}ث)`
+                        : 'إعادة محاولة الملف بالكامل'}
+                    </span>
+                  </button>
+                </>
+              ) : (
+                pendingCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isCooldownActive}
+                      onClick={handleRecoverCurrentPdfPageOnly}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                      title="استخراج صفحة واحدة فقط لتقليل استهلاك الحصة"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>استخراج الصفحة الحالية فقط (ص {singleTargetPage})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isCooldownActive}
+                      onClick={handleRecoverNextPdfBatch}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>استخراج +{Math.min(3, pendingCount)} صفحات</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isCooldownActive}
+                      onClick={handleToggleAutoRecoverAllPdf}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>استخراج المتبقي تلقائياً</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleRenderRemainingPdfImages}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-700 hover:bg-slate-100 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-100 border border-slate-300 dark:border-slate-600 font-bold transition cursor-pointer"
+                      title="خيار يدوي: إدراج الصفحات المتبقية كصور"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>إدراج يدوي كصور</span>
+                    </button>
+                  </>
+                )
+              )}
+
+              {savedCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowPdfPagesOverview((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold transition cursor-pointer border ${
+                      showPdfPagesOverview
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-white dark:bg-slate-700 hover:bg-emerald-50 dark:hover:bg-slate-600 text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-700'
+                    }`}
+                    title="عرض الصفحات المستخرجة والتنقل إليها دون فقدان التعديلات"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>{showPdfPagesOverview ? 'إخفاء الصفحات' : 'عرض الصفحات المستخرجة'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openPdfArabicReviewModal('document', '', '', activeFocusedPageIdxRef.current)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold transition cursor-pointer"
+                    title="فحص وتطبيع النص العربي ومراجعة فروقات الأسماء والألقاب قبل الاعتماد النهائي"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>مراجعة وتطبيع النص</span>
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPdfPagesOverview(false);
+                  handleStopPdfRecovery();
+                  if (activePdfSessionId) pdfImportSessionManager.dismissSession(activePdfSessionId);
+                  onDismissPdfSession?.();
+                }}
+                className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                title="إخفاء الشريط"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Non-destructive Extracted PDF Pages Overview & Quick Jump Bar */}
+      {activePdfSession && showPdfPagesOverview && !isReadMode && (() => {
+        const displayTotal = Math.max(activePdfSession.totalPages || 0, unifiedPages.length);
+        const pageNumbers = Array.from({ length: displayTotal }, (_, i) => i + 1);
+        return (
+          <div
+            dir="rtl"
+            className="no-print shrink-0 px-3 py-2 border-b bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 z-30"
+          >
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
+                <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>الصفحات المستخرجة ({displayTotal} صفحة A4) — اضغط للانتقال الفوري دون فقدان التعديلات</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPdfPagesOverview(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition cursor-pointer"
+              >
+                <Edit3 className="w-3 h-3" />
+                <span>العودة للتحرير</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 max-h-40 overflow-y-auto pr-0.5">
+              {pageNumbers.map((pNum) => {
+                const pageIdx = pNum - 1;
+                const sliceHtml = unifiedPages[pageIdx] || '';
+                const snippet = sliceHtml
+                  .replace(/<[^>]*>/g, ' ')
+                  .replace(/&nbsp;/g, ' ')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .slice(0, 68);
+                const isPending = activePdfSession.pendingPageNumbers.includes(pNum);
+                const isFailed = activePdfSession.failedPageNumbers.includes(pNum);
+                const isActivePage = activeFocusedPageIdx === pageIdx;
+                const hasText = snippet.length > 0;
+                return (
+                  <button
+                    key={pNum}
+                    type="button"
+                    onClick={() => {
+                      const targetEl = pageRefs.current[pageIdx] || (pageIdx === 0 ? editorRef.current : null);
+                      if (targetEl) {
+                        const pageShell = targetEl.closest('[data-shell-page-idx], .word-page-editor') || targetEl;
+                        pageShell.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        setActiveFocusedPageIdx(pageIdx);
+                        window.setTimeout(() => {
+                          placeCaretInEditableBody(targetEl);
+                        }, 180);
+                      } else {
+                        setActiveFocusedPageIdx(Math.max(0, Math.min(unifiedPages.length - 1, pageIdx)));
+                      }
+                    }}
+                    className={`text-right rounded-lg border p-2 transition cursor-pointer flex flex-col gap-1 ${
+                      isActivePage
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 ring-1 ring-emerald-400'
+                        : hasText
+                        ? 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                        : 'bg-slate-100/80 dark:bg-slate-800/60 border-dashed border-slate-300 dark:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-bold">
+                      <span className="text-slate-900 dark:text-slate-100">صفحة {pNum}</span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          isFailed
+                            ? 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-200'
+                            : isPending
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
+                            : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                        }`}
+                      >
+                        {isFailed ? 'فشل' : isPending ? 'متبقٍ' : 'قابل للتعديل'}
+                      </span>
+                    </div>
+                    <p className="text-[10px] leading-snug text-slate-600 dark:text-slate-300 line-clamp-2 min-h-[26px]">
+                      {hasText ? snippet : 'لا يوجد نص مستخرج لهذه الصفحة بعد.'}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      <div
         ref={workspaceRef}
         id="editor-main-container"
-        className={`document-editor-container editor-container flex-1 transition-colors relative pl-[1cm] ${
+        dir="rtl"
+        className={`document-editor-container editor-container flex-1 transition-colors relative ${
           docState.showRuler ? 'with-right-ruler' : ''
         } ${
           isDarkMode ? 'bg-[#0f172a]' : 'bg-[#5d6d7e]'
         }`}
-        style={{ touchAction: 'pan-x pan-y' }}
+        style={{
+          display: 'block',
+          width: 'auto',
+          alignSelf: 'stretch',
+          touchAction: 'pan-x pan-y',
+          overflowX: 'auto',
+          overflowY: 'auto',
+          boxSizing: 'border-box',
+          marginRight: docState.showRuler ? '24px' : '0px',
+          marginLeft: '14px',
+          paddingTop: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS,
+          paddingRight: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS,
+          paddingBottom: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS,
+          paddingLeft: DEFAULT_VIEWPORT_SAFETY_PADDING_CSS,
+        }}
         data-view-mode={isWebMode ? 'web' : 'document'}
         data-show-page-breaks={!isWebMode && showPageBreaks ? "true" : "false"}
+        data-safety-padding={DEFAULT_VIEWPORT_SAFETY_PADDING_CSS}
+        data-viewport-centered={editorViewportMetrics.shouldCenterHorizontally ? 'true' : 'false'}
+        onTouchStart={() => {
+          (window as any).__officeUserIsTouchDragging = true;
+        }}
+        onTouchEnd={() => {
+          (window as any).__officeUserIsTouchDragging = false;
+        }}
+        onTouchCancel={() => {
+          (window as any).__officeUserIsTouchDragging = false;
+        }}
+        onWheel={() => {
+          (window as any).__officeUserIsScrolling = true;
+          if ((window as any).__officeUserScrollTimer) {
+            window.clearTimeout((window as any).__officeUserScrollTimer);
+          }
+          (window as any).__officeUserScrollTimer = window.setTimeout(() => {
+            (window as any).__officeUserIsScrolling = false;
+          }, 1600);
+        }}
         onScroll={() => {
+          if (!(window as any).__officeAutoScrollingCaret) {
+            (window as any).__officeUserIsScrolling = true;
+            if ((window as any).__officeUserScrollTimer) {
+              window.clearTimeout((window as any).__officeUserScrollTimer);
+            }
+            (window as any).__officeUserScrollTimer = window.setTimeout(() => {
+              (window as any).__officeUserIsScrolling = false;
+            }, 1600);
+          }
+
           if (scrollRafRef.current === null) {
             scrollRafRef.current = requestAnimationFrame(() => {
               scrollRafRef.current = null;
@@ -10920,30 +11942,127 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         onMouseLeave={hideRulerCursorIndicators}
         onClick={handleEditorClick}
       >
-        {/* حاوية الغلاف الخارجية لمقياس العرض (Viewport Scale Wrapper) منفصلة عن عقدة صفحة A4 المرجعية */}
+        {/* Non-printing RTL empty-page guidance overlay when PDF extraction stops with 0 saved pages */}
+        {activePdfSession &&
+          !isReadMode &&
+          !(activePdfSession.isProcessing || isAutoRecoveringPdf) &&
+          activePdfSession.cleanPageCount + activePdfSession.completedPageNumbers.length === 0 &&
+          !(docState.contentHtml || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim() &&
+          (activePdfSession.hasTimeoutError ||
+            activePdfSession.lastError ||
+            activePdfSession.scannedPageNumbers.length > 0) && (() => {
+            const totalP = Math.max(activePdfSession.totalPages || 0, activePdfSession.pendingPageNumbers.length);
+            const remP = activePdfSession.pendingPageNumbers.length || totalP;
+            const kind =
+              activePdfSession.errorKind ||
+              classifyPdfOcrError(activePdfSession.lastErrorCode, activePdfSession.lastError, activePdfSession.hasTimeoutError);
+            const targetP = activePdfSession.failedPageNumbers[0] ?? activePdfSession.pendingPageNumbers[0] ?? 1;
+            const isCooldown = pdfRateLimitCooldownSec > 0;
+            const heading =
+              kind === 'rate_limit_429'
+                ? 'توقف مؤقت بسبب حد الطلبات (429)'
+                : kind === 'timeout_504'
+                ? 'انتهت مهلة استخراج نص PDF (504)'
+                : kind === 'corrupted_binary'
+                ? 'تم حظر محتوى PDF تالف أو مشفّر'
+                : kind === 'ai_unconfigured'
+                ? 'يلزم تهيئة مفتاح Gemini API'
+                : 'ملف PDF ممسوح ضوئياً (بلا طبقة نصية)';
+            const desc =
+              kind === 'rate_limit_429'
+                ? 'أُوقفت العملية فوراً دون إدراج صور تلقائياً. انتظر انتهاء عدّاد التهدئة أو راجع Settings > Secrets.'
+                : kind === 'timeout_504'
+                ? 'استغرقت الصفحة وقتاً أطول من المهلة المحددة ولم يتم إدراج صور تلقائياً. ابدأ باستخراج صفحة واحدة أو أعد محاولة الملف بالكامل.'
+                : kind === 'corrupted_binary'
+                ? 'رُفضت الرموز المشوّهة وترويسات PDF الخام قبل إدراجها لحماية المستند وعدّاد الكلمات، ولم تُدرج صور تلقائياً. جرّب استخراج الصفحة الحالية بالذكاء الاصطناعي أو إعادة محاولة الملف بالكامل.'
+                : kind === 'ai_unconfigured'
+                ? 'أضف GEMINI_API_KEY في لوحة Settings > Secrets لإتاحة القراءة الذكية للصفحات المصوّرة.'
+                : 'هذا المستند عبارة عن صور ممسوحة ضوئياً ولا يحتوي على نص مباشر قابل للنسخ. لن يتم إدراج صور تلقائياً داخل ورقة A4.';
+            return (
+              <div
+                dir="rtl"
+                onClick={(e) => e.stopPropagation()}
+                className="no-print sticky top-4 z-20 mx-auto my-4 max-w-lg rounded-xl border border-slate-300/90 dark:border-slate-600 bg-white/95 dark:bg-slate-900/95 shadow-lg p-4 text-center backdrop-blur-xs"
+              >
+                <div className="mx-auto mb-2 w-10 h-10 rounded-full flex items-center justify-center bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800">
+                  {kind === 'scanned_no_text' ? (
+                    <FileText className="w-5 h-5 text-sky-600 dark:text-sky-400" />
+                  ) : (
+                    <AlertTriangle className={`w-5 h-5 ${kind === 'rate_limit_429' ? 'text-orange-600 dark:text-orange-400' : 'text-rose-600 dark:text-rose-400'}`} />
+                  )}
+                </div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">{heading}</h3>
+                <p className="mt-1 text-xs font-bold text-slate-700 dark:text-slate-300">
+                  تم استخراج 0 من {totalP} صفحة • متبقي {remP} صفحة
+                </p>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">{desc}</p>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isCooldown}
+                    onClick={handleRecoverCurrentPdfPageOnly}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isCooldown ? `انتظر ${pdfRateLimitCooldownSec}ث` : `استخراج الصفحة الحالية فقط (ص ${targetP})`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCooldown}
+                    onClick={handleRetryFullPdf}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{isCooldown ? `إعادة المحاولة (${pdfRateLimitCooldownSec}ث)` : 'إعادة محاولة الملف بالكامل'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* حاوية الغلاف الخارجية لمقياس العرض وتوسيط A4 المتوازن في وضع RTL دون قص الحافة اليمنى */}
         <div
           className="word-editor-scale-viewport"
           style={{
             display: 'flex',
-            justifyContent: 'center',
+            flexDirection: 'row',
+            justifyContent: editorViewportMetrics.shouldCenterHorizontally ? 'center' : 'flex-start',
+            alignItems: 'flex-start',
             width: '100%',
-            flexShrink: 0,
+            minWidth: 'max-content',
+            boxSizing: 'border-box',
           }}
         >
           <div
-            className="word-editor-scale-box"
+            className="word-editor-scale-sizer"
             style={{
-              transform: editorScale !== 1 ? `scale(${editorScale})` : 'none',
-              transformOrigin: 'top center',
-              marginTop: '20px',
+              position: 'relative',
+              width: editorScale === 1 ? refLayout.widthCss : editorViewportMetrics.scaledPageWidthCss,
+              minWidth: editorScale === 1 ? refLayout.widthCss : editorViewportMetrics.scaledPageWidthCss,
+              height:
+                editorScale !== 1 && scaledPagesHeightPx > 0
+                  ? `${Math.ceil(scaledPagesHeightPx * editorScale)}px`
+                  : 'auto',
               flexShrink: 0,
+              boxSizing: 'border-box',
             }}
           >
-            <div 
-              id="pages-wrapper"
-              className={`pages-wrapper document-editor ${!showPageBreaks || isWebMode ? 'no-page-breaks continuous-flow-mode' : ''}`}
-              data-view-mode={isWebMode ? 'web' : 'document'}
-              data-show-page-breaks={!isWebMode && showPageBreaks ? "true" : "false"}
+            <div
+              className="word-editor-scale-box"
+              style={{
+                width: refLayout.widthCss,
+                transform: editorScale !== 1 ? `scale(${editorScale})` : 'none',
+                transformOrigin: 'top right',
+                marginTop: '0px',
+                flexShrink: 0,
+              }}
+            >
+              <div
+                ref={pagesWrapperRef}
+                id="pages-wrapper"
+                className={`pages-wrapper document-editor ${!showPageBreaks || isWebMode ? 'no-page-breaks continuous-flow-mode' : ''}`}
+                data-view-mode={isWebMode ? 'web' : 'document'}
+                data-show-page-breaks={!isWebMode && showPageBreaks ? "true" : "false"}
               style={{ 
                 '--page-width-px': refLayout.widthCss,
                 '--page-height-px': refLayout.heightCss,
@@ -11153,7 +12272,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                         width: '100%',
                         paddingLeft: `${activeMargins.left}cm`,
                         paddingRight: `${activeMargins.right}cm`,
-                        paddingTop: `${docState.showBorders ? '0.35cm' : '0.15cm'}`,
+                        paddingTop: `${paperMetrics.showBorders ? '0.35cm' : '0.15cm'}`,
                         paddingBottom: '0.1cm',
                         height: `${headerHeight}cm`,
                         minHeight: `${headerHeight}cm`,
@@ -11809,10 +12928,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 background: white !important;
               }
               .word-editor-scale-viewport,
+              .word-editor-scale-sizer,
               .word-editor-scale-box {
                 transform: none !important;
                 margin-top: 0 !important;
                 width: auto !important;
+                min-width: 0 !important;
                 height: auto !important;
               }
               .no-print, button:not(.page-container *), [contenteditable="false"]:not(.page-container *),
@@ -11880,7 +13001,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               box-sizing: border-box !important;
             }
             .editor-container[data-view-mode="web"] {
-              padding: 2rem;
+              padding: ${DEFAULT_VIEWPORT_SAFETY_PADDING_CSS} !important;
             }
             .editor-page {
               width: var(--page-width, ${refLayout.widthCss});
@@ -12099,6 +13220,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               </div>
             </div>
           )}
+              </div>
             </div>
           </div>
         </div>
@@ -12175,6 +13297,226 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 }
               />
             )}
+
+            {/* CorelDRAW-Inspired Image Contextual Toolbar (Background removal, Contrast adjustment, Width x Height & X/Y) */}
+            <div
+              dir="rtl"
+              data-print-hide="true"
+              onMouseDown={(e) => {
+                const t = e.target as HTMLElement;
+                if (!t.closest('input, select')) e.preventDefault();
+              }}
+              className="pointer-events-auto absolute -top-11 right-0 max-w-[min(540px,calc(100vw-24px))] overflow-x-auto scrollbar-none flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg shadow-lg px-1.5 py-1 whitespace-nowrap z-50"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeImageNode) {
+                    pushImageHistory(activeImageNode);
+                    void handleSmartRemoveBg();
+                  }
+                }}
+                className="flex items-center gap-1 px-2 h-6 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold cursor-pointer shrink-0"
+                title="تفريغ وإزالة الخلفية تلقائياً"
+              >
+                <Sparkles className="w-3 h-3 text-emerald-600" />
+                <span>تفريغ الخلفية</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeImageNode) {
+                    pushImageHistory(activeImageNode);
+                    const curContrast = parseFloat(activeImageNode.style.filter?.match(/contrast\(([\d.]+)%\)/)?.[1] || '100');
+                    const nextContrast = curContrast >= 150 ? 100 : curContrast + 25;
+                    activeImageNode.style.filter = `contrast(${nextContrast}%)`;
+                    activeImageNode.setAttribute('data-contrast', String(nextContrast));
+                    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                    syncLinkedDocumentFlow(pIdx, false);
+                    setTimeout(() => updateActiveImageBox(), 20);
+                  }
+                }}
+                className="flex items-center gap-1 px-1.5 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold cursor-pointer shrink-0"
+                title="ضبط وتحسين التباين"
+              >
+                <Palette className="w-3 h-3 text-indigo-600" />
+                <span>التباين</span>
+              </button>
+
+              <div className="flex items-center gap-0.5 px-1 h-6 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 shrink-0" title="العرض والارتفاع وإحداثيات X و Y">
+                <span className="text-[9px] text-slate-400 font-bold">ع</span>
+                <input
+                  type="number"
+                  value={shapeWidthInput}
+                  onChange={(e) => setShapeWidthInput(e.target.value)}
+                  onBlur={() => {
+                    const v = parseInt(shapeWidthInput, 10);
+                    if (Number.isFinite(v) && activeImageNode) {
+                      pushImageHistory(activeImageNode);
+                      activeImageNode.style.width = `${v}px`;
+                      activeImageNode.style.height = 'auto';
+                      const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                      syncLinkedDocumentFlow(pIdx, true);
+                      setTimeout(() => updateActiveImageBox(), 20);
+                    }
+                  }}
+                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="عرض الصورة بالبكسل"
+                />
+                <span className="text-slate-300">×</span>
+                <span className="text-[9px] text-slate-400 font-bold">ط</span>
+                <input
+                  type="number"
+                  value={shapeHeightInput}
+                  onChange={(e) => setShapeHeightInput(e.target.value)}
+                  onBlur={() => {
+                    const v = parseInt(shapeHeightInput, 10);
+                    if (Number.isFinite(v) && activeImageNode) {
+                      pushImageHistory(activeImageNode);
+                      activeImageNode.style.height = `${v}px`;
+                      const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                      syncLinkedDocumentFlow(pIdx, true);
+                      setTimeout(() => updateActiveImageBox(), 20);
+                    }
+                  }}
+                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="ارتفاع الصورة بالبكسل"
+                />
+              </div>
+
+              <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeImageNode) {
+                    pushImageHistory(activeImageNode);
+                    activeImageNode.style.width = '';
+                    activeImageNode.style.height = '';
+                    activeImageNode.style.filter = '';
+                    activeImageNode.removeAttribute('data-hide-bg-preview');
+                    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                    syncLinkedDocumentFlow(pIdx, true);
+                    setTimeout(() => updateActiveImageBox(), 20);
+                  }
+                }}
+                className="px-2 h-6 rounded bg-slate-100 hover:bg-amber-50 hover:text-amber-800 text-slate-700 text-[10px] font-bold cursor-pointer shrink-0"
+                title="إعادة ضبط الصورة للافتراضي"
+              >
+                إعادة ضبط
+              </button>
+            </div>
+
+            {/* CorelDRAW-Inspired Image Contextual Toolbar (Background removal, Contrast adjustment, Width x Height & X/Y) */}
+            <div
+              dir="rtl"
+              data-print-hide="true"
+              onMouseDown={(e) => {
+                const t = e.target as HTMLElement;
+                if (!t.closest('input, select')) e.preventDefault();
+              }}
+              className="pointer-events-auto absolute -top-11 right-0 max-w-[min(540px,calc(100vw-24px))] overflow-x-auto scrollbar-none flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg shadow-lg px-1.5 py-1 whitespace-nowrap z-50"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeImageNode) {
+                    pushImageHistory(activeImageNode);
+                    void handleSmartRemoveBg();
+                  }
+                }}
+                className="flex items-center gap-1 px-2 h-6 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold cursor-pointer shrink-0"
+                title="تفريغ وإزالة الخلفية تلقائياً"
+              >
+                <Sparkles className="w-3 h-3 text-emerald-600" />
+                <span>تفريغ الخلفية</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeImageNode) {
+                    pushImageHistory(activeImageNode);
+                    const curContrast = parseFloat(activeImageNode.style.filter?.match(/contrast\(([\d.]+)%\)/)?.[1] || '100');
+                    const nextContrast = curContrast >= 150 ? 100 : curContrast + 25;
+                    activeImageNode.style.filter = `contrast(${nextContrast}%)`;
+                    activeImageNode.setAttribute('data-contrast', String(nextContrast));
+                    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                    syncLinkedDocumentFlow(pIdx, false);
+                    setTimeout(() => updateActiveImageBox(), 20);
+                  }
+                }}
+                className="flex items-center gap-1 px-1.5 h-6 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[10px] font-bold cursor-pointer shrink-0"
+                title="ضبط وتحسين التباين"
+              >
+                <Palette className="w-3 h-3 text-indigo-600" />
+                <span>التباين</span>
+              </button>
+
+              <div className="flex items-center gap-0.5 px-1 h-6 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 shrink-0" title="العرض والارتفاع وإحداثيات X و Y">
+                <span className="text-[9px] text-slate-400 font-bold">ع</span>
+                <input
+                  type="number"
+                  value={shapeWidthInput}
+                  onChange={(e) => setShapeWidthInput(e.target.value)}
+                  onBlur={() => {
+                    const v = parseInt(shapeWidthInput, 10);
+                    if (Number.isFinite(v) && activeImageNode) {
+                      pushImageHistory(activeImageNode);
+                      activeImageNode.style.width = `${v}px`;
+                      activeImageNode.style.height = 'auto';
+                      const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                      syncLinkedDocumentFlow(pIdx, true);
+                      setTimeout(() => updateActiveImageBox(), 20);
+                    }
+                  }}
+                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="عرض الصورة بالبكسل"
+                />
+                <span className="text-slate-300">×</span>
+                <span className="text-[9px] text-slate-400 font-bold">ط</span>
+                <input
+                  type="number"
+                  value={shapeHeightInput}
+                  onChange={(e) => setShapeHeightInput(e.target.value)}
+                  onBlur={() => {
+                    const v = parseInt(shapeHeightInput, 10);
+                    if (Number.isFinite(v) && activeImageNode) {
+                      pushImageHistory(activeImageNode);
+                      activeImageNode.style.height = `${v}px`;
+                      const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                      syncLinkedDocumentFlow(pIdx, true);
+                      setTimeout(() => updateActiveImageBox(), 20);
+                    }
+                  }}
+                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="ارتفاع الصورة بالبكسل"
+                />
+              </div>
+
+              <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 shrink-0" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeImageNode) {
+                    pushImageHistory(activeImageNode);
+                    activeImageNode.style.width = '';
+                    activeImageNode.style.height = '';
+                    activeImageNode.style.filter = '';
+                    activeImageNode.removeAttribute('data-hide-bg-preview');
+                    const pIdx = Math.max(0, pageRefs.current.findIndex((p) => p === activeImageNode.closest('[data-doc-editor="true"]')));
+                    syncLinkedDocumentFlow(pIdx, true);
+                    setTimeout(() => updateActiveImageBox(), 20);
+                  }
+                }}
+                className="px-2 h-6 rounded bg-slate-100 hover:bg-amber-50 hover:text-amber-800 text-slate-700 text-[10px] font-bold cursor-pointer shrink-0"
+                title="إعادة ضبط الصورة للافتراضي"
+              >
+                إعادة ضبط
+              </button>
+            </div>
 
             {/* Inline Interactive Canvas Overlay for Crop, Freehand Crop, Lasso Cutout & Brush/Eraser */}
             {imageToolMode !== 'none' && (
@@ -12351,8 +13693,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 </button>
               )}
 
-              {/* Width x Height Direct Inputs */}
-              <div className="flex items-center gap-0.5 px-1 h-6 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 shrink-0" title="تحديد العرض والارتفاع بالبكسل">
+              {/* Width x Height & X, Y Direct Inputs (CorelDRAW Style) */}
+              <div className="flex items-center gap-0.5 px-1 h-6 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-700 shrink-0" title="الأبعاد والإحداثيات الدقيقة (X, Y, W, H)">
                 <span className="text-[9px] text-slate-400 font-bold">ع</span>
                 <input
                   type="number"
@@ -12360,20 +13702,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                   max={820}
                   value={shapeWidthInput}
                   onChange={(e) => setShapeWidthInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const v = parseInt(shapeWidthInput, 10);
-                      if (Number.isFinite(v)) handleUpdateShapeDimensions(v, undefined);
-                    }
-                  }}
                   onBlur={() => {
                     const v = parseInt(shapeWidthInput, 10);
                     if (Number.isFinite(v) && v !== activeShapeBox.naturalWidthPx) {
                       handleUpdateShapeDimensions(v, undefined);
                     }
                   }}
-                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  className="w-9 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
                   aria-label="عرض الشكل بالبكسل"
                 />
                 <span className="text-slate-300">×</span>
@@ -12384,21 +13719,44 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                   max={1050}
                   value={shapeHeightInput}
                   onChange={(e) => setShapeHeightInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      const v = parseInt(shapeHeightInput, 10);
-                      if (Number.isFinite(v)) handleUpdateShapeDimensions(undefined, v);
-                    }
-                  }}
                   onBlur={() => {
                     const v = parseInt(shapeHeightInput, 10);
                     if (Number.isFinite(v) && v !== activeShapeBox.naturalHeightPx) {
                       handleUpdateShapeDimensions(undefined, v);
                     }
                   }}
-                  className="w-10 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  className="w-9 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
                   aria-label="ارتفاع الشكل بالبكسل"
+                />
+                <span className="text-slate-300">|</span>
+                <span className="text-[9px] text-slate-400 font-bold">X</span>
+                <input
+                  type="number"
+                  value={shapeXInput}
+                  onChange={(e) => setShapeXInput(e.target.value)}
+                  onBlur={() => {
+                    const v = parseInt(shapeXInput, 10);
+                    if (Number.isFinite(v)) {
+                      handleUpdateShapePositionXY(v, undefined);
+                    }
+                  }}
+                  className="w-9 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="إحداثي X"
+                />
+                <span className="text-slate-300">,</span>
+                <span className="text-[9px] text-slate-400 font-bold">Y</span>
+                <input
+                  type="number"
+                  value={shapeYInput}
+                  onChange={(e) => setShapeYInput(e.target.value)}
+                  onBlur={() => {
+                    const v = parseInt(shapeYInput, 10);
+                    if (Number.isFinite(v)) {
+                      handleUpdateShapePositionXY(undefined, v);
+                    }
+                  }}
+                  className="w-9 text-center bg-transparent outline-none font-mono font-bold text-[10px] text-slate-800"
+                  aria-label="إحداثي Y"
                 />
               </div>
 

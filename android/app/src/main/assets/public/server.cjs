@@ -23,6 +23,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // server.ts
 var import_config = require("dotenv/config");
+var import_http = __toESM(require("http"), 1);
 var import_express = __toESM(require("express"), 1);
 var import_path = __toESM(require("path"), 1);
 var import_fs = __toESM(require("fs"), 1);
@@ -107,7 +108,8 @@ function ruleBasedArabicProofread(text) {
   };
 }
 async function proofreadWithGemini(text) {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const rawApiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+  const apiKey = rawApiKey && rawApiKey !== "MY_GEMINI_API_KEY" ? rawApiKey : "";
   if (!apiKey) {
     return ruleBasedArabicProofread(text);
   }
@@ -158,7 +160,8 @@ function sanitizeHtmlOrSvg(raw) {
   return raw.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "").replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "").replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/javascript:/gi, "").trim();
 }
 function getAiClient() {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const rawApiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+  const apiKey = rawApiKey && rawApiKey !== "MY_GEMINI_API_KEY" ? rawApiKey : "";
   if (!apiKey) {
     const err = new Error("\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 Settings > Secrets.");
     err.statusCode = 503;
@@ -365,11 +368,16 @@ var PdfOcrServiceError = class extends Error {
     this.statusCode = statusCode;
   }
 };
+function isPdfOcrAiConfigured() {
+  const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+  return Boolean(rawKey && rawKey !== "MY_GEMINI_API_KEY");
+}
 function getGenAiClient() {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+  const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+  const apiKey = rawKey && rawKey !== "MY_GEMINI_API_KEY" ? rawKey : "";
   if (!apiKey) {
     throw new PdfOcrServiceError(
-      "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645 \u0644\u0642\u0631\u0627\u0621\u0629 \u0635\u0641\u062D\u0627\u062A PDF \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A.",
+      "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645 \u0644\u0642\u0631\u0627\u0621\u0629 \u0635\u0641\u062D\u0627\u062A PDF \u0628\u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u0629 GEMINI_API_KEY \u0641\u064A \u0644\u0648\u062D\u0629 Settings > Secrets.",
       503
     );
   }
@@ -397,54 +405,70 @@ function stripDataUrlPrefix(base64OrDataUrl) {
 }
 function sanitizeOcrHtmlFragment(html) {
   if (!html) return "";
-  return html.replace(/^```html\s*/i, "").replace(/^```\s*/i, "").replace(/```\s*$/i, "").replace(/<\/?(?:html|head|body)\b[^>]*>/gi, "").trim();
+  return html.replace(/^```html\s*/i, "").replace(/^```\s*/i, "").replace(/```\s*$/i, "").replace(/<\/?(?:html|head|body)\b[^>]*>/gi, "").replace(/<hr\b[^>]*\/?>/gi, "").replace(/<(?:p|div|span)\b[^>]*>\s*(?:صفحة|الصفحة|Page)\s*[\d\u0660-\u0669]+\s*(?:من|of|\/)\s*[\d\u0660-\u0669]+\s*<\/(?:p|div|span)>/gi, "").replace(/<p[^>]*>\s*(?:<br\s*\/?>|&nbsp;|\s)*<\/p>/gi, "").replace(/\u00AD/g, "").replace(/[ \t]{2,}/g, " ").trim();
 }
 async function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
-async function ocrPdfPagesWithGemini(pages) {
-  if (!Array.isArray(pages) || pages.length === 0) {
-    throw new PdfOcrServiceError("\u0644\u0645 \u064A\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0623\u064A \u0635\u0641\u062D\u0627\u062A PDF \u0644\u0644\u0645\u0639\u0627\u0644\u062C\u0629.", 400);
-  }
-  const batch = pages.slice(0, 4);
-  const ai = getGenAiClient();
+function buildOcrPromptText() {
+  return `\u0623\u0646\u062A \u062E\u0628\u064A\u0631 \u0645\u062A\u062E\u0635\u0635 \u0641\u064A \u0627\u0644\u0631\u0642\u0645\u0646\u0629 \u0627\u0644\u0642\u0627\u0646\u0648\u0646\u064A\u0629 \u0648\u0627\u0644\u0625\u062F\u0627\u0631\u064A\u0629 \u0648\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0648\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0645\u0646 \u0635\u0648\u0631 \u0635\u0641\u062D\u0627\u062A \u0645\u0633\u062A\u0646\u062F\u0627\u062A PDF (\u0628\u0645\u0627 \u0641\u064A \u0630\u0644\u0643 \u0627\u0644\u0645\u0633\u062A\u0646\u062F\u0627\u062A \u0627\u0644\u0645\u0635\u062F\u0651\u0631\u0629 \u0633\u0627\u0628\u0642\u0627\u064B \u0645\u0646 \u0645\u062D\u0631\u0631 \u0645\u0633\u062A\u0646\u062F\u0627\u062A \u0639\u0631\u0628\u064A \u0628\u062E\u0644\u0641\u064A\u0627\u062A \u0648\u0631\u0642\u064A\u0629 \u0645\u0633\u0637\u0651\u0631\u0629 \u0623\u0648 \u0645\u0632\u062E\u0631\u0641\u0629) \u0628\u062F\u0642\u0629 \u062A\u0627\u0645\u0629 100%.
+
+\u0627\u0644\u0645\u0637\u0644\u0648\u0628:
+\u0627\u0633\u062A\u062E\u0631\u062C \u0643\u0627\u0645\u0644 \u0627\u0644\u0646\u0635 \u0627\u0644\u0638\u0627\u0647\u0631 \u0641\u064A \u0643\u0644 \u0635\u0648\u0631\u0629 \u0635\u0641\u062D\u0629 \u0623\u0639\u0644\u0627\u0647 \u062D\u0631\u0641\u064A\u0627\u064B \u0648\u0628\u0646\u0641\u0633 \u0627\u0644\u062A\u0631\u062A\u064A\u0628 \u0627\u0644\u062F\u0642\u064A\u0642 \u0644\u0644\u0642\u0631\u0627\u0621\u0629 (\u0645\u0646 \u0627\u0644\u064A\u0645\u064A\u0646 \u0625\u0644\u0649 \u0627\u0644\u064A\u0633\u0627\u0631 \u0644\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0639\u0631\u0628\u064A\u0629\u060C \u0648\u0645\u0646 \u0627\u0644\u064A\u0633\u0627\u0631 \u0625\u0644\u0649 \u0627\u0644\u064A\u0645\u064A\u0646 \u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0631\u0645\u0648\u0632 \u062D\u0633\u0628 \u0633\u064A\u0627\u0642\u0647\u0627 \u0627\u0644\u0635\u062D\u064A\u062D).
+
+\u0642\u0648\u0627\u0639\u062F \u0635\u0627\u0631\u0645\u0629 \u062C\u062F\u0627\u064B:
+1. \u0644\u0627 \u062A\u0644\u062E\u0651\u0635\u060C \u0648\u0644\u0627 \u062A\u062D\u0630\u0641\u060C \u0648\u0644\u0627 \u062A\u062E\u0645\u0651\u0646\u060C \u0648\u0644\u0627 \u062A\u063A\u064A\u0651\u0631 \u0623\u064A \u0643\u0644\u0645\u0629 \u0623\u0648 \u0627\u0633\u0645 \u0623\u0648 \u0631\u0642\u0645 \u0623\u0648 \u062A\u0627\u0631\u064A\u062E \u0623\u0648 \u0639\u0644\u0627\u0645\u0629 \u062A\u0631\u0642\u064A\u0645. \u0627\u0642\u0631\u0623 \u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0628\u062F\u0642\u0629 \u0628\u0627\u0644\u063A\u0629 (\u0645\u062B\u0644 1442\u0647\u0640 \u0623\u0648 2026/10/25\u0645 \u0623\u0648 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0642\u0636\u0627\u064A\u0627 \u0648\u0627\u0644\u0628\u0646\u0648\u062F).
+2. \u0639\u0646\u062F \u0648\u062C\u0648\u062F \u0631\u0642\u0645 \u0645\u0627\u0644\u064A \u0623\u0648 \u0639\u062F\u062F\u064A \u0645\u0634\u0648\u0651\u0634 \u0623\u0648 \u0645\u062A\u062F\u0627\u062E\u0644 \u0628\u0635\u0631\u064A\u0627\u064B (\u0645\u062B\u0644 \u062A\u062F\u0627\u062E\u0644 \u0631\u0642\u0645 \u0641\u0648\u0642 \u0631\u0642\u0645)\u060C \u062A\u062D\u0642\u0651\u0642 \u0645\u0646\u0647 \u0628\u062F\u0642\u0629 \u0645\u0642\u0627\u0628\u0644 \u0627\u0644\u062A\u0641\u0642\u064A\u0637 \u0627\u0644\u0645\u0643\u062A\u0648\u0628 \u0628\u0627\u0644\u0643\u0644\u0645\u0627\u062A \u0627\u0644\u0645\u062C\u0627\u0648\u0631\u0629 \u0644\u0647 \u0645\u0628\u0627\u0634\u0631\u0629\u064B (\u0645\u062B\u0644 "\u062B\u0644\u0627\u062B\u0629 \u0645\u0644\u0627\u064A\u064A\u0646 \u0648\u062E\u0645\u0633\u0645\u0627\u0626\u0629 \u0623\u0644\u0641" = 3,500,000) \u062F\u0648\u0646 \u062A\u063A\u064A\u064A\u0631 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0648\u0627\u0636\u062D\u0629.
+3. \u062A\u062C\u0627\u0647\u0644 \u062A\u0645\u0627\u0645\u0627\u064B \u0627\u0644\u062E\u0637\u0648\u0637 \u0627\u0644\u0623\u0641\u0642\u064A\u0629 \u0627\u0644\u0632\u0631\u0642\u0627\u0621/\u0627\u0644\u0631\u0645\u0627\u062F\u064A\u0629 \u0627\u0644\u062E\u0627\u0635\u0629 \u0628\u062E\u0644\u0641\u064A\u0629 \u0627\u0644\u0648\u0631\u0642 \u0627\u0644\u0645\u0633\u0637\u0651\u0631 (\u0644\u0627 \u062A\u0643\u062A\u0628 <hr> \u0648\u0644\u0627 \u0634\u0631\u0637\u0627\u062A \u0633\u0641\u0644\u064A\u0629 \u0648\u0644\u0627 \u062E\u0637\u0648\u0637 \u0634\u0637\u0628).
+4. \u062A\u062C\u0627\u0647\u0644 \u062A\u0645\u0627\u0645\u0627\u064B \u0634\u0627\u0631\u0627\u062A \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0641\u064A \u062A\u0630\u064A\u064A\u0644 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u0645\u0635\u062F\u0651\u0631\u0629 \u0645\u062B\u0644 (\u0635\u0641\u062D\u0629 1 \u0645\u0646 7) \u0623\u0648 (Page 1 of 7) \u062D\u062A\u0649 \u0644\u0627 \u062A\u062E\u062A\u0644\u0637 \u0628\u0646\u0635 \u0627\u0644\u0641\u0642\u0631\u0627\u062A.
+5. \u0623\u062E\u0631\u062C \u0645\u062D\u062A\u0648\u0649 \u0643\u0644 \u0635\u0641\u062D\u0629 \u0628\u0635\u064A\u063A\u0629 HTML \u0646\u0638\u064A\u0641\u0629 \u0648\u062C\u0627\u0647\u0632\u0629 \u0644\u0644\u062A\u062D\u0631\u064A\u0631 \u0627\u0644\u0645\u0628\u0627\u0634\u0631 \u062F\u0627\u062E\u0644 \u0645\u062D\u0631\u0631 \u0645\u0633\u062A\u0646\u062F\u0627\u062A A4:
+   - \u0627\u0644\u0628\u0633\u0645\u0644\u0629 \u0641\u064A \u0623\u0639\u0644\u0649 \u0627\u0644\u0635\u0641\u062D\u0629 (\u0645\u062B\u0644: \u0628\u0633\u0645 \u0627\u0644\u0644\u0647 \u0627\u0644\u0631\u062D\u0645\u0646 \u0627\u0644\u0631\u062D\u064A\u0645) \u0623\u0648 \u0627\u0644\u062E\u0627\u062A\u0645\u0629 (\u0645\u062B\u0644: \u0648\u0627\u0644\u0644\u0647 \u0648\u0644\u064A \u0627\u0644\u062A\u0648\u0641\u064A\u0642): <p dir="rtl" data-align-mode="center" style="direction: rtl; unicode-bidi: plaintext; letter-spacing: 0px; text-align: center; font-weight: 700;">...</p>.
+   - \u0625\u0630\u0627 \u0643\u0627\u0646 \u0633\u0637\u0631 \u0627\u0644\u0645\u062E\u0627\u0637\u0628\u0629 \u064A\u062D\u062A\u0648\u064A \u0639\u0644\u0649 \u0639\u0628\u0627\u0631\u0629 \u064A\u0645\u064A\u0646\u0627\u064B (\u0645\u062B\u0644: \u0641\u0636\u064A\u0644\u0629 \u0627\u0644\u0642\u0627\u0636\u064A / ...) \u0648\u0639\u0628\u0627\u0631\u0629 \u062F\u0639\u0627\u0626\u064A\u0629 \u064A\u0633\u0627\u0631\u0627\u064B \u0641\u064A \u0646\u0641\u0633 \u0627\u0644\u0633\u0637\u0631 (\u0645\u062B\u0644: \u062D\u0641\u0638\u0643\u0645 \u0627\u0644\u0644\u0647 \u0648\u0631\u0639\u0627\u0643\u0645)\u060C \u0636\u0639\u0647\u0645\u0627 \u0641\u064A \u062C\u062F\u0648\u0644 \u0628\u0644\u0627 \u062D\u062F\u0648\u062F: <table dir="rtl" style="width: 100%; border: none; border-collapse: collapse;"><tbody><tr><td style="border: none; text-align: right; font-weight: 600;">...</td><td style="border: none; text-align: left; font-weight: 600; white-space: nowrap;">...</td></tr></tbody></table>.
+   - \u0627\u0644\u0639\u0646\u0627\u0648\u064A\u0646 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0648\u0627\u0644\u0641\u0631\u0639\u064A\u0629 \u0628\u0623\u062D\u062C\u0627\u0645\u0647\u0627 \u0627\u0644\u0646\u0633\u0628\u064A\u0629 \u0627\u0644\u062F\u0642\u064A\u0642\u0629 \u0648\u0623\u0644\u0648\u0627\u0646\u0647\u0627 \u0627\u0644\u0648\u0627\u0636\u062D\u0629 \u0639\u0646\u062F \u062A\u0645\u064A\u0651\u0632\u0647\u0627 (\u0645\u062B\u0644 \u0627\u0644\u0623\u0632\u0631\u0642 \u0627\u0644\u062F\u0627\u0643\u0646 \u0623\u0648 \u0627\u0644\u0628\u0646\u064A \u0623\u0648 \u0627\u0644\u0639\u0646\u0651\u0627\u0628\u064A): <h1>/<h2>/<h3> \u0645\u0639 dir="rtl" \u0648 style="direction: rtl; unicode-bidi: plaintext; letter-spacing: 0px; text-align: (right|center); font-size: ...pt; color: #...;" \u0648<strong>.
+   - \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u0627\u0644\u0646\u0635\u064A\u0629 \u0627\u0644\u0645\u062A\u0635\u0644\u0629: <p dir="rtl" style="direction: rtl; unicode-bidi: plaintext; letter-spacing: 0px; text-align: right;">...</p> (\u0627\u062F\u0645\u062C \u0643\u0627\u0641\u0629 \u0627\u0644\u0623\u0633\u0637\u0631 \u0627\u0644\u0645\u0644\u062A\u0641\u0629 \u0644\u0646\u0641\u0633 \u0627\u0644\u0641\u0642\u0631\u0629 \u0641\u064A \u0648\u0633\u0645 <p> \u0648\u0627\u062D\u062F \u0645\u062A\u0635\u0644\u060C \u0648\u0644\u0627 \u062A\u062C\u0639\u0644 \u0627\u0644\u0643\u0644\u0645\u0627\u062A \u0627\u0644\u0645\u0641\u0631\u062F\u0629 \u0623\u0648 \u062D\u0631\u0648\u0641 \u0627\u0644\u062C\u0631 \u0641\u0642\u0631\u0627\u062A \u0645\u0646\u0641\u0635\u0644\u0629\u060C \u0648\u0644\u0627 \u062A\u0633\u062A\u062E\u062F\u0645 text-align: justify \u0623\u0628\u062F\u0627\u064B).
+   - \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u0627\u0644\u062A\u0645\u064A\u064A\u0632 \u0627\u0644\u0639\u0631\u064A\u0636 (<strong>) \u0648\u0627\u0644\u0623\u0644\u0648\u0627\u0646 \u0627\u0644\u0628\u0627\u0631\u0632\u0629 \u0644\u0644\u0639\u0628\u0627\u0631\u0627\u062A \u0627\u0644\u062A\u0645\u0647\u064A\u062F\u064A\u0629 \u0648\u0627\u0644\u0639\u0646\u0627\u0648\u064A\u0646 \u0627\u0644\u0641\u0631\u0639\u064A\u0629 \u062F\u0627\u062E\u0644 \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u062F\u0648\u0646 \u0627\u0644\u0645\u0628\u0627\u0644\u063A\u0629.
+   - \u0627\u0644\u0628\u0646\u0648\u062F \u0648\u0627\u0644\u0642\u0648\u0627\u0626\u0645: \u062D\u0627\u0641\u0638 \u0639\u0644\u0649 \u062A\u0633\u0644\u0633\u0644 \u0627\u0644\u0628\u0646\u0648\u062F \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0648\u0627\u0644\u0641\u0631\u0639\u064A\u0629 \u0643\u0645\u0627 \u0641\u064A \u0627\u0644\u0623\u0635\u0644 (\u0623\u0648\u0644\u0627\u064B:\u060C \u062B\u0627\u0646\u064A\u0627\u064B:\u060C 1 -\u060C 2 -\u060C \u0661 .\u060C \u0662 .\u060C \u2022) \u0641\u064A \u0641\u0642\u0631\u0627\u062A \u0645\u0633\u062A\u0642\u0644\u0629 \u0648\u0627\u0636\u062D\u0629 \u0623\u0648 \u0642\u0648\u0627\u0626\u0645 (<ol>/<ul>) \u062F\u0648\u0646 \u062F\u0645\u062C \u0628\u0646\u062F\u064A\u0646 \u0645\u0639\u0627\u064B \u0623\u0648 \u062A\u062D\u0648\u064A\u0644 \u0627\u0644\u0628\u0646\u0648\u062F \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0625\u0644\u0649 \u0646\u0642\u0627\u0637 \u0645\u062A\u062F\u0627\u062E\u0644\u0629.
+   - \u0627\u0644\u062C\u062F\u0627\u0648\u0644 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0644\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0625\u0646 \u0648\u064F\u062C\u062F\u062A: <table dir="rtl" style="width: 100%; border-collapse: collapse;">...</table> \u0645\u0639 <tr> \u0648 <th>/<td>.
+6. \u0644\u0627 \u062A\u0643\u062A\u0628 \u0648\u0633\u0648\u0645 <html> \u0623\u0648 <body> \u0623\u0648 \u0643\u062A\u0644 Markdown \u0645\u062B\u0644 \`\`\`html.
+7. \u0635\u062D\u0651\u062D \u0627\u0646\u0639\u0643\u0627\u0633 \u0627\u0644\u0623\u0642\u0648\u0627\u0633 \u0627\u0644\u0628\u0635\u0631\u064A \u0628\u062D\u064A\u062B \u062A\u0638\u0647\u0631 \u0627\u0644\u0623\u0642\u0648\u0627\u0633 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0645\u0646\u0637\u0642\u064A\u0627\u064B \u0645\u062B\u0644 (\u0627\u0644\u0646\u0635 \u0647\u0646\u0627).
+8. \u0623\u0639\u062F \u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0643\u0640 JSON \u0645\u0637\u0627\u0628\u0642 \u0644\u0644\u0645\u062E\u0637\u0637 \u0627\u0644\u0645\u062D\u062F\u062F \u0644\u0643\u0644 pageNumber.`;
+}
+async function callGeminiOcrBatch(ai, batch) {
   const parts = [];
   for (const page of batch) {
-    const parsed = stripDataUrlPrefix(page.imageBase64);
+    const parsed2 = stripDataUrlPrefix(page.imageBase64);
     parts.push({
       text: `=== PAGE ${page.pageNumber} ===`
     });
     parts.push({
       inlineData: {
-        mimeType: page.mimeType || parsed.mimeType || "image/jpeg",
-        data: parsed.data
+        mimeType: page.mimeType || parsed2.mimeType || "image/jpeg",
+        data: parsed2.data
       }
     });
   }
-  parts.push({
-    text: `\u0623\u0646\u062A \u062E\u0628\u064A\u0631 \u0645\u062A\u062E\u0635\u0635 \u0641\u064A \u0627\u0644\u0631\u0642\u0645\u0646\u0629 \u0627\u0644\u0642\u0627\u0646\u0648\u0646\u064A\u0629 \u0648\u0627\u0644\u0625\u062F\u0627\u0631\u064A\u0629 \u0648\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0648\u0627\u0644\u0625\u0646\u062C\u0644\u064A\u0632\u064A\u0629 \u0645\u0646 \u0635\u0648\u0631 \u0635\u0641\u062D\u0627\u062A \u0645\u0633\u062A\u0646\u062F\u0627\u062A PDF \u0628\u062F\u0642\u0629 \u062A\u0627\u0645\u0629 100%.
-
-\u0627\u0644\u0645\u0637\u0644\u0648\u0628:
-\u0627\u0633\u062A\u062E\u0631\u062C \u0643\u0627\u0645\u0644 \u0627\u0644\u0646\u0635 \u0627\u0644\u0638\u0627\u0647\u0631 \u0641\u064A \u0643\u0644 \u0635\u0648\u0631\u0629 \u0635\u0641\u062D\u0629 \u0623\u0639\u0644\u0627\u0647 \u062D\u0631\u0641\u064A\u0627\u064B \u0648\u0628\u0646\u0641\u0633 \u0627\u0644\u062A\u0631\u062A\u064A\u0628 \u0627\u0644\u062F\u0642\u064A\u0642 \u0644\u0644\u0642\u0631\u0627\u0621\u0629 (\u0645\u0646 \u0627\u0644\u064A\u0645\u064A\u0646 \u0625\u0644\u0649 \u0627\u0644\u064A\u0633\u0627\u0631 \u0644\u0644\u0646\u0635\u0648\u0635 \u0627\u0644\u0639\u0631\u0628\u064A\u0629\u060C \u0648\u0645\u0646 \u0627\u0644\u064A\u0633\u0627\u0631 \u0625\u0644\u0649 \u0627\u0644\u064A\u0633\u0627\u0631/\u0627\u0644\u064A\u0645\u064A\u0646 \u0644\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u0631\u0645\u0648\u0632 \u062D\u0633\u0628 \u0633\u064A\u0627\u0642\u0647\u0627 \u0627\u0644\u0635\u062D\u064A\u062D).
-
-\u0642\u0648\u0627\u0639\u062F \u0635\u0627\u0631\u0645\u0629 \u062C\u062F\u0627\u064B:
-1. \u0644\u0627 \u062A\u0644\u062E\u0651\u0635\u060C \u0648\u0644\u0627 \u062A\u062D\u0630\u0641\u060C \u0648\u0644\u0627 \u062A\u062E\u0645\u0651\u0646\u060C \u0648\u0644\u0627 \u062A\u063A\u064A\u0651\u0631 \u0623\u064A \u0643\u0644\u0645\u0629 \u0623\u0648 \u0627\u0633\u0645 \u0623\u0648 \u0631\u0642\u0645 \u0623\u0648 \u062A\u0627\u0631\u064A\u062E \u0623\u0648 \u0639\u0644\u0627\u0645\u0629 \u062A\u0631\u0642\u064A\u0645. \u0627\u0642\u0631\u0623 \u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0628\u062F\u0642\u0629 \u0628\u0627\u0644\u063A\u0629 (\u0645\u062B\u0644 1446\u0647\u0640 \u0623\u0648 2026/10/25\u0645 \u0623\u0648 \u0623\u0631\u0642\u0627\u0645 \u0627\u0644\u0642\u0636\u0627\u064A\u0627 \u0648\u0627\u0644\u0628\u0646\u0648\u062F).
-2. \u0623\u062E\u0631\u062C \u0645\u062D\u062A\u0648\u0649 \u0643\u0644 \u0635\u0641\u062D\u0629 \u0628\u0635\u064A\u063A\u0629 HTML \u0646\u0638\u064A\u0641\u0629 \u0648\u062C\u0627\u0647\u0632\u0629 \u0644\u0644\u062A\u062D\u0631\u064A\u0631 \u062F\u0627\u062E\u0644 \u0645\u062D\u0631\u0631 \u0645\u0633\u062A\u0646\u062F\u0627\u062A:
-   - \u0627\u0644\u0639\u0646\u0627\u0648\u064A\u0646 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0623\u0648 \u0627\u0644\u0628\u0633\u0645\u0644\u0629: <h2 dir="rtl" style="text-align: center;"><strong>...</strong></h2>
-   - \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u0627\u0644\u0646\u0635\u064A\u0629 \u0627\u0644\u0645\u062A\u0635\u0644\u0629: <p dir="rtl">...</p> (\u0627\u062F\u0645\u062C \u0627\u0644\u0623\u0633\u0637\u0631 \u0627\u0644\u0645\u0644\u062A\u0641\u0629 \u0644\u0646\u0641\u0633 \u0627\u0644\u0641\u0642\u0631\u0629 \u0641\u064A \u0641\u0642\u0631\u0629 \u0648\u0627\u062D\u062F\u0629\u060C \u0648\u0627\u0641\u0635\u0644 \u0643\u0644 \u0641\u0642\u0631\u0629 \u0623\u0648 \u0628\u0646\u062F \u0645\u0631\u0642\u0651\u0645 \u0628\u0648\u0633\u0645 <p dir="rtl"> \u0645\u0633\u062A\u0642\u0644).
-   - \u0627\u0644\u0633\u0637\u0648\u0631 \u0627\u0644\u0645\u062A\u0648\u0633\u0651\u0637\u0629 (\u0645\u062B\u0644 \u0627\u0644\u062A\u0631\u0648\u064A\u0633\u0629 \u0623\u0648 \u0627\u0644\u062A\u0648\u0642\u064A\u0639\u0627\u062A): <p dir="rtl" style="text-align: center;">...</p>
-   - \u0627\u0644\u062C\u062F\u0627\u0648\u0644 \u0625\u0646 \u0648\u064F\u062C\u062F\u062A: <table dir="rtl" style="width: 100%; border-collapse: collapse;">...</table> \u0645\u0639 <tr> \u0648 <th>/<td>.
-3. \u0644\u0627 \u062A\u0643\u062A\u0628 \u0648\u0633\u0648\u0645 <html> \u0623\u0648 <body> \u0623\u0648 \u0643\u062A\u0644 Markdown \u0645\u062B\u0644 \`\`\`html.
-4. \u0635\u062D\u0651\u062D \u0641\u0642\u0637 \u0627\u0646\u0639\u0643\u0627\u0633 \u0627\u0644\u0623\u0642\u0648\u0627\u0633 \u0627\u0644\u0628\u0635\u0631\u064A \u0628\u062D\u064A\u062B \u062A\u0638\u0647\u0631 \u0627\u0644\u0623\u0642\u0648\u0627\u0633 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0645\u0646\u0637\u0642\u064A\u0627\u064B \u0645\u062B\u0644 (\u0627\u0644\u0646\u0635 \u0647\u0646\u0627).
-5. \u0623\u0639\u062F \u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0643\u0640 JSON \u0645\u0637\u0627\u0628\u0642 \u0644\u0644\u0645\u062E\u0637\u0637 \u0627\u0644\u0645\u062D\u062F\u062F \u0644\u0643\u0644 pageNumber.`
+  parts.push({ text: buildOcrPromptText() });
+  const controller = new AbortController();
+  let timeoutId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort();
+      reject(
+        new PdfOcrServiceError(
+          "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 (504). \u0623\u064F\u0648\u0642\u0641\u062A \u0627\u0644\u0639\u0645\u0644\u064A\u0629 \u0645\u0639 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0628\u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0646\u0627\u062C\u062D\u0629.",
+          504
+        )
+      );
+    }, 22e3);
   });
-  let lastError = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const response = await ai.models.generateContent({
+  let response;
+  try {
+    response = await Promise.race([
+      ai.models.generateContent({
         model: "gemini-4-hydrogen",
         contents: { parts },
         config: {
+          abortSignal: controller.signal,
           responseMimeType: "application/json",
           responseSchema: {
             type: import_genai3.Type.OBJECT,
@@ -464,32 +488,79 @@ async function ocrPdfPagesWithGemini(pages) {
             required: ["pages"]
           }
         }
-      });
-      const rawJson = (response.text || "").trim();
-      const parsed = JSON.parse(rawJson || "{}");
-      const resultPages = Array.isArray(parsed.pages) ? parsed.pages.map((p, idx) => ({
-        pageNumber: Number(p?.pageNumber) || batch[idx]?.pageNumber || idx + 1,
-        html: sanitizeOcrHtmlFragment(String(p?.html || ""))
-      })) : [];
+      }),
+      timeoutPromise
+    ]);
+  } catch (err) {
+    if (err instanceof PdfOcrServiceError) {
+      throw err;
+    }
+    if (err?.name === "AbortError" || controller.signal.aborted) {
+      throw new PdfOcrServiceError(
+        "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 (504). \u0623\u064F\u0648\u0642\u0641\u062A \u0627\u0644\u0639\u0645\u0644\u064A\u0629 \u0645\u0639 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0628\u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0646\u0627\u062C\u062D\u0629.",
+        504
+      );
+    }
+    throw err;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+  const rawJson = (response?.text || "").trim();
+  const parsed = JSON.parse(rawJson || "{}");
+  return Array.isArray(parsed.pages) ? parsed.pages.map((p, idx) => ({
+    pageNumber: Number(p?.pageNumber) || batch[idx]?.pageNumber || idx + 1,
+    html: sanitizeOcrHtmlFragment(String(p?.html || ""))
+  })).filter((p) => p.html.length > 0) : [];
+}
+async function ocrPdfPagesWithGemini(pages) {
+  if (!Array.isArray(pages) || pages.length === 0) {
+    throw new PdfOcrServiceError("\u0644\u0645 \u064A\u062A\u0645 \u0625\u0631\u0633\u0627\u0644 \u0623\u064A \u0635\u0641\u062D\u0627\u062A PDF \u0644\u0644\u0645\u0639\u0627\u0644\u062C\u0629.", 400);
+  }
+  const batch = pages.slice(0, 1);
+  const ai = getGenAiClient();
+  let lastError = null;
+  const startedAt = Date.now();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resultPages = await callGeminiOcrBatch(ai, batch);
       if (resultPages.length === 0) {
-        throw new PdfOcrServiceError("\u0644\u0645 \u064A\u0631\u062C\u0639 \u0645\u062D\u0631\u0643 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0630\u0643\u064A \u0646\u0635\u0648\u0635\u0627\u064B \u0635\u0627\u0644\u062D\u0629 \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0627\u062A.", 502);
+        throw new PdfOcrServiceError("\u0644\u0645 \u064A\u0631\u062C\u0639 \u0645\u062D\u0631\u0643 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0630\u0643\u064A \u0646\u0635\u0648\u0635\u0627\u064B \u0635\u0627\u0644\u062D\u0629 \u0644\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062D\u0629.", 502);
       }
       return resultPages;
     } catch (err) {
       lastError = err;
       const status2 = err?.statusCode || err?.status || 500;
       const msg = String(err?.message || "");
-      const isRetryable = status2 === 429 || status2 === 503 || status2 === 502 || /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|fetch/i.test(msg);
-      if (isRetryable && attempt < 2) {
-        await sleep(850 * Math.pow(2, attempt));
+      const isTimeout = status2 === 504 || status2 === 408 || /abort|timeout|504/i.test(msg);
+      if (isTimeout) {
+        throw new PdfOcrServiceError(
+          "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 (504). \u0623\u064F\u0648\u0642\u0641\u062A \u0627\u0644\u0639\u0645\u0644\u064A\u0629 \u0645\u0639 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0628\u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0646\u0627\u062C\u062D\u0629.",
+          504
+        );
+      }
+      const elapsedMs = Date.now() - startedAt;
+      const isRetryable = elapsedMs < 1e4 && (status2 === 429 || status2 === 503 || status2 === 502 || err instanceof SyntaxError || /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|fetch|JSON/i.test(msg));
+      if (isRetryable && attempt < 1) {
+        await sleep(600);
         continue;
       }
       break;
     }
   }
   const status = lastError?.statusCode || lastError?.status || 500;
+  const rawMsg = String(lastError?.message || "");
+  let friendlyMsg = rawMsg || "\u062A\u0639\u0630\u0631 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0646\u0635 PDF \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A.";
+  if (status === 504 || status === 408 || /abort|timeout|504/i.test(rawMsg)) {
+    friendlyMsg = "\u0627\u0646\u062A\u0647\u062A \u0645\u0647\u0644\u0629 \u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0635\u0641\u062D\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 (504). \u0623\u064F\u0648\u0642\u0641\u062A \u0627\u0644\u0639\u0645\u0644\u064A\u0629 \u0645\u0639 \u0627\u0644\u0627\u062D\u062A\u0641\u0627\u0638 \u0628\u0627\u0644\u0635\u0641\u062D\u0627\u062A \u0627\u0644\u0646\u0627\u062C\u062D\u0629.";
+  } else if (status === 403 || status === 400 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
+    friendlyMsg = "\u062A\u0639\u0630\u0631 \u0627\u0644\u062A\u062D\u0642\u0642 \u0645\u0646 \u0645\u0641\u062A\u0627\u062D Gemini API. \u064A\u0631\u062C\u0649 \u0627\u0644\u062A\u0623\u0643\u062F \u0645\u0646 \u062A\u0647\u064A\u0626\u0629 \u0627\u0644\u0645\u0641\u062A\u0627\u062D \u0641\u064A Settings > Secrets.";
+  } else if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
+    friendlyMsg = "\u062A\u0645 \u062A\u062C\u0627\u0648\u0632 \u062D\u062F \u0627\u0644\u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0645\u0624\u0642\u062A \u0644\u0648\u0627\u062C\u0647\u0629 Gemini API. \u064A\u0631\u062C\u0649 \u0627\u0644\u0645\u062D\u0627\u0648\u0644\u0629 \u0628\u0639\u062F \u0642\u0644\u064A\u0644 \u0623\u0648 \u0645\u0631\u0627\u062C\u0639\u0629 Settings > Secrets.";
+  } else if (status === 404 || /NOT_FOUND/i.test(rawMsg)) {
+    friendlyMsg = "\u0646\u0645\u0648\u0630\u062C \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0627\u0644\u0630\u0643\u064A\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u063A\u064A\u0631 \u0645\u062A\u0627\u062D \u062D\u0627\u0644\u064A\u0627\u064B \u0641\u064A Gemini API.";
+  }
   throw new PdfOcrServiceError(
-    lastError?.message || "\u062A\u0639\u0630\u0631 \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0646\u0635 PDF \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A.",
+    friendlyMsg,
     typeof status === "number" && status >= 400 ? status : 500
   );
 }
@@ -562,15 +633,15 @@ function sanitizeAiPrintHtml(rawHtml) {
   if (!looksLikeHtmlContent(html)) {
     return plainTextToPrintHtml(html);
   }
-  html = html.replace(/<p(?![^>]*\bdir=)([^>]*)>/gi, '<p dir="rtl"$1>').replace(/<p\b(?![^>]*\bstyle=)([^>]*)>/gi, '<p style="direction: rtl; text-align: justify; line-height: 1.6; margin-bottom: 6pt;"$1>').replace(/<h2(?![^>]*\bdir=)([^>]*)>/gi, '<h2 dir="rtl"$1>').replace(/<h2\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h2 style="direction: rtl; text-align: right; font-weight: bold; font-size: 14pt; margin: 10pt 0 6pt;"$1>').replace(/<h3(?![^>]*\bdir=)([^>]*)>/gi, '<h3 dir="rtl"$1>').replace(/<h3\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h3 style="direction: rtl; text-align: right; font-weight: bold; font-size: 12.5pt; margin: 8pt 0 4pt;"$1>').replace(/<ol(?![^>]*\bdir=)([^>]*)>/gi, '<ol dir="rtl"$1>').replace(/<ol\b(?![^>]*\bstyle=)([^>]*)>/gi, '<ol style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"$1>').replace(/<ul(?![^>]*\bdir=)([^>]*)>/gi, '<ul dir="rtl"$1>').replace(/<ul\b(?![^>]*\bstyle=)([^>]*)>/gi, '<ul style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"$1>').replace(/<table(?![^>]*\bdir=)([^>]*)>/gi, '<table dir="rtl"$1>').replace(
+  html = html.replace(/<p(?![^>]*\bdir=)([^>]*)>/gi, '<p dir="rtl"$1>').replace(/<p\b(?![^>]*\bstyle=)([^>]*)>/gi, '<p style="direction: rtl; text-align: justify; text-align-last: right; unicode-bidi: isolate; line-height: 1.6; margin-top: 0pt; margin-bottom: 6pt;"$1>').replace(/<h1(?![^>]*\bdir=)([^>]*)>/gi, '<h1 dir="rtl"$1>').replace(/<h1\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h1 style="direction: rtl; text-align: right; font-weight: 700; font-size: 16pt; color: #0f172a; margin: 12pt 0 6pt;"$1>').replace(/<h2(?![^>]*\bdir=)([^>]*)>/gi, '<h2 dir="rtl"$1>').replace(/<h2\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h2 style="direction: rtl; text-align: right; font-weight: 700; font-size: 14pt; color: #1e3a8a; margin: 10pt 0 5pt;"$1>').replace(/<h3(?![^>]*\bdir=)([^>]*)>/gi, '<h3 dir="rtl"$1>').replace(/<h3\b(?![^>]*\bstyle=)([^>]*)>/gi, '<h3 style="direction: rtl; text-align: right; font-weight: 700; font-size: 12.5pt; color: #1e293b; margin: 8pt 0 4pt;"$1>').replace(/<ol(?![^>]*\bdir=)([^>]*)>/gi, '<ol dir="rtl"$1>').replace(/<ol\b(?![^>]*\bstyle=)([^>]*)>/gi, '<ol style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"$1>').replace(/<ul(?![^>]*\bdir=)([^>]*)>/gi, '<ul dir="rtl"$1>').replace(/<ul\b(?![^>]*\bstyle=)([^>]*)>/gi, '<ul style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"$1>').replace(/<table(?![^>]*\bdir=)([^>]*)>/gi, '<table dir="rtl"$1>').replace(
     /<table\b(?![^>]*\bstyle=)([^>]*)>/gi,
     '<table style="width: 100%; border-collapse: collapse; direction: rtl; margin: 8pt 0; font-size: 11pt;"$1>'
   ).replace(
     /<th\b(?![^>]*\bstyle=)([^>]*)>/gi,
-    '<th style="border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: bold;"$1>'
+    '<th style="border: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: 700; color: #0f172a;"$1>'
   ).replace(
     /<td\b(?![^>]*\bstyle=)([^>]*)>/gi,
-    '<td style="border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: right;"$1>'
+    '<td style="border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: right; color: #0f172a;"$1>'
   );
   return html.trim();
 }
@@ -583,7 +654,7 @@ function plainTextToPrintHtml(rawText, lineSpacingVal = 1.6) {
   const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const isRtl = /[\u0600-\u06FF]/.test(clean) || !/[a-zA-Z]{4,}/.test(clean);
   const dirAttr = isRtl ? "rtl" : "ltr";
-  const dirCss = isRtl ? "direction: rtl; unicode-bidi: plaintext;" : "direction: ltr;";
+  const dirCss = isRtl ? "direction: rtl; unicode-bidi: isolate;" : "direction: ltr; unicode-bidi: isolate;";
   const lines = clean.replace(/\r\n/g, "\n").split("\n");
   const htmlParts = [];
   let i = 0;
@@ -604,11 +675,11 @@ function plainTextToPrintHtml(rawText, lineSpacingVal = 1.6) {
       );
       if (parsedRows.length > 0) {
         const headerCells = parsedRows[0].map(
-          (c) => `<th style="border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: ${isRtl ? "right" : "left"}; font-weight: bold;">${c}</th>`
+          (c) => `<th style="border: 1px solid #cbd5e1; background-color: #f1f5f9; padding: 6pt 8pt; text-align: ${isRtl ? "right" : "left"}; font-weight: 700; color: #0f172a;">${c}</th>`
         ).join("");
         const bodyRows = parsedRows.slice(1).map(
           (row) => `<tr>${row.map(
-            (c) => `<td style="border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: ${isRtl ? "right" : "left"};">${c}</td>`
+            (c) => `<td style="border: 1px solid #cbd5e1; padding: 6pt 8pt; text-align: ${isRtl ? "right" : "left"}; color: #0f172a;">${c}</td>`
           ).join("")}</tr>`
         ).join("");
         htmlParts.push(
@@ -639,31 +710,31 @@ function plainTextToPrintHtml(rawText, lineSpacingVal = 1.6) {
       );
       continue;
     }
-    if (/^#{1,3}\s+/.test(line) || line.length < 85 && /^(?:بسم الله الرحمن الرحيم|أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|الموضوع|التاريخ|عريضة|مذكرة|عقد|تقرير|الخلاصة|الطلبات|النتائج)/.test(
+    if (/^[-=_]{3,}$/.test(line)) {
+      htmlParts.push('<hr style="border: 0; border-top: 1pt solid #cbd5e1; margin: 10pt 0;" />');
+      i++;
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(line) || line.length < 76 && !/[.،؛!؟]$/.test(line) && /^(?:بسم الله الرحمن الرحيم|الموضوع|التاريخ|عريضة|مذكرة|عقد|اتفاقية|تقرير|الخلاصة|الطلبات|النتائج|التوصيات|الخاتمة)\b/.test(
       line
     )) {
       const cleanHeading = escapeHtml(line.replace(/^#{1,3}\s+/, ""));
       const isBasmalah = /^بسم الله الرحمن الرحيم/.test(cleanHeading);
-      const tag = /^#\s+/.test(line) || isBasmalah ? "h2" : "h3";
+      const tag = /^#\s+/.test(line) ? "h1" : /^##\s+/.test(line) || isBasmalah ? "h2" : "h3";
+      const sizePt = tag === "h1" ? 16 : tag === "h2" ? 14 : 12.5;
+      const color = tag === "h1" ? "#0f172a" : tag === "h2" ? "#1e3a8a" : "#1e293b";
       htmlParts.push(
-        `<${tag} dir="${dirAttr}" style="${dirCss} text-align: ${isBasmalah ? "center" : isRtl ? "right" : "left"}; font-weight: bold; margin: ${tag === "h2" ? "10pt 0 6pt" : "8pt 0 4pt"};">${cleanHeading}</${tag}>`
+        `<${tag} dir="${dirAttr}"${isBasmalah ? ' data-align-mode="center"' : ""} style="${dirCss} text-align: ${isBasmalah ? "center; text-align-last: center; text-indent: 0px" : isRtl ? "right" : "left"}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; font-weight: 700; font-size: ${sizePt}pt; color: ${color}; margin: 10pt 0 5pt;">${cleanHeading}</${tag}>`
       );
       i++;
       continue;
     }
-    const paraLines = [escapeHtml(line)];
-    i++;
-    while (i < lines.length) {
-      const next = lines[i].trim();
-      if (!next || next.startsWith("|") || /^\d+[.)]\s+/.test(next) || /^(?:•|-|\*|#{1,3})\s+/.test(next) || next.length < 85 && /^(?:أولاً|ثانياً|ثالثاً|رابعاً|خامساً|سادساً|الموضوع|التاريخ)/.test(next)) {
-        break;
-      }
-      paraLines.push(escapeHtml(next));
-      i++;
-    }
+    const escaped = escapeHtml(line);
+    const isCenteredClosing = /والله\s+ولي\s+التوفيق/.test(line);
     htmlParts.push(
-      `<p dir="${dirAttr}" style="${dirCss} text-align: justify; line-height: ${lineSpacingVal}; margin-bottom: 6pt;">${paraLines.join(" ")}</p>`
+      `<p dir="${dirAttr}"${isCenteredClosing ? ' data-align-mode="center"' : ""} style="${dirCss} text-align: ${isCenteredClosing ? "center; text-align-last: center; text-indent: 0px" : `justify; text-align-last: ${isRtl ? "right" : "left"}`}; font-family: 'Cairo', 'Tajawal', 'Traditional Arabic', sans-serif; color: #0f172a; line-height: ${lineSpacingVal}; margin-top: 0pt; margin-bottom: 6pt;">${escaped}</p>`
     );
+    i++;
   }
   return htmlParts.join("");
 }
@@ -671,17 +742,36 @@ function htmlToPlainEditableText(html) {
   return (html || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(?:p|h[1-6]|div|blockquote)>/gi, "\n\n").replace(/<\/(?:li|tr)>/gi, "\n").replace(/<\/(?:td|th)>/gi, " | ").replace(/<[^>]+>/g, "").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+// src/utils/paperDimensions.ts
+var CSS_PX_PER_MM = 96 / 25.4;
+var CSS_PX_PER_CM = 96 / 2.54;
+var PT_PER_MM = 72 / 25.4;
+var PT_TO_PX = 96 / 72;
+var DEFAULT_VIEWPORT_SAFETY_PADDING_CM = 0.5;
+var DEFAULT_VIEWPORT_SAFETY_PADDING_PX = Math.round(DEFAULT_VIEWPORT_SAFETY_PADDING_CM * CSS_PX_PER_CM * 100) / 100;
+function stripRandomKashidaAndNormalizeArabic(input) {
+  if (!input) return "";
+  const cleanTextSegment = (seg) => seg.replace(/([\u0621-\u064A\u066E-\u06D3])\u0640+([\u0621-\u064A\u064B-\u065F\u0670\u066E-\u06D3]?)/g, "$1$2").replace(/\u0640{2,}/g, "").replace(/\u0640(?=[\u0621-\u064A\u064B-\u065F\u0670])/g, "");
+  if (/<[^>]+>/.test(input)) {
+    return input.split(/(<[^>]+>)/g).map((part) => part.startsWith("<") && part.endsWith(">") ? part : cleanTextSegment(part)).join("");
+  }
+  return cleanTextSegment(input);
+}
+
 // server/wordAiService.ts
 var STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION = `\u0623\u0646\u062A \u0645\u062D\u0631\u0631 \u0648\u0645\u0635\u0645\u0645 \u0645\u0633\u062A\u0646\u062F\u0627\u062A Word \u0639\u0631\u0628\u064A \u0627\u062D\u062A\u0631\u0627\u0641\u064A \u0631\u0641\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u0648\u0649.
 \u064A\u062C\u0628 \u0639\u0644\u064A\u0643 \u0627\u0644\u0627\u0644\u062A\u0632\u0627\u0645 \u0627\u0644\u0635\u0627\u0631\u0645 \u0628\u062C\u0645\u064A\u0639 \u0627\u0644\u0642\u0648\u0627\u0639\u062F \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0641\u064A \u0627\u0644\u0645\u062E\u0631\u062C\u0627\u062A:
 1. \u0623\u0631\u062C\u0639 \u0627\u0644\u0645\u062E\u0631\u062C\u0627\u062A \u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642 \u062C\u0627\u0647\u0632 \u0644\u0644\u0637\u0628\u0627\u0639\u0629 \u0645\u0628\u0627\u0634\u0631\u0629 \u062F\u0627\u062E\u0644 \u0645\u062D\u0631\u0631 \u0645\u0633\u062A\u0646\u062F\u0627\u062A Word \u0641\u0642\u0637 (\u0628\u062F\u0648\u0646 \u0639\u0644\u0627\u0645\u0627\u062A <html> \u0623\u0648 <head> \u0623\u0648 <body> \u0623\u0648 <style> \u0648\u0628\u062F\u0648\u0646 \u062A\u063A\u0644\u064A\u0641 Markdown \u0645\u062B\u0644 \`\`\`html).
-2. \u0627\u0644\u062A\u0632\u0645 \u0627\u0644\u062A\u0632\u0627\u0645\u0627\u064B \u062A\u0627\u0645\u0627\u064B \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0641\u0635\u062D\u0649 \u0627\u0644\u0631\u0635\u064A\u0646\u0629 \u0648\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0645\u0646 \u0627\u0644\u064A\u0645\u064A\u0646 \u0625\u0644\u0649 \u0627\u0644\u064A\u0633\u0627\u0631 (dir="rtl").
-3. \u0627\u0633\u062A\u062E\u062F\u0645 \u0627\u0644\u0648\u0633\u0648\u0645 \u0648\u0627\u0644\u0623\u0646\u0645\u0627\u0637 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0628\u062F\u0642\u0629:
-   - \u0644\u0644\u0639\u0646\u0627\u0648\u064A\u0646 \u0627\u0644\u0631\u0626\u064A\u0633\u064A\u0629 \u0648\u0627\u0644\u0641\u0631\u0639\u064A\u0629: <h2 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 14pt; margin: 10pt 0 6pt;"> \u0623\u0648 <h3 dir="rtl" style="direction: rtl; text-align: right; font-weight: bold; font-size: 12.5pt; margin: 8pt 0 4pt;">
-   - \u0644\u0644\u0641\u0642\u0631\u0627\u062A \u0627\u0644\u0646\u0635\u064A\u0629: <p dir="rtl" style="direction: rtl; text-align: justify; line-height: 1.6; margin-bottom: 6pt;">
-   - \u0644\u0644\u0642\u0648\u0627\u0626\u0645 \u0627\u0644\u0645\u0631\u0642\u0645\u0629 \u0648\u0627\u0644\u0646\u0642\u0637\u064A\u0629: <ol dir="rtl" style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"> \u0623\u0648 <ul dir="rtl" style="direction: rtl; text-align: right; padding-right: 20pt; margin: 6pt 0; line-height: 1.6;"> \u0645\u0639 \u0639\u0646\u0627\u0635\u0631 <li>
-   - \u0644\u0644\u062C\u062F\u0627\u0648\u0644: <table dir="rtl" style="width: 100%; border-collapse: collapse; direction: rtl; margin: 8pt 0; font-size: 11pt;"> \u0645\u0639 \u062E\u0644\u0627\u064A\u0627 \u0631\u0624\u0648\u0633 <th> \u0628\u0625\u0637\u0627\u0631 \u0648\u0627\u0636\u062D (border: 1px solid #334155; background-color: #f1f5f9; padding: 6pt 8pt; text-align: right; font-weight: bold;) \u0648\u062E\u0644\u0627\u064A\u0627 <td> \u0628\u0625\u0637\u0627\u0631 \u0648\u0627\u0636\u062D (border: 1px solid #94a3b8; padding: 6pt 8pt; text-align: right;).
-4. \u062D\u0627\u0641\u0638 \u0628\u062F\u0642\u0629 \u062A\u0627\u0645\u0629 \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0645\u0628\u0627\u0644\u063A \u0627\u0644\u0645\u0627\u0644\u064A\u0629 \u0627\u0644\u0648\u0627\u0631\u062F\u0629 \u0641\u064A \u0627\u0644\u0646\u0635 \u062F\u0648\u0646 \u062A\u062D\u0631\u064A\u0641 \u0623\u0648 \u062D\u0630\u0641\u060C \u0648\u0623\u0639\u062F \u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0627\u0644\u0645\u0646\u0633\u0642\u0629 \u0645\u0628\u0627\u0634\u0631\u0629 \u062F\u0648\u0646 \u0623\u064A \u0645\u0642\u062F\u0645\u0627\u062A \u0623\u0648 \u0634\u0631\u0648\u062D\u0627\u062A \u062C\u0627\u0646\u0628\u064A\u0629.`;
+2. \u0627\u0644\u062A\u0632\u0645 \u0627\u0644\u062A\u0632\u0627\u0645\u0627\u064B \u062A\u0627\u0645\u0627\u064B \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0641\u0635\u062D\u0649 \u0627\u0644\u0631\u0635\u064A\u0646\u0629 \u0648\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 \u0645\u0646 \u0627\u0644\u064A\u0645\u064A\u0646 \u0625\u0644\u0649 \u0627\u0644\u064A\u0633\u0627\u0631 (dir="rtl" \u0648 unicode-bidi: isolate).
+3. \u0637\u0628\u0651\u0642 \u0627\u0644\u062D\u0632\u0645\u0629 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629 \u0627\u0644\u0645\u0648\u062D\u062F\u0629 \u0628\u062F\u0642\u0629:
+   - \u0627\u0644\u0639\u0646\u0627\u0648\u064A\u0646 \u0627\u0644\u0628\u0627\u0631\u0632\u0629 (\u0628\u062A\u062F\u0631\u062C \u0646\u0642\u0637\u064A \u0648\u0633\u0645\u0627\u0643\u0629 \u0648\u0644\u0648\u0646 \u0631\u0633\u0645\u064A):
+     * <h1>: font-size: 16pt; font-weight: 700; color: #0f172a;
+     * <h2>: font-size: 14pt; font-weight: 700; color: #1e3a8a;
+     * <h3>: font-size: 12.5pt; font-weight: 700; color: #1e293b;
+   - \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u0627\u0644\u0646\u0635\u064A\u0629 \u0627\u0644\u0645\u0639\u0632\u0648\u0644\u0629 (\u0644\u0627 \u062A\u062F\u0645\u062C \u0641\u0642\u0631\u062A\u064A\u0646 \u0645\u062A\u062C\u0627\u0648\u0631\u062A\u064A\u0646 \u0623\u0628\u062F\u0627\u064B): <p dir="rtl" style="direction: rtl; text-align: justify; text-align-last: right; unicode-bidi: isolate; line-height: 1.6; margin-top: 0pt; margin-bottom: 6pt;">
+   - \u062D\u0645\u0627\u064A\u0629 \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0627\u0644\u0647\u0631\u0645\u064A \u0643\u0645\u0627 \u0647\u0648 \u062F\u0648\u0646 \u062D\u0630\u0641 \u0623\u0648 \u062A\u062D\u0648\u064A\u0644 (\u0623\u0648\u0644\u0627\u064B\u060C \u062B\u0627\u0646\u064A\u0627\u064B\u060C \u062B\u0627\u0644\u062B\u0627\u064B\u060C 1 -\u060C 2 -).
+   - \u0644\u0644\u062C\u062F\u0627\u0648\u0644: <table dir="rtl" style="width: 100%; border-collapse: collapse; direction: rtl; margin: 8pt 0; font-size: 11pt;"> \u0645\u0639 \u062E\u0644\u0627\u064A\u0627 \u0631\u0624\u0648\u0633 <th> \u0648\u062E\u0644\u0627\u064A\u0627 <td> \u0628\u0625\u0637\u0627\u0631 \u0648\u0627\u0636\u062D.
+4. \u062D\u0627\u0641\u0638 \u0628\u062F\u0642\u0629 \u062A\u0627\u0645\u0629 \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0641\u0648\u0627\u0635\u0644 \u0627\u0644\u0622\u0644\u0627\u0641 (\u0645\u062B\u0644 650,000 \u0648 3,360,000 \u0648 1,500,000) \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0645\u0628\u0627\u0644\u063A \u0627\u0644\u0645\u0627\u0644\u064A\u0629 \u062F\u0648\u0646 \u062A\u062D\u0631\u064A\u0641 \u0623\u0648 \u0639\u0643\u0633\u060C \u0648\u0623\u0639\u062F \u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0645\u0628\u0627\u0634\u0631\u0629 \u062F\u0648\u0646 \u0645\u0642\u062F\u0645\u0627\u062A.`;
 function getGeminiClient() {
   const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
   const apiKey = rawKey && rawKey !== "MY_GEMINI_API_KEY" ? rawKey : "";
@@ -699,9 +789,29 @@ function getGeminiClient() {
     }
   });
 }
+async function generateWithRetry(ai, params, maxRetries = 2) {
+  let lastErr;
+  const delays = [450, 950];
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await ai.models.generateContent(params);
+    } catch (err) {
+      lastErr = err;
+      const status = err?.status || err?.statusCode || 0;
+      const msg = String(err?.message || "");
+      const isTransient = status === 503 || status === 429 || status === 502 || /503|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|try again/i.test(msg);
+      if (!isTransient || attempt === maxRetries) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, delays[attempt] ?? 950));
+    }
+  }
+  throw lastErr;
+}
 function buildHtmlResponse(rawModelOutput, action, extraMeta = {}) {
-  const resultHtml = sanitizeAiPrintHtml(rawModelOutput);
-  const result = htmlToPlainEditableText(resultHtml);
+  const kashidaCleaned = stripRandomKashidaAndNormalizeArabic(rawModelOutput);
+  const resultHtml = sanitizeAiPrintHtml(kashidaCleaned);
+  const result = stripRandomKashidaAndNormalizeArabic(htmlToPlainEditableText(resultHtml));
   return {
     result,
     resultHtml,
@@ -720,7 +830,7 @@ async function processWordAiRequest(req) {
     switch (req.action) {
       case "rewrite": {
         const stylePrompts = {
-          legal: "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0623\u0633\u0644\u0648\u0628 \u0642\u0636\u0627\u0626\u064A \u0648\u0642\u0627\u0646\u0648\u0646\u064A \u0631\u0635\u064A\u0646 \u0648\u0645\u062D\u0643\u0645 \u064A\u062A\u0646\u0627\u0633\u0628 \u0645\u0639 \u0627\u0644\u0644\u0648\u0627\u0626\u062D \u0648\u0627\u0644\u0645\u0631\u0627\u0641\u0639\u0627\u062A \u0648\u0627\u0644\u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0642\u0636\u0627\u0626\u064A\u0629\u060C \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0627\u0644\u062A\u0627\u0645 \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0645\u0637\u0627\u0644\u0628\u0627\u062A \u0627\u0644\u0645\u0627\u0644\u064A\u0629 \u0648\u062A\u0646\u0633\u064A\u0642\u0647 \u0641\u064A HTML \u0645\u062A\u0643\u0627\u0645\u0644 \u062C\u0627\u0647\u0632 \u0644\u0644\u0637\u0628\u0627\u0639\u0629.",
+          legal: "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0623\u0633\u0644\u0648\u0628 \u0642\u0636\u0627\u0626\u064A \u0648\u0642\u0627\u0646\u0648\u0646\u064A \u0631\u0635\u064A\u0646 \u0648\u0645\u062D\u0643\u0645 \u064A\u062A\u0646\u0627\u0633\u0628 \u0645\u0639 \u0627\u0644\u0644\u0648\u0627\u0626\u062D \u0648\u0627\u0644\u0645\u0631\u0627\u0641\u0639\u0627\u062A \u0648\u0627\u0644\u0637\u0644\u0628\u0627\u062A \u0627\u0644\u0642\u0636\u0627\u0626\u064A\u0629\u060C \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0627\u0644\u062A\u0627\u0645 \u0639\u0644\u0649 \u062C\u0645\u064A\u0639 \u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0641\u0648\u0627\u0635\u0644 \u0627\u0644\u0622\u0644\u0627\u0641 \u0648\u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0627\u0644\u0647\u0631\u0645\u064A (\u0623\u0648\u0644\u0627\u064B\u060C \u062B\u0627\u0646\u064A\u0627\u064B\u060C 1 -\u060C 2 -) \u0648\u0639\u0632\u0644 \u0643\u0644 \u0641\u0642\u0631\u0629\u060C \u0648\u062A\u0646\u0633\u064A\u0642\u0647 \u0641\u064A HTML \u0645\u062A\u0643\u0627\u0645\u0644 \u062C\u0627\u0647\u0632 \u0644\u0644\u0637\u0628\u0627\u0639\u0629.",
           formal: "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0623\u0633\u0644\u0648\u0628 \u0631\u0633\u0645\u064A \u0625\u062F\u0627\u0631\u064A \u0648\u0627\u0636\u062D \u0648\u0645\u062D\u0643\u0645 \u0644\u063A\u0648\u064A\u0627\u064B \u064A\u062A\u0648\u0627\u0641\u0642 \u0645\u0639 \u0627\u0644\u062E\u0637\u0627\u0628\u0627\u062A \u0648\u0627\u0644\u0648\u062B\u0627\u0626\u0642 \u0627\u0644\u062D\u0643\u0648\u0645\u064A\u0629 \u0648\u0627\u0644\u0631\u0633\u0645\u064A\u0629\u060C \u0645\u0646\u0633\u0642\u0627\u064B \u0641\u064A \u0641\u0642\u0631\u0627\u062A \u0648\u0639\u0646\u0627\u0648\u064A\u0646 HTML \u062C\u0627\u0647\u0632\u0629 \u0644\u0644\u0637\u0628\u0627\u0639\u0629.",
           eloquent: "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0644\u063A\u0629 \u0639\u0631\u0628\u064A\u0629 \u0641\u0635\u062D\u0649 \u0628\u0644\u064A\u063A\u0629 \u0648\u062D\u0633\u0646 \u0628\u064A\u0627\u0646 \u0645\u0639 \u0627\u0644\u0645\u062D\u0627\u0641\u0638\u0629 \u0639\u0644\u0649 \u0627\u0644\u0645\u0639\u0646\u0649 \u0627\u0644\u0623\u0635\u0644\u064A \u0643\u0627\u0645\u0644\u0627\u064B \u0648\u062A\u0646\u0633\u064A\u0642\u0647 \u0641\u064A HTML \u0627\u062D\u062A\u0631\u0627\u0641\u064A.",
           simplified: "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0646\u0635 \u0628\u0623\u0633\u0644\u0648\u0628 \u0645\u0628\u0633\u0637 \u0648\u0648\u0627\u0636\u062D \u0648\u0645\u0628\u0627\u0634\u0631 \u0641\u064A \u0641\u0642\u0631\u0627\u062A \u0648\u0642\u0648\u0627\u0626\u0645 HTML \u0645\u0646\u0633\u0642\u0629 \u062C\u0627\u0647\u0632\u0629 \u0644\u0644\u0637\u0628\u0627\u0639\u0629.",
@@ -731,7 +841,7 @@ async function processWordAiRequest(req) {
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0623\u0648 \u0643\u062A\u0627\u0628\u0629 \u0645\u062D\u062A\u0648\u0649 \u0641\u064A \u0627\u0644\u0645\u0633\u062A\u0646\u062F \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `${instruction}
 
@@ -758,9 +868,9 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0623\u0648 \u0643\u062A\u0627\u0628\u0629 \u0645\u062D\u062A\u0648\u0649 \u0641\u064A \u0627\u0644\u0645\u0633\u062A\u0646\u062F \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
-          contents: `\u062D\u0633\u0651\u0646 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0644\u063A\u0648\u064A\u0627\u064B \u0648\u0623\u0633\u0644\u0648\u0628\u064A\u0627\u064B \u0645\u0639 \u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0625\u0645\u0644\u0627\u0626\u064A\u0629 \u0648\u0627\u0644\u0646\u062D\u0648\u064A\u0629 \u0648\u0636\u0628\u0637 \u0639\u0644\u0627\u0645\u0627\u062A \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0648\u062A\u0631\u0627\u0628\u0637 \u0627\u0644\u062C\u0645\u0644 \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0627\u0644\u0643\u0627\u0645\u0644 \u0639\u0644\u0649 \u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E\u060C \u0648\u0623\u062E\u0631\u062C\u0647 \u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642 \u062C\u0627\u0647\u0632 \u0644\u0644\u0637\u0628\u0627\u0639\u0629:
+          contents: `\u062D\u0633\u0651\u0646 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0644\u063A\u0648\u064A\u0627\u064B \u0648\u0623\u0633\u0644\u0648\u0628\u064A\u0627\u064B \u0645\u0639 \u062A\u0635\u062D\u064A\u062D \u0627\u0644\u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0625\u0645\u0644\u0627\u0626\u064A\u0629 \u0648\u0627\u0644\u0646\u062D\u0648\u064A\u0629 \u0648\u0636\u0628\u0637 \u0639\u0644\u0627\u0645\u0627\u062A \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0648\u062A\u0631\u0627\u0628\u0637 \u0627\u0644\u062C\u0645\u0644 \u0645\u0639 \u0639\u0632\u0644 \u0643\u0644 \u0641\u0642\u0631\u0629 \u0645\u0633\u062A\u0642\u0644\u0651\u0629\u064B \u0648\u0627\u0644\u062D\u0641\u0627\u0638 \u0627\u0644\u062A\u0627\u0645 \u0639\u0644\u0649 \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0627\u0644\u0647\u0631\u0645\u064A (\u0623\u0648\u0644\u0627\u064B\u060C \u062B\u0627\u0646\u064A\u0627\u064B\u060C 1 -\u060C 2 -) \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0641\u0648\u0627\u0635\u0644 \u0627\u0644\u0622\u0644\u0627\u0641\u060C \u0648\u0623\u062E\u0631\u062C\u0647 \u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642 RTL:
 
 """
 ${targetText}
@@ -779,9 +889,9 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0623\u0648 \u0643\u062A\u0627\u0628\u0629 \u0645\u062D\u062A\u0648\u0649 \u0641\u064A \u0627\u0644\u0645\u0633\u062A\u0646\u062F \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
-          contents: `\u0623\u0639\u062F \u062A\u0646\u0638\u064A\u0645 \u0648\u062A\u0646\u0633\u064A\u0642 \u0641\u0642\u0631\u0627\u062A \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0634\u0643\u0644 \u0627\u062D\u062A\u0631\u0627\u0641\u064A: \u0642\u0633\u0651\u0645\u0647 \u0625\u0644\u0649 \u0639\u0646\u0627\u0648\u064A\u0646 \u0641\u0631\u0639\u064A\u0629 \u0648\u0627\u0636\u062D\u0629 <h3> \u0648\u0641\u0642\u0631\u0627\u062A \u0645\u062A\u0648\u0627\u0632\u0646\u0629 <p style="text-align: justify; line-height: 1.6;"> \u0648\u0642\u0648\u0627\u0626\u0645 \u0645\u0631\u0642\u0645\u0629 <ol> \u0639\u0646\u062F \u0627\u0644\u0644\u0632\u0648\u0645\u060C \u0645\u0639 \u0636\u0628\u0637 \u0639\u0644\u0627\u0645\u0627\u062A \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0648\u0627\u062A\u062C\u0627\u0647 RTL \u062F\u0648\u0646 \u062D\u0630\u0641 \u0623\u064A \u0645\u0639\u0644\u0648\u0645\u0627\u062A:
+          contents: `\u062D\u0633\u0651\u0646 \u0648\u0636\u0639 \u0648\u062A\u0646\u0633\u064A\u0642 \u0641\u0642\u0631\u0627\u062A \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0648\u0641\u0642 \u0627\u0644\u062D\u0632\u0645\u0629 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629 \u0627\u0644\u0645\u0648\u062D\u062F\u0629: \u0627\u0639\u0632\u0644 \u0643\u0644 \u0641\u0642\u0631\u0629 \u0641\u064A \u0648\u0633\u0645 <p> \u0645\u0633\u062A\u0642\u0644 \u062F\u0648\u0646 \u062F\u0645\u062C \u0641\u0642\u0631\u062A\u064A\u0646\u060C \u0648\u0623\u0628\u0631\u0632 \u0627\u0644\u0639\u0646\u0627\u0648\u064A\u0646 \u0628\u062A\u062F\u0631\u062C \u0631\u0633\u0645\u064A <h1>/<h2>/<h3>\u060C \u0648\u0627\u062D\u0645\u0650 \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0627\u0644\u0647\u0631\u0645\u064A (\u0623\u0648\u0644\u0627\u064B\u060C \u062B\u0627\u0646\u064A\u0627\u064B\u060C 1 -\u060C 2 -) \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0641\u0648\u0627\u0635\u0644 \u0627\u0644\u0622\u0644\u0627\u0641 \u062F\u0648\u0646 \u062A\u063A\u064A\u064A\u0631 \u0623\u0648 \u062D\u0630\u0641:
 
 """
 ${targetText}
@@ -791,7 +901,7 @@ ${targetText}
           }
         });
         return buildHtmlResponse(response.text || targetText, "format_paragraphs", {
-          summaryNote: "\u062A\u0645 \u062A\u062D\u0633\u064A\u0646 \u0648\u062A\u0646\u0633\u064A\u0642 \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u0639\u0628\u0631 Gemini AI \u0628\u0635\u064A\u063A\u0629 HTML \u0627\u062D\u062A\u0631\u0627\u0641\u064A\u0629 \u2713"
+          summaryNote: "\u062A\u0645 \u062A\u062D\u0633\u064A\u0646 \u0648\u0636\u0639 \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u0648\u062A\u0646\u0633\u064A\u0642\u0647\u0627 \u0628\u0627\u0644\u062D\u0632\u0645\u0629 \u0627\u0644\u0627\u0641\u062A\u0631\u0627\u0636\u064A\u0629 \u0627\u0644\u0645\u0648\u062D\u062F\u0629 \u2713"
         });
       }
       case "create_table": {
@@ -799,7 +909,7 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0627\u0644\u0646\u0635 \u0623\u0648 \u0643\u062A\u0627\u0628\u0629 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u062C\u062F\u0648\u0644 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0625\u0646\u0634\u0627\u0624\u0647."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u062D\u0648\u0651\u0644 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0623\u0648 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0625\u0644\u0649 \u062C\u062F\u0648\u0644 HTML \u0627\u062D\u062A\u0631\u0627\u0641\u064A \u0645\u0646\u0633\u0642 \u0628\u0627\u0644\u0643\u0627\u0645\u0644 \u0628\u0627\u062A\u062C\u0627\u0647 RTL \u0645\u0639 \u0639\u0646\u0648\u0627\u0646 <h3> \u0648\u062A\u0631\u0648\u064A\u0633\u0629 <thead> \u0648\u0627\u0636\u062D\u0629 \u0648\u0635\u0641\u0648\u0641 \u0645\u0646\u0638\u0645\u0629 <tbody> \u0648\u062D\u062F\u0648\u062F \u0638\u0627\u0647\u0631\u0629 \u0644\u062C\u0645\u064A\u0639 \u0627\u0644\u062E\u0644\u0627\u064A\u0627 (border: 1px solid ...):
 
@@ -814,12 +924,67 @@ ${targetText}
           summaryNote: "\u062A\u0645 \u0625\u0646\u0634\u0627\u0621 \u0648\u062A\u0646\u0633\u064A\u0642 \u0627\u0644\u062C\u062F\u0648\u0644 \u0639\u0628\u0631 Gemini AI \u0628\u062D\u062F\u0648\u062F \u0648\u0627\u0636\u062D\u0629 \u0648\u0627\u062A\u062C\u0627\u0647 RTL \u2713"
         });
       }
+      case "clean_spaces": {
+        const targetText = req.text?.trim() || req.documentContext?.trim() || "";
+        if (!targetText) {
+          throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0623\u0648 \u0643\u062A\u0627\u0628\u0629 \u0645\u062D\u062A\u0648\u0649 \u0641\u064A \u0627\u0644\u0645\u0633\u062A\u0646\u062F \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
+        }
+        const cleaned = stripRandomKashidaAndNormalizeArabic(targetText).replace(/\r\n/g, "\n").replace(/\u00A0/g, " ").replace(/[ \t\u200B\u200C\u200D]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/gm, "").replace(/[ \t]+([،؛:.!؟»)])/g, "$1").replace(/\n{3,}/g, "\n\n").trim();
+        const resultHtml = plainTextToPrintHtml(cleaned, 1.6);
+        return {
+          result: cleaned,
+          resultHtml,
+          action: "clean_spaces",
+          metadata: {
+            engine: "gemini",
+            summaryNote: "\u062A\u0645 \u062A\u0646\u0638\u064A\u0641 \u0627\u0644\u0645\u0633\u0627\u0641\u0627\u062A \u0627\u0644\u0632\u0627\u0626\u062F\u0629 \u0648\u062A\u0648\u062D\u064A\u062F \u0627\u0644\u062A\u0628\u0627\u0639\u062F \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0639\u0644\u0649 \u0628\u0646\u064A\u0629 \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u2713"
+          }
+        };
+      }
+      case "custom_command": {
+        const userCommand = req.prompt?.trim() || "";
+        if (!userCommand) {
+          throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u062A\u0646\u0641\u064A\u0630\u0647 \u0641\u064A \u062D\u0642\u0644 \u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u062D\u0631."), { statusCode: 400 });
+        }
+        const targetText = req.text?.trim() || req.documentContext?.trim() || "";
+        const promptContents = targetText ? `\u0646\u0641\u0651\u0630 \u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u062F\u0642\u0629 \u0648\u0627\u062D\u062A\u0631\u0627\u0641\u064A\u0629 \u0639\u0644\u0649 \u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0631\u0641\u0642\u060C \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0627\u0644\u062A\u0627\u0645 \u0639\u0644\u0649 \u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0628\u0646\u064A\u0629 \u0627\u0644\u0641\u0642\u0631\u0627\u062A \u0648\u0627\u062A\u062C\u0627\u0647 \u0627\u0644\u0642\u0631\u0627\u0621\u0629 RTL\u060C \u0648\u062F\u0648\u0646 \u062A\u063A\u064A\u064A\u0631 \u0623\u064A \u0625\u0639\u062F\u0627\u062F\u0627\u062A \u0635\u0641\u062D\u0629 \u0623\u0648 \u0637\u0628\u0627\u0639\u0629:
+
+\u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u0645\u0637\u0644\u0648\u0628:
+"""
+${userCommand}
+"""
+
+\u0627\u0644\u0646\u0635 \u0627\u0644\u0645\u0633\u062A\u0647\u062F\u0641:
+"""
+${targetText}
+"""` : `\u0646\u0641\u0651\u0630 \u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u062A\u0627\u0644\u064A \u0648\u0623\u0646\u0634\u0626 \u0645\u062D\u062A\u0648\u0649 \u0639\u0631\u0628\u064A\u0627\u064B \u0627\u062D\u062A\u0631\u0627\u0641\u064A\u0627\u064B \u0645\u0646\u0633\u0642\u0627\u064B \u0628\u0635\u064A\u063A\u0629 HTML \u062C\u0627\u0647\u0632\u0629 \u0644\u0644\u0637\u0628\u0627\u0639\u0629 RTL \u062F\u0648\u0646 \u0623\u064A \u0645\u0642\u062F\u0645\u0627\u062A \u062C\u0627\u0646\u0628\u064A\u0629:
+
+\u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u0645\u0637\u0644\u0648\u0628:
+"""
+${userCommand}
+"""
+
+\u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0633\u062A\u0646\u062F (\u0625\u0646 \u0648\u062C\u062F):
+"""
+${(req.documentContext || "").slice(0, 4e3)}
+"""`;
+        const response = await generateWithRetry(ai, {
+          model,
+          contents: promptContents,
+          config: {
+            systemInstruction: STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION
+          }
+        });
+        return buildHtmlResponse(response.text || targetText, "custom_command", {
+          summaryNote: "\u062A\u0645 \u062A\u0646\u0641\u064A\u0630 \u0627\u0644\u0623\u0645\u0631 \u0627\u0644\u062D\u0631 \u0639\u0628\u0631 Gemini AI \u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642\u0629 RTL \u2713"
+        });
+      }
       case "proofread": {
         const targetText = req.text?.trim() || req.documentContext?.trim() || "";
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0644\u0644\u062A\u062F\u0642\u064A\u0642 \u0627\u0644\u0644\u063A\u0648\u064A \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u062F\u0642\u0642 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0644\u063A\u0648\u064A\u0627\u064B \u0648\u0625\u0645\u0644\u0627\u0626\u064A\u0627\u064B \u0648\u0646\u062D\u0648\u064A\u0627\u064B \u0648\u0635\u062D\u062D \u0627\u0644\u0647\u0645\u0632\u0627\u062A \u0648\u0627\u0644\u062A\u0627\u0621 \u0627\u0644\u0645\u0631\u0628\u0648\u0637\u0629 \u0648\u0639\u0644\u0627\u0645\u0627\u062A \u0627\u0644\u062A\u0631\u0642\u064A\u0645 \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0639\u0644\u0649 \u0627\u0644\u0645\u0639\u0646\u0649 \u0648\u0627\u0644\u0623\u0633\u0645\u0627\u0621 \u0648\u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0625\u062E\u0631\u0627\u062C\u0647 \u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642 RTL:
 
@@ -839,7 +1004,7 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0644\u0625\u0639\u0627\u062F\u0629 \u0647\u064A\u0643\u0644\u062A\u0647 \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0623\u0639\u062F \u0647\u064A\u0643\u0644\u0629 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0625\u0644\u0649 \u0639\u0646\u0627\u0648\u064A\u0646 \u0631\u0626\u064A\u0633\u064A\u0629 \u0648\u0641\u0631\u0639\u064A\u0629 <h2>/<h3> \u0648\u0641\u0642\u0631\u0627\u062A <p> \u0645\u062A\u0633\u0644\u0633\u0644\u0629 \u0648\u0642\u0648\u0627\u0626\u0645 \u0645\u0631\u0642\u0645\u0629 <ol> \u0645\u0646\u0638\u0645\u0629 (\u0627\u0644\u0648\u0642\u0627\u0626\u0639\u060C \u0627\u0644\u0623\u0633\u0627\u0646\u064A\u062F\u060C \u0627\u0644\u062E\u0644\u0627\u0635\u0629 \u0648\u0627\u0644\u0637\u0644\u0628\u0627\u062A) \u062F\u0648\u0646 \u062D\u0630\u0641 \u0623\u064A \u0628\u064A\u0627\u0646\u0627\u062A \u0623\u0648 \u0623\u0633\u0645\u0627\u0621 \u0623\u0648 \u0623\u0631\u0642\u0627\u0645:
 
@@ -859,7 +1024,7 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0644\u0636\u0628\u0637 \u062A\u0634\u0643\u064A\u0644\u0647 \u0623\u0648\u0644\u0627\u064B."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0627\u0636\u0628\u0637 \u0627\u0644\u0646\u0635 \u0627\u0644\u0639\u0631\u0628\u064A \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0627\u0644\u0634\u0643\u0644 \u0627\u0644\u062A\u0627\u0645 \u0648\u0627\u0644\u0635\u062D\u064A\u062D \u0646\u062D\u0648\u064A\u0627\u064B \u0648\u062F\u0644\u0627\u0644\u064A\u0627\u064B (\u062D\u0631\u0643\u0627\u062A \u0627\u0644\u062D\u0631\u0648\u0641 \u0648\u0627\u0644\u0625\u0639\u0631\u0627\u0628 \u0648\u0627\u0644\u062A\u0646\u0648\u064A\u0646 \u0648\u0627\u0644\u0634\u062F\u0627\u062A)\u060C \u0645\u0639 \u0627\u0644\u062D\u0641\u0627\u0638 \u0639\u0644\u0649 \u0627\u0644\u0643\u0644\u0645\u0627\u062A \u0648\u0625\u062E\u0631\u0627\u062C\u0647 \u0628\u0635\u064A\u063A\u0629 \u0641\u0642\u0631\u0627\u062A HTML \u0645\u0646\u0633\u0642\u0629 RTL:
 
@@ -879,7 +1044,7 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0646\u0635 \u0623\u0648 \u0648\u062C\u0648\u062F \u0645\u062D\u062A\u0648\u0649 \u0641\u064A \u0627\u0644\u0635\u0641\u062D\u0629 \u0644\u062A\u0644\u062E\u064A\u0635\u0647."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0644\u062E\u0651\u0635 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0641\u064A \u0645\u0644\u062E\u0635 \u062A\u0646\u0641\u064A\u0630\u064A \u0645\u0631\u0643\u0632 \u0645\u0639 \u0639\u0646\u0648\u0627\u0646 <h3> \u0648\u0641\u0642\u0631\u0629 \u0645\u0648\u062C\u0632\u0629 \u062B\u0645 \u0642\u0627\u0626\u0645\u0629 \u0645\u0631\u0642\u0645\u0629 <ol> \u0628\u0623\u0628\u0631\u0632 \u0627\u0644\u0646\u0642\u0627\u0637 \u0648\u0627\u0644\u0648\u0642\u0627\u0626\u0639 \u0648\u0627\u0644\u0637\u0644\u0628\u0627\u062A \u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642\u0629 RTL:
 
@@ -899,7 +1064,7 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u062A\u062D\u062F\u064A\u062F \u0641\u0642\u0631\u0629 \u0623\u0648 \u0646\u0635 \u0644\u062A\u0648\u0633\u064A\u0639\u0647."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0642\u0645 \u0628\u062A\u0648\u0633\u064A\u0639 \u0648\u062A\u0641\u0635\u064A\u0644 \u0627\u0644\u0641\u0642\u0631\u0629 \u0627\u0644\u062A\u0627\u0644\u064A\u0629 \u0628\u0625\u062B\u0631\u0627\u0621 \u0627\u0644\u062D\u062C\u062C \u0648\u0627\u0644\u0623\u0633\u0627\u0646\u064A\u062F \u0627\u0644\u0645\u0646\u0637\u0642\u064A\u0629 \u0648\u0627\u0644\u0645\u0648\u0636\u0648\u0639\u064A\u0629 \u0645\u0639 \u0627\u0644\u0645\u062D\u0627\u0641\u0638\u0629 \u0639\u0644\u0649 \u0627\u0644\u062A\u0646\u0627\u0633\u0642 \u0648\u0625\u062E\u0631\u0627\u062C \u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0628\u0641\u0642\u0631\u0627\u062A HTML \u0645\u0646\u0633\u0642\u0629 RTL:
 
@@ -919,7 +1084,7 @@ ${targetText}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0646\u0635 \u0644\u064A\u062A\u0645 \u0625\u0643\u0645\u0627\u0644\u0647."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0623\u0643\u0645\u0644 \u0627\u0644\u0646\u0635 \u0627\u0644\u062A\u0627\u0644\u064A \u0628\u0641\u0642\u0631\u0629 \u0623\u0648 \u0641\u0642\u0631\u062A\u064A\u0646 \u0645\u062A\u0635\u0644\u062A\u064A\u0646 \u0628\u0627\u0644\u0633\u064A\u0627\u0642 \u0645\u0628\u0627\u0634\u0631\u0629 \u0648\u0628\u0635\u064A\u0627\u063A\u0629 \u0639\u0631\u0628\u064A\u0629 \u0631\u0635\u064A\u0646\u0629 \u0641\u064A HTML <p> \u0645\u0646\u0633\u0642 RTL (\u0623\u0639\u0637\u0650 \u0641\u0642\u0637 \u0627\u0644\u062A\u0643\u0645\u0644\u0629 \u0627\u0644\u062C\u062F\u064A\u062F\u0629 \u062F\u0648\u0646 \u062A\u0643\u0631\u0627\u0631 \u0627\u0644\u0646\u0635 \u0627\u0644\u0633\u0627\u0628\u0642):
 
@@ -948,7 +1113,7 @@ ${targetText.slice(-1500)}
           custom: "\u0645\u0633\u062A\u0646\u062F \u0639\u0631\u0628\u064A \u0627\u062D\u062A\u0631\u0627\u0641\u064A \u0645\u0646\u0633\u0642 \u0628\u0639\u0646\u0627\u0648\u064A\u0646 \u0648\u0641\u0642\u0631\u0627\u062A \u0648\u0642\u0648\u0627\u0626\u0645 \u0648\u062C\u062F\u0627\u0648\u0644 \u0639\u0646\u062F \u0627\u0644\u062D\u0627\u062C\u0629"
         };
         const selectedCategoryDesc = categoryDescriptions[req.category || "custom"] || categoryDescriptions.custom;
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0642\u0645 \u0628\u0635\u064A\u0627\u063A\u0629 \u0648\u062A\u0648\u0644\u064A\u062F ${selectedCategoryDesc} \u0627\u0633\u062A\u0646\u0627\u062F\u0627\u064B \u0625\u0644\u0649 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0627\u0644\u062A\u0627\u0644\u064A \u0648\u0628\u0635\u064A\u063A\u0629 HTML \u0645\u0646\u0633\u0642 \u062C\u0627\u0647\u0632 \u0644\u0644\u0637\u0628\u0627\u0639\u0629 RTL:
 
@@ -975,7 +1140,7 @@ ${(req.documentContext || "").slice(-1500)}
         if (!targetText) {
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u0625\u062F\u062E\u0627\u0644 \u0646\u0635 \u0644\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0645\u0646\u0647."), { statusCode: 400 });
         }
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0627\u0633\u062A\u062E\u0631\u062C \u0645\u0646 \u0627\u0644\u0645\u0633\u062A\u0646\u062F \u0627\u0644\u062A\u0627\u0644\u064A \u0627\u0644\u0623\u0637\u0631\u0627\u0641 \u0648\u0627\u0644\u0645\u0628\u0627\u0644\u063A \u0627\u0644\u0645\u0627\u0644\u064A\u0629 \u0648\u0627\u0644\u062A\u0648\u0627\u0631\u064A\u062E \u0648\u0627\u0644\u0637\u0644\u0628\u0627\u062A \u0627\u0644\u062C\u0648\u0647\u0631\u064A\u0629 \u0648\u0627\u0639\u0631\u0636\u0647\u0627 \u0641\u064A \u062C\u062F\u0648\u0644 HTML \u0645\u0646\u0633\u0642 RTL \u0645\u0639 \u0639\u0646\u0627\u0648\u064A\u0646 <h3> \u0648\u0642\u0627\u0626\u0645\u0629 \u0645\u0644\u062E\u0635\u0629:
 
@@ -996,7 +1161,7 @@ ${targetText}
           throw Object.assign(new Error("\u064A\u0631\u062C\u0649 \u0643\u062A\u0627\u0628\u0629 \u0633\u0624\u0627\u0644\u0643 \u0623\u0648 \u0637\u0644\u0628\u0643 \u0641\u064A \u0627\u0644\u0645\u062D\u0627\u062F\u062B\u0629."), { statusCode: 400 });
         }
         const historyFormatted = (req.messages || []).map((m) => `${m.role === "user" ? "\u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645" : "\u0627\u0644\u0645\u0633\u0627\u0639\u062F"}: ${m.content}`).join("\n");
-        const response = await ai.models.generateContent({
+        const response = await generateWithRetry(ai, {
           model,
           contents: `\u0633\u064A\u0627\u0642 \u0627\u0644\u0645\u0633\u062A\u0646\u062F \u0627\u0644\u062D\u0627\u0644\u064A:
 """
@@ -1014,6 +1179,38 @@ ${userPrompt}`,
         });
         return buildHtmlResponse(response.text || "", "chat", {
           summaryNote: "\u062A\u0645\u062A \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0648\u062A\u062C\u0647\u064A\u0632 \u0627\u0644\u0635\u064A\u0627\u063A\u0629 \u0639\u0628\u0631 Gemini AI \u2713"
+        });
+      }
+      case "excel_formula":
+      case "excel_explain_formula":
+      case "excel_clean_data":
+      case "excel_smart_fill":
+      case "excel_analyze": {
+        const targetText = req.text?.trim() || req.documentContext?.trim() || "";
+        const prompt = req.prompt?.trim() || "";
+        const taskLabels = {
+          excel_formula: "\u062A\u0648\u0644\u064A\u062F \u0635\u064A\u063A\u0629 \u0625\u0643\u0633\u0644 \u062F\u0642\u064A\u0642\u0629 (SUM/AVERAGE/IF/VLOOKUP/COUNTIF)",
+          excel_explain_formula: "\u0634\u0631\u062D \u0627\u0644\u0645\u0639\u0627\u062F\u0644\u0627\u062A \u0648\u0627\u0643\u062A\u0634\u0627\u0641 \u0623\u062E\u0637\u0627\u0621 \u0627\u0644\u0635\u064A\u063A \u0648\u062A\u0635\u062D\u064A\u062D\u0647\u0627",
+          excel_clean_data: "\u062A\u0646\u0638\u064A\u0641 \u0627\u0644\u0628\u064A\u0627\u0646\u0627\u062A \u0648\u0625\u0632\u0627\u0644\u0629 \u0627\u0644\u062A\u0643\u0631\u0627\u0631 \u0648\u062A\u0646\u0633\u064A\u0642 \u0627\u0644\u0623\u0631\u0642\u0627\u0645 \u0648\u0627\u0644\u0639\u0645\u0644\u0627\u062A",
+          excel_smart_fill: "\u0627\u0642\u062A\u0631\u0627\u062D \u0627\u0644\u062A\u0639\u0628\u0626\u0629 \u0627\u0644\u0630\u0643\u064A\u0629 \u0644\u0644\u062E\u0644\u0627\u064A\u0627 \u0648\u0627\u0644\u0635\u0641\u0648\u0641 \u0648\u0627\u0644\u0623\u0639\u0645\u062F\u0629",
+          excel_analyze: "\u062A\u0644\u062E\u064A\u0635 \u0627\u0644\u062C\u062F\u0648\u0644 \u0648\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0627\u0644\u0623\u0646\u0645\u0627\u0637 \u0648\u0627\u0642\u062A\u0631\u0627\u062D \u0627\u0644\u0631\u0633\u0645 \u0627\u0644\u0628\u064A\u0627\u0646\u064A \u0627\u0644\u0645\u0646\u0627\u0633\u0628"
+        };
+        const response = await generateWithRetry(ai, {
+          model,
+          contents: `\u0623\u0646\u062A \u062E\u0628\u064A\u0631 \u062C\u062F\u0627\u0648\u0644 Excel \u0648\u0628\u064A\u0627\u0646\u0627\u062A \u0645\u0627\u0644\u064A\u0629 \u0648\u0625\u062D\u0635\u0627\u0626\u064A\u0629 \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629.
+\u0627\u0644\u0645\u0647\u0645\u0629 \u0627\u0644\u0645\u0637\u0644\u0648\u0628\u0629: ${taskLabels[req.action] || req.action}
+\u0627\u0644\u0637\u0644\u0628 \u0627\u0644\u062E\u0627\u0635 (\u0625\u0646 \u0648\u062C\u062F): ${prompt || "\u062A\u062D\u0644\u064A\u0644 \u0648\u062A\u0646\u0641\u064A\u0630 \u0648\u0641\u0642 \u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0646\u0637\u0627\u0642"}
+\u0628\u064A\u0627\u0646\u0627\u062A \u0627\u0644\u0646\u0637\u0627\u0642 / \u0627\u0644\u062E\u0644\u0627\u064A\u0627:
+"""
+${targetText.slice(0, 6e3)}
+"""
+\u0623\u0639\u062F \u0627\u0644\u0625\u062C\u0627\u0628\u0629 \u0628\u0635\u064A\u063A\u0629 HTML \u0639\u0631\u0628\u064A RTL \u0645\u062E\u062A\u0635\u0631\u0629 \u0648\u0645\u0646\u0638\u0645\u0629 \u0641\u064A \u062C\u062F\u0648\u0644 HTML \u064A\u0648\u0636\u062D \u0627\u0644\u062E\u0644\u0627\u064A\u0627/\u0627\u0644\u0635\u064A\u063A\u0629/\u0627\u0644\u0646\u062A\u064A\u062C\u0629 \u0623\u0648 \u0627\u0644\u062A\u0648\u0635\u064A\u0629 \u0628\u062F\u0642\u0629.`,
+          config: {
+            systemInstruction: STRICT_RTL_PRINT_HTML_SYSTEM_INSTRUCTION
+          }
+        });
+        return buildHtmlResponse(response.text || targetText, req.action, {
+          summaryNote: `\u062A\u0645 \u062A\u0646\u0641\u064A\u0630 (${taskLabels[req.action]}) \u0639\u0628\u0631 Gemini AI \u2713`
         });
       }
       default:
@@ -1039,7 +1236,7 @@ async function startServer() {
   const PORT = 3e3;
   app.use(import_express.default.json({ limit: "35mb" }));
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok" });
+    res.json({ status: "ok", aiAvailable: isPdfOcrAiConfigured() });
   });
   app.get("/api/download-app", async (req, res) => {
     try {
@@ -1098,9 +1295,10 @@ async function startServer() {
       if (!text || typeof text !== "string") {
         return res.status(400).json({ error: "\u0627\u0644\u0646\u0635 \u0645\u0637\u0644\u0648\u0628 \u0644\u0644\u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A" });
       }
-      const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+      const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+      const apiKey = rawKey && rawKey !== "MY_GEMINI_API_KEY" ? rawKey : "";
       if (!apiKey) {
-        return res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645." });
+        return res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u0629 GEMINI_API_KEY \u0645\u0646 Settings > Secrets." });
       }
       const ai = new import_genai5.GoogleGenAI({
         apiKey,
@@ -1115,17 +1313,21 @@ ${text}`
       const completion = response.text?.trim() || "";
       res.json({ completion });
     } catch (err) {
-      console.error("Autocomplete API error:", err);
-      res.status(err?.status || 500).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u062A\u0646\u0641\u064A\u0630 \u0627\u0644\u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A" });
+      const status = err?.status || err?.statusCode || 500;
+      if (status >= 500 && status !== 503) {
+        console.error("Autocomplete API error:", err);
+      }
+      res.status(status).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u062A\u0646\u0641\u064A\u0630 \u0627\u0644\u0625\u0643\u0645\u0627\u0644 \u0627\u0644\u062A\u0644\u0642\u0627\u0626\u064A" });
     }
   });
   app.post("/api/gemini-review", async (req, res) => {
     try {
       const { text, style } = req.body;
       const targetStylePrompt = style === "creative" ? "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0641\u0642\u0631\u0629 \u0628\u0623\u0633\u0644\u0648\u0628 \u0623\u062F\u0628\u064A \u0628\u0644\u064A\u063A\u060C \u0631\u0641\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u0648\u0649\u060C \u0648\u0625\u0628\u062F\u0627\u0639\u064A \u0645\u0639 \u0627\u0644\u062A\u0634\u0643\u064A\u0644 \u0627\u0644\u0645\u0646\u0627\u0633\u0628." : "\u0623\u0639\u062F \u0635\u064A\u0627\u063A\u0629 \u0627\u0644\u0641\u0642\u0631\u0629 \u0628\u0623\u0633\u0644\u0648\u0628 \u0631\u0633\u0645\u0640\u064A \u062F\u0642\u064A\u0642\u060C \u0642\u0627\u0646\u0648\u0646\u064A\u060C \u0648\u0625\u062F\u0627\u0631\u064A \u0631\u0635\u064A\u0646 \u064A\u062A\u0648\u0627\u0641\u0642 \u0645\u0639 \u0627\u0644\u0645\u0639\u0627\u064A\u064A\u0631 \u0627\u0644\u062D\u0643\u0648\u0645\u064A\u0629 \u0648\u0627\u0644\u0642\u0636\u0627\u0626\u064A\u0629.";
-      const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+      const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+      const apiKey = rawKey && rawKey !== "MY_GEMINI_API_KEY" ? rawKey : "";
       if (!apiKey) {
-        return res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645." });
+        return res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u0629 GEMINI_API_KEY \u0645\u0646 Settings > Secrets." });
       }
       const ai = new import_genai5.GoogleGenAI({
         apiKey,
@@ -1143,16 +1345,20 @@ ${text || "\u0637\u0644\u0628 \u0627\u0639\u062A\u0645\u0627\u062F \u0648\u062A\
       const suggestion = response.text?.trim() || text;
       res.json({ suggestion });
     } catch (err) {
-      console.error("Gemini Review API error:", err);
-      res.status(err?.status || 500).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A" });
+      const status = err?.status || err?.statusCode || 500;
+      if (status >= 500 && status !== 503) {
+        console.error("Gemini Review API error:", err);
+      }
+      res.status(status).json({ error: err?.message || "\u062A\u0639\u0630\u0631 \u0627\u0644\u0645\u0631\u0627\u062C\u0639\u0629 \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A" });
     }
   });
   app.post("/api/ai-insert", async (req, res) => {
     try {
       const { prompt } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
+      const rawKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || "").trim();
+      const apiKey = rawKey && rawKey !== "MY_GEMINI_API_KEY" ? rawKey : "";
       if (!apiKey) {
-        return res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645." });
+        return res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D Gemini API \u063A\u064A\u0631 \u0645\u0647\u064A\u0623 \u0641\u064A \u0627\u0644\u062E\u0627\u062F\u0645. \u064A\u0631\u062C\u0649 \u0625\u0636\u0627\u0641\u0629 GEMINI_API_KEY \u0645\u0646 Settings > Secrets." });
       }
       const ai = new import_genai5.GoogleGenAI({
         apiKey,
@@ -1164,7 +1370,11 @@ ${text || "\u0637\u0644\u0628 \u0627\u0639\u062A\u0645\u0627\u062F \u0648\u062A\
       });
       res.json({ html: response.text?.trim() || "" });
     } catch (err) {
-      res.status(err?.status || 500).json({ error: err?.message || "Failed to generate AI content" });
+      const status = err?.status || err?.statusCode || 500;
+      if (status >= 500 && status !== 503) {
+        console.error("AI Insert API error:", err);
+      }
+      res.status(status).json({ error: err?.message || "Failed to generate AI content" });
     }
   });
   app.post("/api/ai-assets", async (req, res) => {
@@ -1178,8 +1388,10 @@ ${text || "\u0637\u0644\u0628 \u0627\u0639\u062A\u0645\u0627\u062F \u0648\u062A\
       });
       res.json({ assets });
     } catch (err) {
-      console.error("AI Assets endpoint error:", err);
       const status = err?.statusCode || err?.status || 500;
+      if (status >= 500 && status !== 503) {
+        console.error("AI Assets endpoint error:", err);
+      }
       res.status(status).json({
         error: err?.message || "\u062A\u0639\u0630\u0631 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0628\u0645\u062D\u0631\u0643 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A \u0644\u062A\u0648\u0644\u064A\u062F \u0627\u0644\u0645\u0632\u0627\u064A\u0627."
       });
@@ -1191,8 +1403,10 @@ ${text || "\u0637\u0644\u0628 \u0627\u0639\u062A\u0645\u0627\u062F \u0648\u062A\
       const resultPages = await ocrPdfPagesWithGemini(pages);
       res.json({ pages: resultPages });
     } catch (err) {
-      console.error("PDF OCR endpoint error:", err);
       const status = err?.statusCode || err?.status || 500;
+      if (status >= 500 && status !== 503) {
+        console.error("PDF OCR endpoint error:", err);
+      }
       res.status(status).json({
         error: err?.message || "\u062A\u0639\u0630\u0631 \u0642\u0631\u0627\u0621\u0629 \u0635\u0641\u062D\u0627\u062A PDF \u0639\u0628\u0631 \u0627\u0644\u0630\u0643\u0627\u0621 \u0627\u0644\u0627\u0635\u0637\u0646\u0627\u0639\u064A."
       });
@@ -1224,9 +1438,13 @@ ${text || "\u0637\u0644\u0628 \u0627\u0639\u062A\u0645\u0627\u062F \u0648\u062A\
       });
     }
   });
+  const httpServer = import_http.default.createServer(app);
   if (process.env.NODE_ENV !== "production") {
     const vite = await (0, import_vite.createServer)({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "true" ? false : { server: httpServer }
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);
@@ -1237,10 +1455,10 @@ ${text || "\u0637\u0644\u0628 \u0627\u0639\u062A\u0645\u0627\u062F \u0648\u062A\
       res.sendFile(import_path.default.join(distPath, "index.html"));
     });
   }
-  const httpServer = app.listen(PORT, "0.0.0.0", () => {
+  setupCollaborationServer(httpServer);
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
-  setupCollaborationServer(httpServer);
 }
 startServer();
 //# sourceMappingURL=server.cjs.map

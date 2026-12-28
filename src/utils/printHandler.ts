@@ -15,6 +15,8 @@ import {
   ensureDocumentFontsLoaded,
   extractDocumentFontNames,
   enforcePdfExportRtlAndAlignment,
+  PDF_EXPORT_UI_IGNORE_SELECTOR,
+  PDF_TEXT_PAGE_QUALITY,
   UnifiedPaperMetrics,
 } from './paperDimensions';
 import { getPageBorderDecoratorHtml } from '../components/WordEditor/PageBorderDecorator';
@@ -292,19 +294,11 @@ export function buildUnifiedPrintWorksheetDomTree(
     `;
 
     // Strip any editable or interactive UI artifacts inside body without shifting layout
-    sheetEl.querySelectorAll('[contenteditable], button, .no-print, .ui-floating-tools, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, [data-print-margin-guide="true"], [data-preview-guide="true"], [data-word-caret="1"]').forEach((el) => {
-      if (
-        el.tagName === 'BUTTON' ||
-        el.classList.contains('no-print') ||
-        el.classList.contains('ui-floating-tools') ||
-        el.classList.contains('shape-selection-overlay') ||
-        el.classList.contains('shape-resize-handle') ||
-        el.classList.contains('image-selection-overlay') ||
-        el.classList.contains('image-resize-handle') ||
-        el.getAttribute('data-print-margin-guide') === 'true' ||
-        el.getAttribute('data-preview-guide') === 'true' ||
-        el.getAttribute('data-word-caret') === '1'
-      ) {
+    sheetEl.querySelectorAll(PDF_EXPORT_UI_IGNORE_SELECTOR).forEach((el) => {
+      el.remove();
+    });
+    sheetEl.querySelectorAll('[contenteditable], button').forEach((el) => {
+      if (el.tagName === 'BUTTON') {
         el.remove();
       } else {
         el.removeAttribute('contenteditable');
@@ -444,7 +438,7 @@ export async function customDocumentPrintHandler(
 
     const capturedPages = await captureUnifiedWordA4PageCanvases(wordDoc, options as any);
     const pagesImgHtml = capturedPages.map(({ canvas }) => {
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+      const dataUrl = canvas.toDataURL('image/jpeg', PDF_TEXT_PAGE_QUALITY);
       return `<div style="width: ${unifiedMetrics.widthMm}mm; height: ${unifiedMetrics.heightMm}mm; page-break-after: always; break-after: page; margin: 0; padding: 0; overflow: hidden; box-sizing: border-box;"><img src="${dataUrl}" style="width: 100%; height: 100%; display: block; object-fit: cover;" /></div>`;
     }).join('');
 

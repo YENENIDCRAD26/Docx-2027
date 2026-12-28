@@ -1844,48 +1844,102 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
   const setActiveHomeMenu = propSetActiveHomeMenu !== undefined ? propSetActiveHomeMenu : setInternalActiveHomeMenu;
 
   const [bordersTab, setBordersTab] = useState<'page' | 'paragraph'>('page');
-  const [formatPainterActive, setFormatPainterActive] = useState(false);
+  const [formatPainterMode, setFormatPainterMode] = useState<'off' | 'once' | 'locked'>('off');
   const [copiedStyle, setCopiedStyle] = useState<{
     fontFamily?: string;
-    fontSize?: number;
+    fontSize?: string;
     color?: string;
     fontWeight?: string;
     fontStyle?: string;
     textDecoration?: string;
+    webkitTextStroke?: string;
+    backgroundColor?: string;
+    letterSpacing?: string;
+    wordSpacing?: string;
+    direction?: string;
+    textAlign?: string;
+    lineHeight?: string;
   } | null>(null);
+
+  const formatPainterClickTimerRef = useRef<any>(null);
+
+  const captureFormatFromCaret = () => {
+    restoreSelection();
+    const sel = window.getSelection();
+    const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current;
+    const container = range?.commonAncestorContainer || sel?.anchorNode || null;
+    const el = container ? (container.nodeType === 1 ? (container as HTMLElement) : container.parentElement) : null;
+    if (!el) return null;
+
+    const computed = window.getComputedStyle(el);
+    const blockEl = el.closest('p, div, h1, h2, h3, h4, h5, h6, blockquote, li, td, th') as HTMLElement | null;
+    const blockComputed = blockEl ? window.getComputedStyle(blockEl) : computed;
+
+    return {
+      fontFamily: computed.fontFamily,
+      fontSize: computed.fontSize,
+      color: computed.color,
+      fontWeight: computed.fontWeight,
+      fontStyle: computed.fontStyle,
+      textDecoration: computed.textDecoration,
+      webkitTextStroke: (computed as any).webkitTextStroke || el.style.webkitTextStroke || '',
+      backgroundColor: computed.backgroundColor !== 'rgba(0, 0, 0, 0)' && computed.backgroundColor !== 'transparent' ? computed.backgroundColor : '',
+      letterSpacing: computed.letterSpacing,
+      wordSpacing: computed.wordSpacing,
+      direction: blockComputed.direction || 'rtl',
+      textAlign: blockComputed.textAlign || 'right',
+      lineHeight: blockComputed.lineHeight,
+    };
+  };
 
   const handleToggleFormatPainter = (e: React.MouseEvent) => {
     e.stopPropagation();
-    restoreSelection();
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
-      const range = sel.getRangeAt(0);
-      const container = range.commonAncestorContainer;
-      const el = container.nodeType === 1 ? (container as HTMLElement) : container.parentElement;
-      if (el) {
-        const computed = window.getComputedStyle(el);
-        setCopiedStyle({
-          fontFamily: computed.fontFamily,
-          fontSize: parseInt(computed.fontSize) || 14,
-          color: computed.color,
-          fontWeight: computed.fontWeight,
-          fontStyle: computed.fontStyle,
-          textDecoration: computed.textDecoration,
-        });
-        setFormatPainterActive(true);
+    e.preventDefault();
+
+    if (formatPainterClickTimerRef.current) {
+      clearTimeout(formatPainterClickTimerRef.current);
+      formatPainterClickTimerRef.current = null;
+      // Double click detected -> Locked mode (continuous until ESC or click)
+      const captured = captureFormatFromCaret();
+      if (captured) {
+        setCopiedStyle(captured);
+        setFormatPainterMode('locked');
       }
-    } else {
-      if (formatPainterActive) {
-        setFormatPainterActive(false);
+      return;
+    }
+
+    formatPainterClickTimerRef.current = setTimeout(() => {
+      formatPainterClickTimerRef.current = null;
+      if (formatPainterMode !== 'off') {
+        setFormatPainterMode('off');
         setCopiedStyle(null);
       } else {
-        setFormatPainterActive(true);
+        const captured = captureFormatFromCaret();
+        if (captured) {
+          setCopiedStyle(captured);
+          setFormatPainterMode('once');
+        }
       }
-    }
+    }, 280);
   };
 
+  // ESC key listener to cancel locked format painter
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && formatPainterMode !== 'off') {
+        setFormatPainterMode('off');
+        setCopiedStyle(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [formatPainterMode]);
+
   const applyFormatPainterToSelection = () => {
-    if (!formatPainterActive || !copiedStyle) return;
+    if (formatPainterMode === 'off' || !copiedStyle) return;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+    }
     restoreSelection();
     const sel = window.getSelection();
     const editor =
@@ -1893,17 +1947,33 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
       findContainingEditor(savedSelectionRef.current?.startContainer || null) ||
       getAllDocEditors()[0] ||
       null;
+
     if (sel && sel.rangeCount > 0 && !sel.isCollapsed && editor && editor.contains(sel.anchorNode)) {
       try {
         const range = sel.getRangeAt(0);
         const span = document.createElement('span');
+        span.setAttribute('data-format-painted', 'true');
+
         if (copiedStyle.fontFamily) span.style.fontFamily = copiedStyle.fontFamily;
-        if (copiedStyle.fontSize) span.style.fontSize = `${copiedStyle.fontSize}pt`;
+        if (copiedStyle.fontSize) span.style.fontSize = copiedStyle.fontSize;
         if (copiedStyle.color) span.style.color = copiedStyle.color;
         if (copiedStyle.fontWeight) span.style.fontWeight = copiedStyle.fontWeight;
         if (copiedStyle.fontStyle) span.style.fontStyle = copiedStyle.fontStyle;
         if (copiedStyle.textDecoration) span.style.textDecoration = copiedStyle.textDecoration;
-        
+        if (copiedStyle.webkitTextStroke) span.style.setProperty('-webkit-text-stroke', copiedStyle.webkitTextStroke);
+        if (copiedStyle.backgroundColor) span.style.backgroundColor = copiedStyle.backgroundColor;
+        if (copiedStyle.letterSpacing && copiedStyle.letterSpacing !== 'normal') span.style.letterSpacing = copiedStyle.letterSpacing;
+        if (copiedStyle.wordSpacing && copiedStyle.wordSpacing !== 'normal') span.style.wordSpacing = copiedStyle.wordSpacing;
+
+        // Apply paragraph level formatting if block is selected
+        const containerNode = range.commonAncestorContainer;
+        const blockEl = (containerNode.nodeType === 1 ? (containerNode as HTMLElement) : containerNode.parentElement)?.closest('p, div, h1, h2, h3, h4, h5, h6, blockquote, li, td, th') as HTMLElement | null;
+        if (blockEl && editor.contains(blockEl)) {
+          if (copiedStyle.direction) blockEl.dir = copiedStyle.direction;
+          if (copiedStyle.textAlign) blockEl.style.textAlign = copiedStyle.textAlign;
+          if (copiedStyle.lineHeight) blockEl.style.lineHeight = copiedStyle.lineHeight;
+        }
+
         span.appendChild(range.extractContents());
         range.insertNode(span);
 
@@ -1915,9 +1985,13 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
 
         onUpdateDoc({ contentHtml: getFullDocHtml() });
         editor.dispatchEvent(new Event('input', { bubbles: true }));
+        window.dispatchEvent(new CustomEvent('word-force-reflow-pagination', { detail: { pageIndex: 0 } }));
       } catch (e) {}
-      setFormatPainterActive(false);
-      setCopiedStyle(null);
+
+      if (formatPainterMode === 'once') {
+        setFormatPainterMode('off');
+        setCopiedStyle(null);
+      }
     }
   };
 
@@ -4224,7 +4298,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
               }}
               onOpenSaveStyle={() => setShowSaveStyleModal(true)}
               onAddNewPage={onAddNewPage}
-              formatPainterActive={formatPainterActive}
+              formatPainterActive={formatPainterMode !== 'off'} formatPainterMode={formatPainterMode}
               onToggleFormatPainter={handleToggleFormatPainter}
               onApplyFormatPainter={applyFormatPainterToSelection}
               extraRow2={
@@ -6743,7 +6817,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
 
                     <button
                       onClick={() => {
-                        onUpdateDoc({ showBorders: false, borderStyle: 'none', pageBorderStyle: 'none' });
+                        onUpdateDoc({ showBorders: false, borderStyle: 'none', pageBorderStyle: 'none', pageBorderArt: 'none', pageBorderPreset: 'none' });
                         setActiveLayoutMenu(null);
                       }}
                       className="w-full text-center py-2 text-xs text-rose-600 font-bold bg-rose-50 rounded-xl hover:bg-rose-100 transition"
@@ -7792,6 +7866,15 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('word-fit-width'))}
+                  className="px-2.5 h-[28px] rounded-lg text-[11px] bg-[#eef3f9] text-slate-800 border border-slate-300/80 hover:bg-sky-100/80 font-semibold transition shrink-0 cursor-pointer shadow-2xs"
+                  title="ملاءمة العرض تلقائياً لحاوية الشاشة دون تغيير أبعاد A4 المرجعية"
+                >
+                  ملاءمة العرض
+                </button>
               </div>
 
               {/* السطر الثاني: التحكم في الرأس والتذييل */}

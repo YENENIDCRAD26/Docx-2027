@@ -73,6 +73,8 @@ import {
   reassembleLinkedDocumentHtml,
   MANUAL_PAGE_BREAK_HTML,
   ensureDocumentFontsLoaded,
+  formatNumberingCounter,
+  ARABIC_LEGAL_ORDINALS,
 } from '../../utils/paperDimensions';
 import { isHandwritingFontFamily } from '../../utils/excelCalculations';
 import { normalizeEditorListsDirection, stripSpellcheckMarkupFromHtml } from '../../utils/wordHtmlNormalizer';
@@ -348,6 +350,7 @@ interface WordHomeTabProps {
   }>;
   onApplyCustomStyle?: (style: any) => void;
   formatPainterActive: boolean;
+  formatPainterMode?: 'off' | 'once' | 'locked';
   onToggleFormatPainter: (e: React.MouseEvent) => void;
   onApplyFormatPainter: () => void;
   extraRow2?: React.ReactNode;
@@ -475,6 +478,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   customStyles = [],
   onApplyCustomStyle,
   formatPainterActive,
+  formatPainterMode = 'off',
   onToggleFormatPainter,
   onApplyFormatPainter,
   extraRow2,
@@ -564,6 +568,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   const [isUnorderedListActive, setIsUnorderedListActive] = useState(false);
   const isBulletsActive = isUnorderedListActive;
   const [activeNumberingStyle, setActiveNumberingStyle] = useState<string>('decimal');
+  const [numberingStartNumber, setNumberingStartNumber] = useState<number>(1);
+  const [numberingStartInput, setNumberingStartInput] = useState<string>('1');
+  const numberingStartAtomicPreparedRef = useRef<boolean>(false);
   const [activeBulletChar, setActiveBulletChar] = useState<string>('•');
   const [recentBullets, setRecentBullets] = useState<string[]>(() => {
     try {
@@ -1443,8 +1450,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         estWidth = Math.min(316, vw - margin * 2);
         estHeight = 360;
       } else if (menuId === 'numberingStyles') {
-        estWidth = Math.min(308, vw - margin * 2);
-        estHeight = 380;
+        estWidth = Math.min(316, vw - margin * 2);
+        estHeight = 485;
       } else if (menuId === 'paragraphShading') {
         estWidth = Math.min(296, vw - margin * 2);
         estHeight = 330;
@@ -1641,6 +1648,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       const sel = window.getSelection();
       const hasSel = (sel && sel.rangeCount > 0 && !sel.isCollapsed) || (savedSelectionRef.current && !savedSelectionRef.current.collapsed);
       setArabicToolScope(allSel ? 'wholeDoc' : (hasSel ? 'selected' : 'paragraph'));
+    }
+    if (id === 'numberingStyles') {
+      numberingStartAtomicPreparedRef.current = false;
+      const detected = detectCurrentListStartNumber();
+      setNumberingStartNumber(detected.startNumber);
+      setNumberingStartInput(String(detected.startNumber));
+      if (detected.styleId) {
+        setActiveNumberingStyle(detected.styleId);
+      }
     }
 
     if (isPortalDropdown(id)) {
@@ -1944,101 +1960,406 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     setActiveDropdown(null);
   };
 
-  // Apply custom paragraph numbering styles (decimal, arabic-indic, abjad, roman, alpha, legal-ordinal, restart, none)
-  const applyNumberingStyle = (styleId: string) => {
+  // Convert Arabic-Indic digits (٠-٩) to Western integer
+  const parseAnyDigitInt = (raw: string): number => {
+    const normalized = raw.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+    return parseInt(normalized, 10);
+  };
+
+  // Detect active list's start number and style when opening Numbering Library
+  const detectCurrentListStartNumber = (): { startNumber: number; styleId?: string } => {
+    try {
+      const sel = window.getSelection();
+      const anchorNode = sel?.anchorNode || savedSelectionRef.current?.startContainer || null;
+      const el = anchorNode
+        ? (anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement)
+        : null;
+      const ol = el?.closest('ol') as HTMLOListElement | null;
+      if (ol) {
+        const startAttr = parseInt(ol.getAttribute('start') || '1', 10);
+        const startNumber = Number.isFinite(startAttr) && startAttr >= 1 ? startAttr : 1;
+        const styleId = ol.getAttribute('data-numbering-style') || undefined;
+        return { startNumber, styleId };
+      }
+      const block = el?.closest('p, div, li, td, th') as HTMLElement | null;
+      if (block) {
+        const text = (block.textContent || '').trimStart();
+        const ordIdx = ARABIC_LEGAL_ORDINALS.findIndex((o) => text.startsWith(o));
+        if (ordIdx >= 0) {
+          return { startNumber: ordIdx + 1, styleId: 'legal-ordinal' };
+        }
+        const numMatch = text.match(/^(?:\(([0-9٠-٩]+)\)|([0-9٠-٩]+)[.\-،,)])\s+/);
+        if (numMatch) {
+          const parsed = parseAnyDigitInt(numMatch[1] || numMatch[2]);
+          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 9999) {
+            return { startNumber: parsed };
+          }
+        }
+      }
+    } catch {}
+    return { startNumber: 1 };
+  };
+
+  // Strip duplicate literal leading numbering/letter/ordinal prefixes inside a list item or block
+  const stripLeadingNumberPrefixFromElement = (el: HTMLElement) => {
+    const ORDINAL_PREFIX_RE = new RegExp(
+      `^\\s*(?:${ARABIC_LEGAL_ORDINALS.map((o) => o.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')}|البند\\s+[0-9٠-٩]+:)\\s*`
+    );
+    const DUP_PREFIX_RE =
+      /^\s*(?:\([0-9٠-٩]+\)|[0-9٠-٩]+[.\-،,)]|[IVXLCDMivxlcdm]+\.|[A-Za-z][.\-)]|(?:هـ|[أبتثجحخدذرزسشصضطظعغفقكلمنوي])[.\-،,)])\s*/;
+
+    const cleanLeadingNode = (container: HTMLElement): boolean => {
+      for (const node of Array.from(container.childNodes)) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const raw = node.textContent || '';
+          if (!raw.trim()) continue;
+          if (ORDINAL_PREFIX_RE.test(raw)) {
+            node.textContent = raw.replace(ORDINAL_PREFIX_RE, '');
+            return true;
+          }
+          if (DUP_PREFIX_RE.test(raw)) {
+            node.textContent = raw.replace(DUP_PREFIX_RE, '');
+            return true;
+          }
+          return false;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+          const child = node as HTMLElement;
+          if (/^(STRONG|B|SPAN|EM|I|FONT|P|DIV)$/i.test(child.tagName)) {
+            if (child.hasAttribute('data-word-image-wrapper') || child.hasAttribute('data-word-shape')) {
+              return false;
+            }
+            const txt = child.textContent || '';
+            if (!txt.trim()) continue;
+            if (ORDINAL_PREFIX_RE.test(txt) && txt.trim().length <= 22) {
+              const stripped = txt.replace(ORDINAL_PREFIX_RE, '');
+              if (!stripped.trim()) {
+                child.remove();
+              } else {
+                child.textContent = stripped;
+              }
+              return true;
+            }
+            if (DUP_PREFIX_RE.test(txt) && /^\s*(?:\([0-9٠-٩]+\)|[0-9٠-٩]+[.\-،,)]|[IVXLCDMivxlcdm]+\.|[A-Za-z][.\-)]|(?:هـ|[أبتثجحخدذرزسشصضطظعغفقكلمنوي])[.\-،,)])\s*$/.test(txt)) {
+              child.remove();
+              return true;
+            }
+            return cleanLeadingNode(child);
+          }
+          return false;
+        }
+      }
+      return false;
+    };
+
+    // Run up to 2 passes to clear stacked duplicates like "5. 5. " or "6. (6) "
+    cleanLeadingNode(el);
+    cleanLeadingNode(el);
+  };
+
+  // Apply style, start number, dynamic gutter, duplicate cleanup, and RTL/LTR alignment to an <ol>
+  const configureOrderedListElement = (
+    ol: HTMLOListElement,
+    styleId: string,
+    startNum: number,
+    editorRoot: HTMLElement | null
+  ) => {
+    const safeStart = Math.max(1, Math.min(9999, Math.floor(startNum || 1)));
+    const effectiveStyle = styleId && styleId !== 'none' && styleId !== 'restart' ? styleId : 'decimal';
+    const customPseudoStyles = new Set(['decimal-parentheses', 'decimal-comma', 'arabic-abjad']);
+
+    ol.setAttribute('start', String(safeStart));
+    ol.setAttribute('data-numbering-style', effectiveStyle);
+    ol.style.setProperty('--list-start-offset', String(Math.max(0, safeStart - 1)));
+
+    const directItems = Array.from(ol.children).filter(
+      (c): c is HTMLLIElement => c.tagName === 'LI'
+    );
+    const countedCount = directItems.filter((li) => li.getAttribute('data-flow-part') !== 'cont').length;
+    const maxNum = safeStart + Math.max(0, countedCount - 1);
+    const gutterPx =
+      effectiveStyle === 'decimal-parentheses'
+        ? (maxNum >= 100 ? 48 : maxNum >= 10 ? 40 : 34)
+        : effectiveStyle === 'arabic-abjad'
+        ? (maxNum >= 29 ? 40 : 34)
+        : (maxNum >= 100 ? 42 : maxNum >= 10 ? 34 : 28);
+
+    ol.style.setProperty('--list-gutter-px', `${gutterPx}px`);
+    const listDir = (ol.getAttribute('data-explicit-dir') || ol.getAttribute('dir') || docState.direction || 'rtl').toLowerCase() === 'ltr'
+      ? 'ltr'
+      : 'rtl';
+    if (listDir === 'rtl') {
+      ol.style.paddingRight = `${gutterPx}px`;
+      ol.style.paddingLeft = '0';
+    } else {
+      ol.style.paddingLeft = `${gutterPx}px`;
+      ol.style.paddingRight = '0';
+    }
+
+    if (customPseudoStyles.has(effectiveStyle)) {
+      ol.style.listStyleType = 'none';
+      ol.removeAttribute('type');
+    } else {
+      const cssMap: Record<string, string> = {
+        decimal: 'decimal',
+        'decimal-leading-zero': 'decimal-leading-zero',
+        'arabic-indic': 'arabic-indic',
+        'upper-roman': 'upper-roman',
+        'lower-roman': 'lower-roman',
+        'upper-alpha': 'upper-alpha',
+        'lower-alpha': 'lower-alpha',
+      };
+      ol.style.listStyleType = cssMap[effectiveStyle] || 'decimal';
+      if (effectiveStyle === 'upper-alpha' || effectiveStyle === 'lower-alpha' || effectiveStyle === 'upper-roman' || effectiveStyle === 'lower-roman') {
+        ol.setAttribute('type', effectiveStyle === 'upper-alpha' ? 'A' : effectiveStyle === 'lower-alpha' ? 'a' : effectiveStyle === 'upper-roman' ? 'I' : 'i');
+      } else {
+        ol.setAttribute('type', '1');
+      }
+    }
+
+    let runningNum = safeStart;
+    directItems.forEach((li) => {
+      if (li.getAttribute('data-flow-part') === 'cont') {
+        li.removeAttribute('data-list-marker');
+        return;
+      }
+      li.removeAttribute('value');
+      stripLeadingNumberPrefixFromElement(li);
+      if (customPseudoStyles.has(effectiveStyle)) {
+        li.setAttribute('data-list-marker', formatNumberingCounter(runningNum, effectiveStyle));
+      } else {
+        li.removeAttribute('data-list-marker');
+      }
+      runningNum += 1;
+    });
+
+    normalizeEditorListsDirection(editorRoot || ol, docState.direction || 'rtl', { targetElement: ol });
+  };
+
+  // Number table rows starting from startNum using the active style
+  const applyTableRowNumbering = (
+    table: HTMLTableElement,
+    startNum: number,
+    styleId: string,
+    selectedRows?: HTMLTableRowElement[]
+  ) => {
+    const allRows = Array.from(table.querySelectorAll('tr'));
+    const targetRows = selectedRows && selectedRows.length > 0 ? selectedRows : allRows;
+    const effectiveStyle = styleId && styleId !== 'none' && styleId !== 'restart' ? styleId : 'decimal';
+    let count = Math.max(1, Math.min(9999, Math.floor(startNum || 1)));
+    for (const row of targetRows) {
+      const firstCell = row.querySelector('th, td') as HTMLElement | null;
+      if (!firstCell) continue;
+      if (firstCell.tagName === 'TH' && (!selectedRows || selectedRows.length === 0)) {
+        continue;
+      }
+      firstCell.textContent = formatNumberingCounter(count, effectiveStyle).replace(/[.,،]$/, (m) => (effectiveStyle === 'decimal-comma' ? m : ''));
+      count += 1;
+    }
+  };
+
+  // Apply custom Start Numbering At to selected <ol>(s), consecutive paragraphs, or table rows
+  const applyNumberingStartValue = (
+    rawStart: number,
+    options?: { styleId?: string; closeDropdown?: boolean; recordAtomic?: boolean; forceTable?: boolean }
+  ) => {
+    const startNum = Math.max(1, Math.min(9999, Math.floor(Number.isFinite(rawStart) ? rawStart : 1)));
+    const effectiveStyle =
+      options?.styleId && options.styleId !== 'restart' && options.styleId !== 'none'
+        ? options.styleId
+        : activeNumberingStyle && activeNumberingStyle !== 'none'
+        ? activeNumberingStyle
+        : 'decimal';
+
+    setNumberingStartNumber(startNum);
+    setNumberingStartInput(String(startNum));
+
     restoreSelection();
     const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
       || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
       || document.getElementById('word-body-editable');
-    if (editor) editor.focus();
-    restoreSelection();
+    if (!editor) return;
+
+    const shouldPrepareAtomic = options?.recordAtomic !== false && !numberingStartAtomicPreparedRef.current;
+    if (shouldPrepareAtomic) {
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+      numberingStartAtomicPreparedRef.current = true;
+    }
 
     try {
-      if (styleId === 'none') {
-        if (document.queryCommandState('insertOrderedList')) {
-          document.execCommand('insertOrderedList', false, '');
+      const sel = window.getSelection();
+      const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : savedSelectionRef.current;
+      const anchorNode = range?.startContainer || null;
+      const anchorEl = anchorNode
+        ? (anchorNode.nodeType === 1 ? (anchorNode as HTMLElement) : anchorNode.parentElement)
+        : null;
+
+      // 1. Table row numbering (when explicitly requested or caret/selection is inside a table cell without an <ol>)
+      const activeTable = (anchorEl?.closest('table') || (options?.forceTable ? editor.querySelector('table') : null)) as HTMLTableElement | null;
+      const insideOl = anchorEl?.closest('ol') as HTMLOListElement | null;
+      if (activeTable && (options?.forceTable || !insideOl)) {
+        const selectedRows = range && !range.collapsed
+          ? Array.from(activeTable.querySelectorAll('tr')).filter((tr) => {
+              try {
+                return range.intersectsNode(tr);
+              } catch {
+                return false;
+              }
+            })
+          : [];
+        applyTableRowNumbering(activeTable, startNum, effectiveStyle, selectedRows);
+        setActiveNumberingStyle(effectiveStyle);
+      } else if (effectiveStyle === 'legal-ordinal') {
+        // 2. Formal Arabic legal ordinals (أولاً: ثانياً: ...) starting from startNum
+        const blocks: HTMLElement[] = [];
+        if (range && !range.collapsed) {
+          editor.querySelectorAll<HTMLElement>('p, div, li').forEach((blk) => {
+            if (blk.matches('[data-word-image-wrapper], [data-word-shape]')) return;
+            try {
+              if (range.intersectsNode(blk) && !blocks.some((b) => b.contains(blk))) {
+                blocks.push(blk);
+              }
+            } catch {}
+          });
         }
-        setIsOrderedListActive(false);
-      } else if (styleId === 'restart') {
+        if (blocks.length === 0) {
+          const single = anchorEl?.closest('p, div, li') as HTMLElement | null;
+          if (single && editor.contains(single)) {
+            blocks.push(single);
+          }
+        }
+        if (blocks.length > 0) {
+          let running = startNum;
+          blocks.forEach((blk) => {
+            stripLeadingNumberPrefixFromElement(blk);
+            const prefix = formatNumberingCounter(running++, 'legal-ordinal');
+            blk.innerHTML = `<strong style="color:#1e3a8a;">${prefix}</strong> ${blk.innerHTML}`;
+          });
+        } else {
+          const targetDir = docState.direction === 'ltr' ? 'ltr' : 'rtl';
+          const prefix = formatNumberingCounter(startNum, 'legal-ordinal');
+          editor.focus();
+          document.execCommand(
+            'insertHTML',
+            false,
+            `<p dir="${targetDir}" style="direction: ${targetDir}; text-align: ${targetDir === 'rtl' ? 'right' : 'left'};"><strong style="color:#1e3a8a;">${prefix}</strong> </p>`
+          );
+        }
+        setActiveNumberingStyle('legal-ordinal');
+      } else {
+        // 3. One or more <ol> lists intersecting selection or containing caret
+        const targetOls: HTMLOListElement[] = [];
+        if (range && !range.collapsed) {
+          editor.querySelectorAll<HTMLOListElement>('ol').forEach((ol) => {
+            try {
+              if (range.intersectsNode(ol)) {
+                targetOls.push(ol);
+              }
+            } catch {}
+          });
+        }
+        if (targetOls.length === 0 && insideOl && editor.contains(insideOl)) {
+          targetOls.push(insideOl);
+        }
+
+        if (targetOls.length > 0) {
+          let nextStart = startNum;
+          targetOls.forEach((ol) => {
+            configureOrderedListElement(ol, effectiveStyle, nextStart, editor);
+            const itemsCount = Array.from(ol.children).filter(
+              (c) => c.tagName === 'LI' && (c as HTMLElement).getAttribute('data-flow-part') !== 'cont'
+            ).length;
+            nextStart += Math.max(1, itemsCount);
+          });
+        } else {
+          // 4. Plain consecutive paragraphs / caret: convert into an ordered list starting at startNum
+          const editorEl = editor;
+          if (document.activeElement !== editorEl) editorEl.focus();
+          restoreSelection();
+          if (!document.queryCommandState('insertOrderedList')) {
+            document.execCommand('insertOrderedList', false, '');
+          }
+          const updatedSel = window.getSelection();
+          const newAnchor = updatedSel?.anchorNode || null;
+          const newEl = newAnchor
+            ? (newAnchor.nodeType === 1 ? (newAnchor as HTMLElement) : newAnchor.parentElement)
+            : null;
+          const newOl = newEl?.closest('ol') as HTMLOListElement | null;
+          if (newOl) {
+            configureOrderedListElement(newOl, effectiveStyle, startNum, editorEl);
+          }
+        }
+        setActiveNumberingStyle(effectiveStyle);
+        setIsOrderedListActive(true);
+      }
+    } catch (err) {
+      console.warn('Numbering start notice:', err);
+    }
+
+    saveCurrentSelection();
+    onUpdateDoc({ contentHtml: getFullDocHtml() });
+    editor.dispatchEvent(new Event('input', { bubbles: true }));
+    dispatchReflow();
+    if (options?.closeDropdown) {
+      numberingStartAtomicPreparedRef.current = false;
+      setActiveDropdown(null);
+    }
+  };
+
+  // Apply custom paragraph numbering styles (decimal, parentheses, comma, arabic-indic, abjad, roman, alpha, legal-ordinal, restart, none)
+  const applyNumberingStyle = (styleId: string) => {
+    numberingStartAtomicPreparedRef.current = false;
+    if (styleId === 'none') {
+      restoreSelection();
+      const editor = (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement)
+        || (document.querySelector('[data-doc-editor="true"]') as HTMLElement)
+        || document.getElementById('word-body-editable');
+      if (editor) editor.focus();
+      restoreSelection();
+      window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
+      try {
         const sel = window.getSelection();
         const node = sel?.anchorNode;
         const el = node?.nodeType === 1 ? (node as HTMLElement) : node?.parentElement;
         const ol = el?.closest('ol');
         if (ol) {
-          ol.setAttribute('start', '1');
-        } else {
-          document.execCommand('insertOrderedList', false, '');
-        }
-      } else if (styleId === 'legal-ordinal') {
-        // Insert or prefix formal Arabic legal ordinal items
-        const ordinals = ['أولاً:', 'ثانياً:', 'ثالثاً:', 'رابعاً:', 'خامساً:', 'سادساً:'];
-        const sel = window.getSelection();
-        if (sel && sel.rangeCount > 0) {
-          let node: Node | null = sel.anchorNode;
-          if (node?.nodeType === Node.TEXT_NODE) node = node.parentElement;
-          const block = (node as HTMLElement)?.closest('p, div, li');
-          if (block && editor?.contains(block)) {
-            const currentText = block.textContent?.trim() || '';
-            const alreadyPrefixed = ordinals.some((o) => currentText.startsWith(o));
-            if (!alreadyPrefixed) {
-              // Count previous legal ordinal siblings
-              let idx = 0;
-              let prev = block.previousElementSibling;
-              while (prev) {
-                const t = prev.textContent?.trim() || '';
-                if (ordinals.some((o) => t.startsWith(o))) idx++;
-                prev = prev.previousElementSibling;
-              }
-              const prefix = ordinals[Math.min(idx, ordinals.length - 1)];
-              block.innerHTML = `<strong style="color:#1e3a8a;">${prefix}</strong> ${block.innerHTML}`;
+          Array.from(ol.children).forEach((child) => {
+            if (child.tagName === 'LI') {
+              (child as HTMLElement).removeAttribute('data-list-marker');
             }
-          } else {
-            const targetDir = docState.direction === 'ltr' ? 'ltr' : 'rtl';
-            document.execCommand('insertHTML', false, `<p dir="${targetDir}" style="direction: ${targetDir}; text-align: ${targetDir === 'rtl' ? 'right' : 'left'};"><strong style="color:#1e3a8a;">أولاً:</strong> </p>`);
-          }
+          });
         }
-        setActiveNumberingStyle('legal-ordinal');
-      } else {
-        if (!document.queryCommandState('insertOrderedList')) {
+        if (document.queryCommandState('insertOrderedList')) {
           document.execCommand('insertOrderedList', false, '');
         }
-        const sel = window.getSelection();
-        const node = sel?.anchorNode;
-        const el = node?.nodeType === 1 ? (node as HTMLElement) : node?.parentElement;
-        const ol = el?.closest('ol') as HTMLOListElement | null;
-        if (ol) {
-          ol.setAttribute('data-numbering-style', styleId);
-          const cssMap: Record<string, string> = {
-            decimal: 'decimal',
-            'decimal-leading-zero': 'decimal-leading-zero',
-            'arabic-indic': 'arabic-indic',
-            'arabic-abjad': 'arabic-indic',
-            'upper-roman': 'upper-roman',
-            'lower-roman': 'lower-roman',
-            'upper-alpha': 'upper-alpha',
-            'lower-alpha': 'lower-alpha',
-          };
-          ol.style.listStyleType = cssMap[styleId] || 'decimal';
-          if (styleId === 'upper-alpha' || styleId === 'lower-alpha' || styleId === 'upper-roman' || styleId === 'lower-roman') {
-            ol.setAttribute('type', styleId === 'upper-alpha' ? 'A' : styleId === 'lower-alpha' ? 'a' : styleId === 'upper-roman' ? 'I' : 'i');
-          } else {
-            ol.setAttribute('type', '1');
-          }
-          normalizeEditorListsDirection(editor || ol, docState.direction || 'rtl', { targetElement: ol });
-        }
-        setActiveNumberingStyle(styleId);
-        setIsOrderedListActive(true);
+        setIsOrderedListActive(false);
+      } catch (err) {
+        console.warn('Numbering remove notice:', err);
       }
-    } catch (err) {
-      console.warn('Numbering style notice:', err);
+      saveCurrentSelection();
+      if (editor) {
+        onUpdateDoc({ contentHtml: getFullDocHtml() });
+        editor.dispatchEvent(new Event('input', { bubbles: true }));
+        dispatchReflow();
+      }
+      setActiveDropdown(null);
+      return;
     }
 
-    saveCurrentSelection();
-    if (editor) {
-      onUpdateDoc({ contentHtml: getFullDocHtml() });
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    if (styleId === 'restart') {
+      applyNumberingStartValue(1, {
+        styleId: activeNumberingStyle && activeNumberingStyle !== 'none' ? activeNumberingStyle : 'decimal',
+        closeDropdown: true,
+        recordAtomic: true,
+      });
+      return;
     }
-    setActiveDropdown(null);
+
+    applyNumberingStartValue(numberingStartNumber, {
+      styleId,
+      closeDropdown: true,
+      recordAtomic: true,
+    });
   };
 
   // Clear all formatting (إزالة التنسيق والتحويل إلى فقرة p عادية)
@@ -5389,24 +5710,32 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         {/* Format Painter */}
         <button
           type="button"
+          onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
           onMouseDown={handleBtnMouseDown}
           onClick={onToggleFormatPainter}
           className={`flex items-center gap-1.5 px-2.5 h-[36px] rounded-lg border text-[11.5px] font-semibold transition cursor-pointer shrink-0 shadow-2xs ${
-            formatPainterActive
+            formatPainterMode === 'locked'
+              ? 'bg-gradient-to-b from-amber-200 via-orange-200 to-amber-300 text-amber-950 border-amber-500 font-bold ring-2 ring-amber-400/50 animate-pulse'
+              : formatPainterMode === 'once'
               ? 'bg-gradient-to-b from-amber-100 via-yellow-100 to-orange-100 text-amber-950 border-amber-400 font-bold'
               : 'bg-[#eef3f9] hover:bg-sky-100/80 border-slate-300/80 text-slate-800'
           }`}
-          title="نسخ التنسيق (Format Painter)"
+          title="نسخ التنسيق: ضغطة واحدة للتطبيق مرة واحدة، أو ضغطة مزدوجة للقفل المستمر حتى ESC (Format Painter)"
         >
           <Paintbrush className="w-4 h-4 text-amber-600 shrink-0" />
           <span>نسخ التنسيق</span>
+          {formatPainterMode === 'locked' && (
+            <span className="px-1 py-0.5 rounded bg-amber-600 text-white font-mono text-[9px] leading-none">مقفول</span>
+          )}
         </button>
-        {formatPainterActive && (
+        {formatPainterMode !== 'off' && (
           <button
             type="button"
+            onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
             onMouseDown={handleBtnMouseDown}
             onClick={onApplyFormatPainter}
-            className="px-2.5 h-[36px] bg-gradient-to-b from-amber-200 to-orange-200 hover:from-amber-300 hover:to-orange-300 text-amber-950 border border-amber-400 rounded-lg text-[11.5px] font-bold shrink-0 cursor-pointer"
+            className="px-2.5 h-[36px] bg-gradient-to-b from-amber-200 to-orange-200 hover:from-amber-300 hover:to-orange-300 text-amber-950 border border-amber-400 rounded-lg text-[11.5px] font-bold shrink-0 cursor-pointer shadow-2xs"
+            title="تطبيق التنسيق المنسوخ على التحديد الحالي"
           >
             تطبيق ✓
           </button>
@@ -7387,34 +7716,111 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   ))}
                 </div>
 
+                {/* Start Numbering At (بداية الترقيم) direct control */}
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                      بداية الترقيم:
+                    </span>
+                    <span
+                      dir={activeNumberingStyle === 'upper-alpha' || activeNumberingStyle === 'lower-alpha' || activeNumberingStyle === 'upper-roman' || activeNumberingStyle === 'lower-roman' ? 'ltr' : 'rtl'}
+                      className="text-[9.5px] font-mono bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 border border-sky-200/80 dark:border-sky-800 px-1.5 py-0.5 rounded font-bold truncate"
+                      title="معاينة التسلسل التصاعدي"
+                    >
+                      {(() => {
+                        const st = activeNumberingStyle && activeNumberingStyle !== 'none' ? activeNumberingStyle : 'decimal';
+                        return `${formatNumberingCounter(numberingStartNumber, st)} ${formatNumberingCounter(numberingStartNumber + 1, st)} ${formatNumberingCounter(numberingStartNumber + 2, st)}`;
+                      })()}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => {
+                        const next = Math.max(1, numberingStartNumber - 1);
+                        applyNumberingStartValue(next, { closeDropdown: false });
+                      }}
+                      className="w-7 h-7 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-sm flex items-center justify-center cursor-pointer transition shrink-0"
+                      title="إنقاص رقم البداية"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={9999}
+                      inputMode="numeric"
+                      value={numberingStartInput}
+                      onMouseDown={(e) => {
+                        saveCurrentSelection();
+                        e.stopPropagation();
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setNumberingStartInput(raw);
+                        const parsed = parseAnyDigitInt(raw);
+                        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 9999) {
+                          applyNumberingStartValue(parsed, { closeDropdown: false });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const parsed = parseAnyDigitInt(numberingStartInput);
+                          const safe = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+                          applyNumberingStartValue(safe, { closeDropdown: true, recordAtomic: true });
+                        }
+                      }}
+                      aria-label="بداية الترقيم"
+                      className="flex-1 min-w-0 h-7 px-2 rounded-lg border border-sky-300 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono font-bold text-xs text-center focus:outline-none focus:ring-2 focus:ring-sky-400"
+                    />
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => {
+                        const next = Math.min(9999, numberingStartNumber + 1);
+                        applyNumberingStartValue(next, { closeDropdown: false });
+                      }}
+                      className="w-7 h-7 rounded-lg border border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-sm flex items-center justify-center cursor-pointer transition shrink-0"
+                      title="زيادة رقم البداية"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={handleBtnMouseDown}
+                      onClick={() => {
+                        const parsed = parseAnyDigitInt(numberingStartInput);
+                        const safe = Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+                        applyNumberingStartValue(safe, { closeDropdown: true, recordAtomic: true });
+                      }}
+                      className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-[10.5px] cursor-pointer transition shrink-0 shadow-xs"
+                      title="تطبيق رقم البداية على القائمة أو الفقرات المحددة"
+                    >
+                      تطبيق
+                    </button>
+                  </div>
+                </div>
+
                 <div className="pt-2 border-t border-slate-200 space-y-1.5">
                   <button
                     type="button"
                     onMouseDown={handleBtnMouseDown}
                     onClick={() => {
-                      try {
-                        const activeEditor = document.querySelector('[data-word-target="body"]:focus') || document.querySelector('[data-word-target="body"]');
-                        const table = activeEditor?.querySelector('table') || document.querySelector('table');
-                        if (table) {
-                          const rows = Array.from(table.querySelectorAll('tr'));
-                          let count = 1;
-                          for (const row of rows) {
-                            const firstCell = row.querySelector('th, td');
-                            if (firstCell) {
-                              if (firstCell.tagName === 'TH' && count === 1) {
-                                count++;
-                                continue;
-                              }
-                              firstCell.textContent = String(count++);
-                            }
-                          }
-                          setActiveDropdown(null);
-                        }
-                      } catch {}
+                      numberingStartAtomicPreparedRef.current = false;
+                      applyNumberingStartValue(numberingStartNumber, {
+                        styleId: activeNumberingStyle && activeNumberingStyle !== 'none' ? activeNumberingStyle : 'decimal',
+                        closeDropdown: true,
+                        recordAtomic: true,
+                        forceTable: true,
+                      });
                     }}
                     className="w-full py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-[11px] shadow-xs transition cursor-pointer text-center"
                   >
-                    🔢 ترقيم تلقائي لصفوف الجدول المدرج
+                    🔢 ترقيم تلقائي لصفوف الجدول من {numberingStartNumber}
                   </button>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -9164,6 +9570,7 @@ export const WordHomeTab = React.memo(WordHomeTabComponent, (prev, next) => {
     prev.undoCount !== next.undoCount ||
     prev.redoCount !== next.redoCount ||
     prev.formatPainterActive !== next.formatPainterActive ||
+    prev.formatPainterMode !== next.formatPainterMode ||
     prev.customStyles !== next.customStyles ||
     prev.extraRow2 !== next.extraRow2
   ) {

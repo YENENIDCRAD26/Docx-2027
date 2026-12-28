@@ -6,6 +6,11 @@ import {
   reassembleSplitArabicWords,
   normalizeBracketsPunctuationAndParagraphs,
 } from './pdfArabicNormalizer';
+import { MANUAL_PAGE_BREAK_HTML } from './paperDimensions';
+import {
+  normalizeImportedWordHtml,
+  normalizeEditorListsDirection,
+} from './wordHtmlNormalizer';
 
 /**
  * High-precision PDF text & structure extractor tuned for Arabic (RTL), Presentation Forms,
@@ -62,6 +67,131 @@ export interface PdfTextQualityAssessment {
   score: number;
 }
 
+export type PdfErrorKind =
+  | 'timeout_504'
+  | 'rate_limit_429'
+  | 'scanned_no_text'
+  | 'ai_unconfigured'
+  | 'corrupted_binary'
+  | 'network'
+  | 'other';
+
+export interface PdfContentValidationResult {
+  isValid: boolean;
+  reason: string;
+  isBinaryOrHeader: boolean;
+  isMojibake: boolean;
+}
+
+const RAW_PDF_HEADER_REGEX = /%PDF-\d\.\d|%%EOF|\bstartxref\b|\bxref\s+\d+\s+\d+\b|\b\d+\s+\d+\s+obj\b|\bendobj\b|\bendstream\b|\/(?:FlateDecode|DCTDecode|ASCII85Decode|LZWDecode|RunLengthDecode|JBIG2Decode|JPXDecode|CIDFontType[02]?|FontDescriptor|ToUnicode|XObject|ExtGState|MediaBox|CropBox|Outlines)\b/;
+const RAW_PDF_SECONDARY_TOKEN_REGEX = /\/(?:Type\s*\/(?:Page|Pages|Catalog|Font|XObject)|Subtype\s*\/(?:Image|Type0|CIDFontType2|TrueType)|Root\s+\d+\s+\d+\s+R|Catalog|Resources|Contents|Parent)\b|\b\d+\s+\d+\s+R\b|<<[\s\S]{0,160}\/Type\s*\//g;
+const BINARY_CONTROL_CHAR_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const UTF8_LATIN1_ARABIC_MOJIBAKE_REGEX = /(?:[\u00D8\u00D9][\u0080-\u00BF\u20AC\u201A\u0192\u201E\u2026\u2020\u2021\u02C6\u2030\u0160\u2039\u0152\u017D\u2018\u2019\u201C\u201D\u2022\u2013\u2014\u02DC\u2122\u0161\u203A\u0153\u017E\u0178])/g;
+const UTF8_LATIN1_GENERAL_MOJIBAKE_REGEX = /(?:Ã[\u0080-\u00BF]|Â[\u0080-\u00BF]|Ð[\u0080-\u00BF]|Ñ[\u0080-\u00BF]|â€[\u0098-\u009F\u2122\u02DC\u201D\u201C])/g;
+
+/**
+ * Validates extracted PDF HTML or plain text before it enters WordEditor state, word counters,
+ * undo/redo history, or syncLinkedDocumentFlow. Rejects raw binary streams, broken PDF headers,
+ * replacement characters, and Latin-1 / CMap Mojibake.
+ */
+export function validateExtractedPdfContent(inputHtmlOrText: string): PdfContentValidationResult {
+  if (!inputHtmlOrText || typeof inputHtmlOrText !== 'string') {
+    return { isValid: true, reason: '', isBinaryOrHeader: false, isMojibake: false };
+  }
+
+  // Exclude safe embedded data-URI payloads (images) before scanning raw markup/text
+  const withoutDataUris = inputHtmlOrText.replace(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=\s]+/gi, ' ');
+
+  if (BINARY_CONTROL_CHAR_REGEX.test(withoutDataUris)) {
+    return {
+      isValid: false,
+      reason: 'تم رصد محارف تحكم أو بيانات ثنائية غير نصية في مخرجات PDF',
+      isBinaryOrHeader: true,
+      isMojibake: false,
+    };
+  }
+
+  // Check raw string BEFORE stripping HTML tags so PDF dictionaries like <</Type /Catalog>> are not masked
+  if (/%PDF-\d\.\d|%%EOF|\bstartxref\b|\bxref\s+\d+\s+\d+\b|\bendobj\b|\bendstream\b|\/FlateDecode\b|\/CIDFontType[02]?\b|\/ToUnicode\b|\/FontDescriptor\b|þÿ/.test(withoutDataUris)) {
+    return {
+      isValid: false,
+      reason: 'تم رصد ترويسات أو كائنات PDF خام مكسورة في النص المستخرج',
+      isBinaryOrHeader: true,
+      isMojibake: false,
+    };
+  }
+
+  // Strip ONLY legitimate HTML element tags (not arbitrary <...> brackets or PDF dictionaries)
+  const plainText = withoutDataUris
+    .replace(/<\/?(?:p|div|span|strong|em|b|i|u|s|sub|sup|h[1-6]|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|blockquote|pre|a|br|hr|img|svg|path|g|rect|circle)\b[^>]*>/gi, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!plainText) {
+    return { isValid: true, reason: '', isBinaryOrHeader: false, isMojibake: false };
+  }
+
+  const primaryPdfMatch = RAW_PDF_HEADER_REGEX.test(plainText);
+  const secondaryPdfHits = plainText.match(RAW_PDF_SECONDARY_TOKEN_REGEX)?.length || 0;
+  if (primaryPdfMatch || secondaryPdfHits >= 2) {
+    return {
+      isValid: false,
+      reason: 'تم رصد ترويسات أو وسوم بنية PDF خام بدلاً من النص المقروء',
+      isBinaryOrHeader: true,
+      isMojibake: false,
+    };
+  }
+
+  const replacementHits = (plainText.match(/\uFFFD/g) || []).length;
+  const puaHits = (plainText.match(/[\uE000-\uF8FF]/g) || []).length;
+  if (replacementHits >= 2 || puaHits >= 3) {
+    return {
+      isValid: false,
+      reason: 'رموز ترميز تالفة أو خطوط غير قابلة لفك التشفير في PDF',
+      isBinaryOrHeader: false,
+      isMojibake: true,
+    };
+  }
+
+  const arabicMojibakeHits = (plainText.match(UTF8_LATIN1_ARABIC_MOJIBAKE_REGEX) || []).length;
+  const generalMojibakeHits = (plainText.match(UTF8_LATIN1_GENERAL_MOJIBAKE_REGEX) || []).length;
+  if (arabicMojibakeHits >= 3 || generalMojibakeHits >= 3) {
+    return {
+      isValid: false,
+      reason: 'تم رصد نص مشوّه بترميز خاطئ (Mojibake / Latin-1)',
+      isBinaryOrHeader: false,
+      isMojibake: true,
+    };
+  }
+
+  const nonWs = plainText.replace(/\s+/g, '');
+  if (nonWs.length >= 16) {
+    const latin1ExtCount = (nonWs.match(/[\u0080-\u00FF\u2500-\u257F\uFFFD]/g) || []).length;
+    const arabicCount = (nonWs.match(/[\u0600-\u06FF]/g) || []).length;
+    if (latin1ExtCount >= 6 && latin1ExtCount / nonWs.length >= 0.22 && arabicCount / nonWs.length < 0.25) {
+      return {
+        isValid: false,
+        reason: 'نسبة مرتفعة من الرموز اللاتينية المشوّهة (Mojibake)',
+        isBinaryOrHeader: false,
+        isMojibake: true,
+      };
+    }
+
+    const weirdSymbolCount = (nonWs.match(/[^\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFA-Za-z0-9\u0660-\u0669.,،؛:!؟?\-—–/\\()\[\]{}«»"'@#$%&*+=_]/g) || []).length;
+    if (weirdSymbolCount >= 8 && weirdSymbolCount / nonWs.length >= 0.28) {
+      return {
+        isValid: false,
+        reason: 'نسبة مرتفعة من الرموز غير المفهومة أو البيانات الثنائية',
+        isBinaryOrHeader: true,
+        isMojibake: true,
+      };
+    }
+  }
+
+  return { isValid: true, reason: '', isBinaryOrHeader: false, isMojibake: false };
+}
+
 export interface PdfRecoverySession {
   id: string;
   title: string;
@@ -71,9 +201,14 @@ export interface PdfRecoverySession {
   scannedPageNumbers: number[];
   pendingPageNumbers: number[];
   completedPageNumbers: number[];
+  failedPageNumbers: number[];
   cleanPageCount: number;
   isProcessing: boolean;
+  currentProcessingPage: number | null;
   lastError: string | null;
+  lastErrorCode: number | null;
+  hasTimeoutError: boolean;
+  errorKind: PdfErrorKind | null;
 }
 
 export interface RichPdfImportResult {
@@ -82,8 +217,12 @@ export interface RichPdfImportResult {
   cleanPagesCount: number;
   recoveredPagesCount: number;
   pendingOcrPagesCount: number;
+  failedPageNumbers?: number[];
   sessionId: string | null;
   ocrError: string | null;
+  lastErrorCode?: number | null;
+  hasTimeoutError?: boolean;
+  errorKind?: PdfErrorKind | null;
   extractedMetadata?: Partial<WordDocumentState>;
 }
 
@@ -1452,6 +1591,14 @@ export function assessPdfPageTextQuality(
   let penalty = 0;
   const reasons: string[] = [];
 
+  // 0. Guard against binary bytes, raw PDF structure headers, and Latin-1 / CMap Mojibake
+  const guardJoined = validateExtractedPdfContent(joined);
+  const guardRaw = validateExtractedPdfContent(rawCombined);
+  if (!guardJoined.isValid || !guardRaw.isValid) {
+    penalty += 85;
+    reasons.push(guardJoined.reason || guardRaw.reason || 'رموز مشفّرة أو ترويسات PDF تالفة');
+  }
+
   // 1. Replacement characters or unmapped PUA symbols
   if (/\uFFFD|[\uE000-\uF8FF]/.test(joined) || /\uFFFD/.test(rawCombined)) {
     penalty += 45;
@@ -2084,9 +2231,9 @@ export function buildEditableHtmlFromPdfLines(
   return htmlBlocks.join('');
 }
 
-async function renderPdfPageToJpeg(page: any, maxWidthPx = 1400): Promise<{ dataUrl: string; base64: string }> {
+async function renderPdfPageToJpeg(page: any, maxWidthPx = 1550, quality = 0.9): Promise<{ dataUrl: string; base64: string }> {
   const baseViewport = page.getViewport({ scale: 1 });
-  const targetScale = baseViewport.width > 0 ? Math.min(1.85, Math.max(1.25, maxWidthPx / baseViewport.width)) : 1.5;
+  const targetScale = baseViewport.width > 0 ? Math.min(2.2, Math.max(1.35, maxWidthPx / baseViewport.width)) : 1.75;
   const hiViewport = page.getViewport({ scale: targetScale });
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(hiViewport.width);
@@ -2098,9 +2245,144 @@ async function renderPdfPageToJpeg(page: any, maxWidthPx = 1400): Promise<{ data
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: ctx, viewport: hiViewport }).promise;
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
   const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+  canvas.width = 0;
+  canvas.height = 0;
   return { dataUrl, base64 };
+}
+
+function stripExportedPdfFooterPills(html: string): string {
+  if (!html) return '';
+  return html
+    .replace(/<(?:p|div|span)\b[^>]*>\s*(?:صفحة|الصفحة|Page)\s*[\d\u0660-\u0669]+\s*(?:من|of|\/)\s*[\d\u0660-\u0669]+\s*<\/(?:p|div|span)>/gi, '')
+    .trim();
+}
+
+const DUPLICATE_LEADING_NUMBER_RE = /^([\d\u0660-\u0669]{1,3}\s*[\-\.،\)\/])\s*\1\s*/;
+const OL_MANUAL_NUMBER_PREFIX_RE = /^[\d\u0660-\u0669]{1,3}\s*[\-\.،\)]\s+/;
+
+/**
+ * Converts clean extracted PDF HTML into structured, directly editable WordEditor blocks
+ * (headings, paragraphs, RTL ordered/unordered lists, tables) without nested wrapper bloat,
+ * duplicate leading item numbers, binary/Mojibake payloads, or automatic fallback images.
+ */
+export function normalizeExtractedPdfToEditableHtml(
+  rawHtml: string,
+  options?: { allowManualFallbackImages?: boolean }
+): string {
+  if (!rawHtml || !rawHtml.trim()) return '';
+  const initialGuard = validateExtractedPdfContent(rawHtml);
+  if (!initialGuard.isValid) return '';
+
+  let working = stripExportedPdfFooterPills(rawHtml);
+  if (!options?.allowManualFallbackImages) {
+    working = working.replace(
+      /<div\b[^>]*data-pdf-fallback-page=["']?\d+["']?[^>]*>[\s\S]*?<\/div>/gi,
+      ''
+    );
+  }
+  if (!working.trim()) return '';
+
+  working = normalizeImportedWordHtml(working);
+  if (!working.trim()) return '';
+
+  if (typeof DOMParser === 'undefined') {
+    const fallbackGuard = validateExtractedPdfContent(working);
+    return fallbackGuard.isValid ? working : '';
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(`<div>${working}</div>`, 'text/html');
+    const root = doc.body.firstElementChild as HTMLElement | null;
+    if (!root) return '';
+
+    // Remove empty/nested unstyled span wrappers to keep inline editing crisp
+    for (let pass = 0; pass < 3; pass++) {
+      let changed = false;
+      root.querySelectorAll('span').forEach((span) => {
+        if (!span.parentNode) return;
+        const hasMeaningfulAttr = Array.from(span.attributes).some(
+          (a) => a.name !== 'dir' || (a.value !== 'rtl' && a.value !== 'auto')
+        );
+        const isEmptyText =
+          !span.textContent?.trim() && !span.querySelector('img, svg, br');
+        if (isEmptyText) {
+          span.remove();
+          changed = true;
+        } else if (!hasMeaningfulAttr) {
+          while (span.firstChild) {
+            span.parentNode.insertBefore(span.firstChild, span);
+          }
+          span.remove();
+          changed = true;
+        }
+      });
+      if (!changed) break;
+    }
+
+    // Collapse accidentally duplicated leading item numbers and strip manual prefixes inside <ol><li>
+    root.querySelectorAll<HTMLElement>('p, li').forEach((block) => {
+      if (block.querySelector('table, img, svg, [data-word-shape]')) return;
+      const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT, null);
+      let firstText: Text | null = null;
+      let node: Text | null;
+      while ((node = walker.nextNode() as Text | null)) {
+        if ((node.nodeValue || '').trim().length > 0) {
+          firstText = node;
+          break;
+        }
+      }
+      if (!firstText || !firstText.nodeValue) return;
+      let updated = firstText.nodeValue.replace(DUPLICATE_LEADING_NUMBER_RE, '$1 ');
+      if (block.tagName === 'LI' && block.parentElement?.tagName === 'OL') {
+        updated = updated.replace(OL_MANUAL_NUMBER_PREFIX_RE, '');
+      }
+      if (updated !== firstText.nodeValue) {
+        firstText.nodeValue = updated;
+      }
+    });
+
+    // Ensure top-level leaf <div> blocks (not manual breaks/shapes/images/fallback pages) become editable <p>
+    Array.from(root.children).forEach((child) => {
+      if (!(child instanceof HTMLElement)) return;
+      if (
+        child.tagName === 'DIV' &&
+        !child.hasAttribute('data-manual') &&
+        !child.hasAttribute('data-page-break') &&
+        !child.hasAttribute('data-pdf-fallback-page') &&
+        !child.hasAttribute('data-newspaper-columns') &&
+        !child.hasAttribute('data-word-shape') &&
+        !child.hasAttribute('data-editor-shape') &&
+        !child.hasAttribute('data-word-image-wrapper') &&
+        !child.querySelector('p, h1, h2, h3, h4, h5, h6, ol, ul, table, div')
+      ) {
+        const p = doc.createElement('p');
+        const dirAttr = child.getAttribute('dir') || 'rtl';
+        p.setAttribute('dir', dirAttr === 'ltr' ? 'ltr' : 'rtl');
+        if (child.getAttribute('style')) {
+          p.setAttribute('style', child.getAttribute('style') || '');
+        }
+        const pdfPage = child.getAttribute('data-pdf-page');
+        if (pdfPage) p.setAttribute('data-pdf-page', pdfPage);
+        const ocrPage = child.getAttribute('data-pdf-ocr-page');
+        if (ocrPage) p.setAttribute('data-pdf-ocr-page', ocrPage);
+        while (child.firstChild) p.appendChild(child.firstChild);
+        child.replaceWith(p);
+      }
+    });
+
+    normalizeEditorListsDirection(root, 'rtl');
+
+    const cleaned = root.innerHTML.trim();
+    if (!cleaned) return '';
+    const finalGuard = validateExtractedPdfContent(cleaned);
+    return finalGuard.isValid ? cleaned : '';
+  } catch {
+    const fallbackGuard = validateExtractedPdfContent(working);
+    return fallbackGuard.isValid ? working : '';
+  }
 }
 
 async function checkServerAiAvailability(): Promise<boolean> {
@@ -2142,18 +2424,99 @@ async function checkServerAiAvailability(): Promise<boolean> {
   }
 }
 
-async function requestBatchPdfOcr(
-  batch: Array<{ pageNumber: number; imageBase64: string; mimeType: string }>
-): Promise<Map<number, string>> {
-  const resp = await fetch('/api/pdf-ocr', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ pages: batch }),
-  });
+export class PdfOcrRequestError extends Error {
+  statusCode: number;
+  isTimeout: boolean;
+  constructor(message: string, statusCode = 500, isTimeout = false) {
+    super(message);
+    this.name = 'PdfOcrRequestError';
+    this.statusCode = statusCode;
+    this.isTimeout = isTimeout;
+  }
+}
 
-  const payload = await resp.json().catch(() => ({}));
+export function classifyPdfOcrError(
+  errorCode?: number | null,
+  errorMsg?: string | null,
+  isTimeoutFlag = false
+): PdfErrorKind {
+  const msg = String(errorMsg || '');
+  if (errorCode === 429 || /429|RESOURCE_EXHAUSTED|rate limit|quota|تجاوز حد الطلبات/i.test(msg)) {
+    return 'rate_limit_429';
+  }
+  if (isTimeoutFlag || errorCode === 504 || errorCode === 408 || /504|408|timeout|abort|مهلة/i.test(msg)) {
+    return 'timeout_504';
+  }
+  if (errorCode === 503 && /GEMINI_API_KEY|Settings > Secrets|غير مهيأ/i.test(msg)) {
+    return 'ai_unconfigured';
+  }
+  if (errorCode === 0 || /failed to fetch|networkerror|تعذر الاتصال بخادم/i.test(msg)) {
+    return 'network';
+  }
+  if (/ممسوح ضوئياً|بلا طبقة نصية|لا يحتوي على طبقة نصية|Scanned/i.test(msg)) {
+    return 'scanned_no_text';
+  }
+  if (/ثنائية|ترويسات|مشفّرة|Mojibake|رموز ترميز/i.test(msg)) {
+    return 'corrupted_binary';
+  }
+  return 'other';
+}
+
+const delayMs = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+async function requestBatchPdfOcr(
+  batch: Array<{ pageNumber: number; imageBase64: string; mimeType: string }>,
+  timeoutMs = 55_000
+): Promise<Map<number, string>> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  let resp: Response;
+  try {
+    resp = await fetch('/api/pdf-ocr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pages: batch }),
+      signal: controller?.signal,
+    });
+  } catch (err: any) {
+    if (timer !== null) window.clearTimeout(timer);
+    if (err?.name === 'AbortError' || controller?.signal.aborted) {
+      throw new PdfOcrRequestError(
+        'انتهت مهلة الاتصال أثناء استخراج الصفحة الحالية (504). جرّب «استخراج الصفحة الحالية فقط» أو تقسيم الملف.',
+        504,
+        true
+      );
+    }
+    throw new PdfOcrRequestError(
+      err?.message || 'تعذر الاتصال بخادم استخراج نص PDF.',
+      0,
+      false
+    );
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+  }
+
+  const rawText = await resp.text().catch(() => '');
+  let payload: any = {};
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText);
+    } catch {
+      payload = {};
+    }
+  }
+
   if (!resp.ok) {
-    throw new Error(payload?.error || `فشل استخراج نص PDF (${resp.status})`);
+    const isTimeoutStatus = resp.status === 504 || resp.status === 408;
+    const msg =
+      payload?.error ||
+      (isTimeoutStatus
+        ? `انتهت مهلة قراءة الصفحة الحالية (${resp.status}). جرّب «استخراج الصفحة الحالية فقط» أو تقسيم الملف.`
+        : resp.status === 429
+        ? 'تم تجاوز حد الطلبات المؤقت لواجهة Gemini API (429). انتظر انتهاء فترة التهدئة أو راجع Settings > Secrets.'
+        : `فشل استخراج نص PDF (${resp.status})`);
+    throw new PdfOcrRequestError(msg, resp.status, isTimeoutStatus);
   }
 
   const resultMap = new Map<number, string>();
@@ -2168,9 +2531,51 @@ async function requestBatchPdfOcr(
   return resultMap;
 }
 
+/**
+ * Per-page OCR request with bounded exponential backoff (900ms -> 1800ms) for transient
+ * 502/503/network errors only. Immediately short-circuits on 504 (timeout), 429 (rate limit),
+ * or missing API key so we never hammer the server or delay error feedback.
+ */
+async function requestSinglePageOcrWithBackoff(
+  pagePayload: { pageNumber: number; imageBase64: string; mimeType: string },
+  timeoutMs = 55_000,
+  shouldAbort?: () => boolean
+): Promise<Map<number, string>> {
+  const maxAttempts = 2;
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (shouldAbort?.()) {
+      throw new PdfOcrRequestError('تم إيقاف العملية من قِبَل المستخدم.', 499, false);
+    }
+    try {
+      return await requestBatchPdfOcr([pagePayload], timeoutMs);
+    } catch (err: any) {
+      lastErr = err;
+      const code = err instanceof PdfOcrRequestError ? err.statusCode : (err?.statusCode || err?.status || null);
+      const isTimeout = err instanceof PdfOcrRequestError ? err.isTimeout : false;
+      const kind = classifyPdfOcrError(code, err?.message, isTimeout);
+
+      // Never retry 504, 429, or unconfigured API key — stop immediately!
+      if (kind === 'timeout_504' || kind === 'rate_limit_429' || kind === 'ai_unconfigured') {
+        throw err;
+      }
+
+      const isTransient = code === 502 || code === 503 || kind === 'network';
+      if (isTransient && attempt < maxAttempts - 1 && !shouldAbort?.()) {
+        const backoffMs = 900 * Math.pow(2, attempt); // 900ms, then 1800ms
+        await delayMs(backoffMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr;
+}
+
 class PdfImportSessionManager {
   private sessions = new Map<string, PdfRecoverySession>();
   private listeners = new Set<() => void>();
+  private activeAbortFlags = new Map<string, boolean>();
 
   public subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
@@ -2192,15 +2597,50 @@ class PdfImportSessionManager {
     return this.sessions.get(sessionId) || null;
   }
 
-  public createSession(data: Omit<PdfRecoverySession, 'id' | 'isProcessing'>): PdfRecoverySession {
+  public stopSession(sessionId: string): void {
+    this.activeAbortFlags.set(sessionId, true);
+    const session = this.sessions.get(sessionId);
+    if (session && session.isProcessing) {
+      session.currentProcessingPage = null;
+      this.notify();
+    }
+  }
+
+  public createSession(
+    data: Omit<
+      PdfRecoverySession,
+      'id' | 'isProcessing' | 'currentProcessingPage' | 'failedPageNumbers' | 'lastErrorCode' | 'hasTimeoutError' | 'errorKind'
+    > & {
+      failedPageNumbers?: number[];
+      lastErrorCode?: number | null;
+      hasTimeoutError?: boolean;
+      errorKind?: PdfErrorKind | null;
+    }
+  ): PdfRecoverySession {
     // Keep only the latest 3 sessions to prevent excessive memory retention on mobile
     if (this.sessions.size >= 3) {
       const oldestKey = this.sessions.keys().next().value;
-      if (oldestKey) this.sessions.delete(oldestKey);
+      if (oldestKey) {
+        this.sessions.delete(oldestKey);
+        this.activeAbortFlags.delete(oldestKey);
+      }
     }
     const id = `pdf_rec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const inferredKind: PdfErrorKind | null =
+      data.errorKind !== undefined
+        ? data.errorKind
+        : data.lastError || data.hasTimeoutError || data.lastErrorCode
+        ? classifyPdfOcrError(data.lastErrorCode, data.lastError, data.hasTimeoutError)
+        : data.scannedPageNumbers.length > 0 && data.cleanPageCount === 0 && data.completedPageNumbers.length === 0
+        ? 'scanned_no_text'
+        : null;
     const session: PdfRecoverySession = {
       ...data,
+      failedPageNumbers: data.failedPageNumbers ? [...data.failedPageNumbers] : [],
+      lastErrorCode: data.lastErrorCode ?? null,
+      hasTimeoutError: Boolean(data.hasTimeoutError),
+      errorKind: inferredKind,
+      currentProcessingPage: null,
       id,
       isProcessing: false,
     };
@@ -2210,94 +2650,218 @@ class PdfImportSessionManager {
   }
 
   public dismissSession(sessionId: string): void {
+    this.activeAbortFlags.set(sessionId, true);
     this.sessions.delete(sessionId);
+    this.activeAbortFlags.delete(sessionId);
     this.notify();
+  }
+
+  public resetForFullRetry(sessionId: string): PdfRecoverySession | null {
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    const allTargetPages =
+      session.scannedPageNumbers.length > 0 || session.corruptedPageNumbers.length > 0
+        ? Array.from(new Set([...session.scannedPageNumbers, ...session.corruptedPageNumbers])).sort((a, b) => a - b)
+        : Array.from({ length: session.totalPages }, (_, i) => i + 1);
+    session.pendingPageNumbers = allTargetPages;
+    session.completedPageNumbers = [];
+    session.failedPageNumbers = [];
+    session.lastError = null;
+    session.lastErrorCode = null;
+    session.hasTimeoutError = false;
+    session.errorKind = null;
+    session.currentProcessingPage = null;
+    this.activeAbortFlags.set(sessionId, false);
+    this.notify();
+    return session;
   }
 
   public async processNextOcrBatch(
     sessionId: string,
-    count = 6
-  ): Promise<{ html: string; processedCount: number; error: string | null }> {
+    count = 6,
+    options?: {
+      targetPageNumber?: number;
+      onPageDone?: (pageResult: { pageNumber: number; html: string }) => void;
+    }
+  ): Promise<{
+    html: string;
+    pageResults: Array<{ pageNumber: number; html: string }>;
+    processedCount: number;
+    error: string | null;
+    errorCode: number | null;
+    hasTimeoutError: boolean;
+  }> {
     const session = this.sessions.get(sessionId);
-    if (!session || session.pendingPageNumbers.length === 0) {
-      return { html: '', processedCount: 0, error: null };
+    const hasExplicitTarget =
+      typeof options?.targetPageNumber === 'number' &&
+      options.targetPageNumber >= 1 &&
+      Boolean(session && options.targetPageNumber <= session.totalPages);
+    if (!session || (!hasExplicitTarget && session.pendingPageNumbers.length === 0)) {
+      return {
+        html: '',
+        pageResults: [],
+        processedCount: 0,
+        error: null,
+        errorCode: null,
+        hasTimeoutError: false,
+      };
     }
 
+    this.activeAbortFlags.set(sessionId, false);
     session.isProcessing = true;
     session.lastError = null;
+    session.lastErrorCode = null;
+    session.hasTimeoutError = false;
+    session.errorKind = null;
+    const targetPages = hasExplicitTarget
+      ? [Math.floor(options!.targetPageNumber!)]
+      : session.pendingPageNumbers.slice(0, count);
+    session.currentProcessingPage = targetPages[0] ?? null;
     this.notify();
 
-    const targetPages = session.pendingPageNumbers.slice(0, count);
     const collectedHtml: string[] = [];
+    const pageResults: Array<{ pageNumber: number; html: string }> = [];
     const succeededPages: number[] = [];
+    const failedPages: number[] = [];
     let batchError: string | null = null;
+    let errorCode: number | null = null;
+    let hasTimeoutError = false;
     let pdfDoc: any = null;
 
     try {
       const aiAvailable = await checkServerAiAvailability();
       if (!aiAvailable) {
-        batchError = 'مفتاح Gemini API غير مهيأ في الخادم لقراءة صفحات PDF بالذكاء الاصطناعي. أضف GEMINI_API_KEY من Settings > Secrets، أو استخدم زر عرض الصفحات كصور.';
+        batchError = 'مفتاح Gemini API غير مهيأ في الخادم لقراءة صفحات PDF بالذكاء الاصطناعي. أضف GEMINI_API_KEY من Settings > Secrets.';
+        errorCode = 503;
         session.lastError = batchError;
-        return { html: '', processedCount: 0, error: batchError };
+        session.lastErrorCode = 503;
+        session.errorKind = 'ai_unconfigured';
+        return {
+          html: '',
+          pageResults: [],
+          processedCount: 0,
+          error: batchError,
+          errorCode,
+          hasTimeoutError: false,
+        };
       }
 
       const loadingTask = pdfjsLib.getDocument({ data: session.rawBytes.slice() } as any);
       pdfDoc = await loadingTask.promise;
 
-      for (let i = 0; i < targetPages.length; i += 3) {
-        const subPages = targetPages.slice(i, i + 3);
-        const ocrInput: Array<{ pageNumber: number; imageBase64: string; mimeType: string }> = [];
+      // Process strictly 1 page per request with explicit timeout + bounded backoff for transient errors
+      for (const pNum of targetPages) {
+        if (this.activeAbortFlags.get(sessionId)) {
+          break;
+        }
+        session.currentProcessingPage = pNum;
+        this.notify();
 
-        for (const pNum of subPages) {
-          const page = await pdfDoc.getPage(pNum);
-          const rendered = await renderPdfPageToJpeg(page, 1400);
-          ocrInput.push({
+        const page = await pdfDoc.getPage(pNum);
+        const rendered = await renderPdfPageToJpeg(page, 1100, 0.75);
+        if (typeof page.cleanup === 'function') page.cleanup();
+
+        const ocrMap = await requestSinglePageOcrWithBackoff(
+          {
             pageNumber: pNum,
             imageBase64: rendered.base64,
             mimeType: 'image/jpeg',
-          });
-          if (typeof page.cleanup === 'function') page.cleanup();
-        }
+          },
+          55_000,
+          () => Boolean(this.activeAbortFlags.get(sessionId))
+        );
 
-        const ocrMap = await requestBatchPdfOcr(ocrInput);
-        for (const pNum of subPages) {
-          const pageHtml = ocrMap.get(pNum);
-          if (pageHtml) {
+        const rawPageHtml = ocrMap.get(pNum);
+        if (rawPageHtml) {
+          const pageHtml = normalizeExtractedPdfToEditableHtml(rawPageHtml);
+          const guard = pageHtml ? validateExtractedPdfContent(pageHtml) : null;
+          if (pageHtml && guard?.isValid) {
+            const pageResult = { pageNumber: pNum, html: pageHtml };
             collectedHtml.push(pageHtml);
+            pageResults.push(pageResult);
             succeededPages.push(pNum);
+            // Commit progress immediately so UI advances 1/7 -> 2/7 -> ... and saves before any later failure
+            session.completedPageNumbers = Array.from(new Set([...session.completedPageNumbers, pNum])).sort((a, b) => a - b);
+            session.pendingPageNumbers = session.pendingPageNumbers.filter((p) => p !== pNum);
+            session.failedPageNumbers = session.failedPageNumbers.filter((p) => p !== pNum);
+            session.errorKind = null;
+            options?.onPageDone?.(pageResult);
+            this.notify();
+          } else {
+            failedPages.push(pNum);
+            if (guard && !guard.isValid) {
+              batchError = `تم رفض مخرجات تالفة أو رموز ثنائية في الصفحة ${pNum}: ${guard.reason}`;
+              session.lastError = batchError;
+              session.errorKind = 'corrupted_binary';
+            }
           }
+        } else {
+          failedPages.push(pNum);
         }
       }
     } catch (err: any) {
-      batchError = err?.message || 'تعذر قراءة الدفعة الحالية من PDF عبر الذكاء الاصطناعي.';
+      const code = err instanceof PdfOcrRequestError ? err.statusCode : (err?.statusCode || err?.status || null);
+      if (code === 499) {
+        // User-initiated stop — do not flag as an error
+        return {
+          html: collectedHtml.join(''),
+          pageResults,
+          processedCount: succeededPages.length,
+          error: null,
+          errorCode: null,
+          hasTimeoutError: false,
+        };
+      }
+      const isTimeoutFlag = err instanceof PdfOcrRequestError ? err.isTimeout : false;
+      const errKind = classifyPdfOcrError(code, err?.message, isTimeoutFlag);
+      const isTimeout = errKind === 'timeout_504';
+
+      errorCode = code || (isTimeout ? 504 : errKind === 'rate_limit_429' ? 429 : null);
+      hasTimeoutError = isTimeout;
+      batchError =
+        err?.message ||
+        (isTimeout
+          ? 'انتهت مهلة قراءة الصفحة الحالية (504). جرّب «استخراج الصفحة الحالية فقط» أو تقسيم الملف.'
+          : errKind === 'rate_limit_429'
+          ? 'تم تجاوز حد الطلبات المؤقت لواجهة Gemini API (429). انتظر انتهاء فترة التهدئة أو راجع Settings > Secrets.'
+          : 'تعذر قراءة الصفحة الحالية من PDF عبر الذكاء الاصطناعي.');
+
+      if (session.currentProcessingPage !== null) {
+        failedPages.push(session.currentProcessingPage);
+      }
       session.lastError = batchError;
+      session.lastErrorCode = errorCode;
+      session.hasTimeoutError = hasTimeoutError;
+      session.errorKind = errKind;
     } finally {
       if (pdfDoc && typeof pdfDoc.destroy === 'function') {
         await pdfDoc.destroy().catch(() => {});
       }
-      if (succeededPages.length > 0) {
-        const doneSet = new Set(succeededPages);
-        session.completedPageNumbers = [...session.completedPageNumbers, ...succeededPages];
-        session.pendingPageNumbers = session.pendingPageNumbers.filter((p) => !doneSet.has(p));
+      if (failedPages.length > 0) {
+        session.failedPageNumbers = Array.from(new Set([...session.failedPageNumbers, ...failedPages])).sort((a, b) => a - b);
       }
+      session.currentProcessingPage = null;
       session.isProcessing = false;
       this.notify();
     }
 
     return {
       html: collectedHtml.join(''),
+      pageResults,
       processedCount: succeededPages.length,
       error: batchError,
+      errorCode,
+      hasTimeoutError,
     };
   }
 
   public async renderRemainingBatchAsImages(
     sessionId: string,
     count = 10
-  ): Promise<{ html: string; processedCount: number; error: string | null }> {
+  ): Promise<{ html: string; pageResults: Array<{ pageNumber: number; html: string }>; processedCount: number; error: string | null }> {
     const session = this.sessions.get(sessionId);
     if (!session || session.pendingPageNumbers.length === 0) {
-      return { html: '', processedCount: 0, error: null };
+      return { html: '', pageResults: [], processedCount: 0, error: null };
     }
 
     session.isProcessing = true;
@@ -2306,6 +2870,7 @@ class PdfImportSessionManager {
 
     const targetPages = session.pendingPageNumbers.slice(0, count);
     const imgBlocks: string[] = [];
+    const pageResults: Array<{ pageNumber: number; html: string }> = [];
     const renderedPages: number[] = [];
     let renderError: string | null = null;
     let pdfDoc: any = null;
@@ -2316,10 +2881,10 @@ class PdfImportSessionManager {
 
       for (const pNum of targetPages) {
         const page = await pdfDoc.getPage(pNum);
-        const rendered = await renderPdfPageToJpeg(page, 1300);
-        imgBlocks.push(
-          `<p dir="rtl" style="text-align: center;"><img src="${rendered.dataUrl}" alt="صفحة PDF ${pNum}" style="max-width: 100%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px;" /></p>`
-        );
+        const rendered = await renderPdfPageToJpeg(page, 1300, 0.86);
+        const block = `<div data-pdf-fallback-page="${pNum}" style="text-align: center; margin: 6pt 0;"><img src="${rendered.dataUrl}" alt="صفحة PDF ${pNum}" style="max-width: 100%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px;" /></div>`;
+        imgBlocks.push(block);
+        pageResults.push({ pageNumber: pNum, html: block });
         renderedPages.push(pNum);
         if (typeof page.cleanup === 'function') page.cleanup();
       }
@@ -2341,6 +2906,7 @@ class PdfImportSessionManager {
 
     return {
       html: imgBlocks.join(''),
+      pageResults,
       processedCount: renderedPages.length,
       error: renderError,
     };
@@ -2413,7 +2979,9 @@ async function extractEmbeddedImagesFromPdfPage(page: any): Promise<string[]> {
           });
         }
         if (imgObj && imgObj.data && imgObj.width >= 40 && imgObj.height >= 40) {
-          const isFullPageScan = imgObj.width >= 1200 && imgObj.height >= 1600;
+          const isFullPageScan =
+            (imgObj.width >= 900 && imgObj.height >= 1200) ||
+            (imgObj.width >= 1200 && imgObj.height >= 900);
           if (!isFullPageScan && images.length < 5) {
             const canvas = document.createElement('canvas');
             canvas.width = imgObj.width;
@@ -2502,7 +3070,7 @@ export async function extractRichPdfImportResult(
 ): Promise<RichPdfImportResult> {
   const renderScannedFallback = options?.renderScannedFallback !== false;
   const enableSmartOcr = options?.enableSmartOcr !== false && typeof window !== 'undefined' && typeof document !== 'undefined';
-  const autoOcrLimit = options?.autoOcrLimit ?? 6;
+  const autoOcrLimit = options?.autoOcrLimit ?? 12;
   const numPages = pdfDocument?.numPages || 0;
 
   interface AnalyzedPage {
@@ -2621,6 +3189,7 @@ export async function extractRichPdfImportResult(
       recoveryPageNums.push(p);
     } else if (quality.isCorrupted && lines.length > 0) {
       corruptedPageNums.push(p);
+      recoveryPageNums.push(p);
     } else {
       cleanPagesCount++;
     }
@@ -2649,8 +3218,8 @@ export async function extractRichPdfImportResult(
       docFontSize = sz;
     }
   });
-  if (bestGlobalSizeWt <= 0 && analyzedPages.some((ap) => ap.lines.length > 0)) {
-    const firstNonEmpty = analyzedPages.find((ap) => ap.lines.length > 0)!;
+  if (bestGlobalSizeWt <= 0 && analyzedPages.some((ap) => ap.lines.length > 0 && !ap.quality.isCorrupted)) {
+    const firstNonEmpty = analyzedPages.find((ap) => ap.lines.length > 0 && !ap.quality.isCorrupted)!;
     docFontSize = firstNonEmpty.lines[0]?.fontSize || 14;
   }
   docFontSize = Math.max(8, Math.min(32, Math.round(docFontSize * 2) / 2));
@@ -2666,7 +3235,7 @@ export async function extractRichPdfImportResult(
   docFontFamily = resolveFontStack(docFontFamily, 'word');
 
   const isPredominantlyBoldPdf = totalCleanFontChars > 0 && totalCleanBoldChars / totalCleanFontChars >= 0.55;
-  const isArabicPdfDoc = rtlLineCount >= ltrLineCount;
+  const isArabicPdfDoc = totalCleanFontChars === 0 ? true : rtlLineCount >= ltrLineCount;
   // Formal Arabic PDF imports render with Semi-Bold (600) or Bold (700) so text stays crisp & dark without thin/light degradation
   const docFontWeight: string = isPredominantlyBoldPdf ? '700' : isArabicPdfDoc ? '600' : '400';
 
@@ -2678,6 +3247,11 @@ export async function extractRichPdfImportResult(
   }
 
   for (const ap of analyzedPages) {
+    // Reject corrupted/garbled/Mojibake page text completely instead of inserting it into the editor
+    if (ap.quality.isCorrupted) {
+      ap.html = '';
+      continue;
+    }
     let pageHtml =
       ap.lines.length > 0
         ? buildEditableHtmlFromPdfLines(ap.lines, {
@@ -2687,6 +3261,23 @@ export async function extractRichPdfImportResult(
             docFontFamily,
           })
         : '';
+    if (pageHtml && !validateExtractedPdfContent(pageHtml).isValid) {
+      pageHtml = '';
+      if (!corruptedPageNums.includes(ap.pageNumber)) {
+        corruptedPageNums.push(ap.pageNumber);
+      }
+      if (!recoveryPageNums.includes(ap.pageNumber)) {
+        recoveryPageNums.push(ap.pageNumber);
+      }
+      cleanPagesCount = Math.max(0, cleanPagesCount - 1);
+      ap.quality = {
+        ...ap.quality,
+        isCorrupted: true,
+        reason: 'تم رفض مخرجات تالفة أو مشفّرة قبل الإدراج',
+      };
+      ap.html = '';
+      continue;
+    }
     if (ap.embeddedImages.length > 0) {
       const imgBlocks = ap.embeddedImages
         .map(
@@ -2701,59 +3292,96 @@ export async function extractRichPdfImportResult(
 
   let recoveredPagesCount = 0;
   let ocrError: string | null = null;
+  let lastErrorCode: number | null = null;
+  let hasTimeoutError = false;
+  let errorKind: PdfErrorKind | null = null;
+  const failedPageNumbers: number[] = [];
   const completedOcrSet = new Set<number>();
 
   if (recoveryPageNums.length > 0 && enableSmartOcr) {
     const aiAvailable = await checkServerAiAvailability();
     if (!aiAvailable) {
-      ocrError = 'مفتاح Gemini API غير مهيأ في الخادم لقراءة صفحات PDF بالذكاء الاصطناعي. أضف GEMINI_API_KEY من Settings > Secrets لإتاحة القراءة الذكية، أو اعرض الصفحات كصور.';
+      ocrError = 'مفتاح Gemini API غير مهيأ في الخادم لقراءة صفحات PDF بالذكاء الاصطناعي. أضف GEMINI_API_KEY من Settings > Secrets لإتاحة القراءة الذكية.';
+      lastErrorCode = 503;
+      errorKind = 'ai_unconfigured';
     } else {
-      const autoBatchPages = recoveryPageNums.slice(0, autoOcrLimit);
+      // Extract strictly 1 page per request with explicit timeout + bounded backoff for transient errors;
+      // stop immediately on 504 / 429 and preserve every succeeded page before surfacing the error.
+      const autoBatchPages = recoveryPageNums.slice(0, Math.max(1, autoOcrLimit));
+      let activePageNum: number | null = null;
       try {
-        for (let i = 0; i < autoBatchPages.length; i += 3) {
-          const subPages = autoBatchPages.slice(i, i + 3);
-          const ocrInput: Array<{ pageNumber: number; imageBase64: string; mimeType: string }> = [];
+        for (const pNum of autoBatchPages) {
+          activePageNum = pNum;
+          const page = await pdfDocument.getPage(pNum);
+          const rendered = await renderPdfPageToJpeg(page, 1100, 0.75);
+          if (typeof page.cleanup === 'function') page.cleanup();
 
-          for (const pNum of subPages) {
-            const page = await pdfDocument.getPage(pNum);
-            const rendered = await renderPdfPageToJpeg(page, 1400);
-            ocrInput.push({
+          const ocrMap = await requestSinglePageOcrWithBackoff(
+            {
               pageNumber: pNum,
               imageBase64: rendered.base64,
               mimeType: 'image/jpeg',
-            });
-            if (typeof page.cleanup === 'function') page.cleanup();
-          }
-
-          const ocrMap = await requestBatchPdfOcr(ocrInput);
-          for (const pNum of subPages) {
-            const ocrHtml = ocrMap.get(pNum);
-            if (ocrHtml) {
-              const target = analyzedPages[pNum - 1];
-              if (target) {
-                target.html = ocrHtml;
-                completedOcrSet.add(pNum);
-                recoveredPagesCount++;
+            },
+            55_000
+          );
+          const rawOcrHtml = ocrMap.get(pNum);
+          if (rawOcrHtml) {
+            const ocrHtml = normalizeExtractedPdfToEditableHtml(rawOcrHtml);
+            const guard = ocrHtml ? validateExtractedPdfContent(ocrHtml) : null;
+            const target = analyzedPages[pNum - 1];
+            if (target && ocrHtml && guard?.isValid) {
+              target.html = ocrHtml;
+              completedOcrSet.add(pNum);
+              recoveredPagesCount++;
+            } else {
+              failedPageNumbers.push(pNum);
+              if (guard && !guard.isValid) {
+                ocrError = `تم رفض مخرجات تالفة أو رموز ثنائية في الصفحة ${pNum}: ${guard.reason}`;
+                errorKind = 'corrupted_binary';
               }
             }
+          } else {
+            failedPageNumbers.push(pNum);
           }
         }
       } catch (err: any) {
-        ocrError = err?.message || 'تعذر تشغيل القراءة الذكية التلقائية لصفحات PDF.';
+        const code = err instanceof PdfOcrRequestError ? err.statusCode : (err?.statusCode || err?.status || null);
+        const isTimeoutFlag = err instanceof PdfOcrRequestError ? err.isTimeout : false;
+        const kind = classifyPdfOcrError(code, err?.message, isTimeoutFlag);
+        const isTimeout = kind === 'timeout_504';
+
+        errorKind = kind;
+        lastErrorCode = code || (isTimeout ? 504 : kind === 'rate_limit_429' ? 429 : null);
+        hasTimeoutError = isTimeout;
+        ocrError =
+          err?.message ||
+          (isTimeout
+            ? 'انتهت مهلة قراءة الصفحة الحالية (504). جرّب «استخراج الصفحة الحالية فقط» أو تقسيم الملف.'
+            : kind === 'rate_limit_429'
+            ? 'تم تجاوز حد الطلبات المؤقت لواجهة Gemini API (429). انتظر انتهاء فترة التهدئة أو راجع Settings > Secrets.'
+            : 'تعذر تشغيل القراءة الذكية التلقائية لصفحات PDF.');
+        if (activePageNum !== null) {
+          failedPageNumbers.push(activePageNum);
+        }
         console.warn('Smart PDF OCR notice:', ocrError);
       }
     }
+  } else if (scannedPageNums.length > 0 && cleanPagesCount === 0 && recoveredPagesCount === 0) {
+    errorKind = 'scanned_no_text';
+  } else if (corruptedPageNums.length > 0 && cleanPagesCount === 0 && recoveredPagesCount === 0) {
+    errorKind = 'corrupted_binary';
+    ocrError = 'تم رفض طبقة نص مشفّرة أو تالفة داخل ملف PDF قبل الإدراج. جرّب «استخراج الصفحة الحالية فقط» أو إعادة المحاولة.';
   }
 
-  // Visual scanned fallback for un-OCR'd empty pages (up to first 10 so DOM stays responsive)
-  if (renderScannedFallback && typeof document !== 'undefined') {
+  // Strictly block automatic image fallback whenever 504 / timeout / OCR error occurred (user requirement)
+  if (renderScannedFallback && !hasTimeoutError && !ocrError && typeof document !== 'undefined') {
     let fallbackImagesCount = 0;
     for (const item of analyzedPages) {
       if (!item.html.trim() && !completedOcrSet.has(item.pageNumber) && fallbackImagesCount < 10) {
         try {
           const page = await pdfDocument.getPage(item.pageNumber);
-          const rendered = await renderPdfPageToJpeg(page, 1200);
-          item.html = `<p dir="rtl"><br></p><div style="text-align: center;"><img src="${rendered.dataUrl}" alt="صفحة PDF ${item.pageNumber}" style="max-width: 95%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px;" /></div><p dir="rtl"><br></p>`;
+          const rendered = await renderPdfPageToJpeg(page, 1250, 0.85);
+          item.html = `<div data-pdf-fallback-page="${item.pageNumber}" style="text-align: center; margin: 6pt 0;"><img src="${rendered.dataUrl}" alt="صفحة PDF ${item.pageNumber}" style="max-width: 95%; height: auto; border: 1px solid #cbd5e1; border-radius: 4px;" /></div>`;
           fallbackImagesCount++;
           if (typeof page.cleanup === 'function') page.cleanup();
         } catch (renderErr) {
@@ -2766,42 +3394,39 @@ export async function extractRichPdfImportResult(
   const remainingPendingPages = recoveryPageNums.filter((p) => !completedOcrSet.has(p));
   let finalHtml = '';
   for (let i = 0; i < analyzedPages.length; i++) {
-    const curHtml = (analyzedPages[i].html || '').trim();
+    const ap = analyzedPages[i];
+    const hasManualFallback = /data-pdf-fallback-page/.test(ap.html || '');
+    let curHtml = (
+      ap.html
+        ? normalizeExtractedPdfToEditableHtml(ap.html, { allowManualFallbackImages: hasManualFallback })
+        : ''
+    ).trim();
     if (!curHtml) continue;
+
+    // Ensure root element or paragraphs carry authentic PDF page attribute
+    if (typeof document !== 'undefined') {
+      try {
+        const temp = document.createElement('div');
+        temp.innerHTML = curHtml;
+        for (const child of Array.from(temp.children)) {
+          if (!child.hasAttribute('data-pdf-page') && !child.hasAttribute('data-pdf-ocr-page')) {
+            child.setAttribute('data-pdf-page', String(ap.pageNumber));
+          }
+        }
+        curHtml = temp.innerHTML;
+      } catch {}
+    }
+
     if (!finalHtml) {
       finalHtml = curHtml;
-      continue;
-    }
-    // Check seam between previous text tail and current text head
-    const lastPCloseIdx = finalHtml.lastIndexOf('</p>');
-    const firstPOpenMatch = curHtml.match(/^<p\b[^>]*>/i);
-    let merged = false;
-    if (lastPCloseIdx !== -1 && firstPOpenMatch && firstPOpenMatch.index === 0) {
-      const lastPContent = finalHtml.slice(finalHtml.lastIndexOf('<p', lastPCloseIdx), lastPCloseIdx).replace(/<[^>]*>/g, '').trim();
-      const firstPCloseIdx = curHtml.indexOf('</p>');
-      const firstPInner = firstPCloseIdx !== -1 ? curHtml.slice(firstPOpenMatch[0].length, firstPCloseIdx) : '';
-      const firstPText = firstPInner.replace(/<[^>]*>/g, '').trim();
-
-      const endsWithTerminator = /[\.\!\؟\:\؛»"\)\]]$/.test(lastPContent);
-      const hasExplicitHeadIndent = /(?:margin-right|margin-left|text-indent)\s*:/i.test(firstPOpenMatch[0]);
-      const startsWithContinuation =
-        !hasExplicitHeadIndent && !CLAUSE_OR_LIST_STARTER_REGEX.test(firstPText);
-
-      if (!endsWithTerminator && startsWithContinuation) {
-        const beforeLastClose = finalHtml.slice(0, lastPCloseIdx);
-        const afterLastClose = finalHtml.slice(lastPCloseIdx + 4);
-        const remainingCurHtml = curHtml.slice(firstPCloseIdx + 4);
-        finalHtml = `${beforeLastClose} ${firstPInner}</p>${afterLastClose}${remainingCurHtml}`;
-        merged = true;
-      }
-    }
-    if (!merged) {
-      finalHtml = `${finalHtml}${curHtml}`;
+    } else {
+      // Each source PDF page is preserved on its own authentic A4 page
+      finalHtml = `${finalHtml}\n${MANUAL_PAGE_BREAK_HTML}\n${curHtml}`;
     }
   }
 
   let sessionId: string | null = null;
-  if (remainingPendingPages.length > 0 && typeof window !== 'undefined') {
+  if ((remainingPendingPages.length > 0 || numPages > 0) && typeof window !== 'undefined') {
     let safeRawBytes: Uint8Array | null = null;
     if (options?.sourceArrayBuffer) {
       try {
@@ -2832,8 +3457,12 @@ export async function extractRichPdfImportResult(
         scannedPageNumbers: scannedPageNums,
         pendingPageNumbers: remainingPendingPages,
         completedPageNumbers: Array.from(completedOcrSet),
+        failedPageNumbers,
         cleanPageCount: cleanPagesCount,
         lastError: ocrError,
+        lastErrorCode,
+        hasTimeoutError,
+        errorKind,
       });
       sessionId = session.id;
     }
@@ -2851,13 +3480,26 @@ export async function extractRichPdfImportResult(
     finalHtml = '<p dir="rtl"><br></p>';
   }
 
-  const { paperSize, orientation } = detectPdfPaperSize(firstViewportWidth, firstViewportHeight);
-  const detectedDirection: 'rtl' | 'ltr' = rtlLineCount >= ltrLineCount ? 'rtl' : 'ltr';
+  const { paperSize, orientation } =
+    cleanPagesCount === 0 && recoveredPagesCount === 0
+      ? { paperSize: 'A4' as PaperSize, orientation: 'portrait' as const }
+      : detectPdfPaperSize(firstViewportWidth, firstViewportHeight);
+  let detectedDirection: 'rtl' | 'ltr' = cleanPagesCount === 0 && recoveredPagesCount === 0
+    ? 'rtl'
+    : rtlLineCount >= ltrLineCount
+    ? 'rtl'
+    : 'ltr';
+  if ((cleanPagesCount > 0 || recoveredPagesCount > 0) && rtlLineCount === 0 && ltrLineCount === 0) {
+    const plainOcr = finalHtml.replace(/<[^>]*>/g, ' ');
+    const arMatches = plainOcr.match(/[\u0600-\u06FF]/g)?.length || 0;
+    const latMatches = plainOcr.match(/[A-Za-z]/g)?.length || 0;
+    detectedDirection = arMatches >= latMatches ? 'rtl' : 'ltr';
+  }
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const minOrDefault = (arr: number[], fallback: number) =>
     arr.length > 0 ? round2(Math.min(...arr)) : fallback;
   const extractedMargins =
-    leftMarginSamplesCm.length > 0
+    cleanPagesCount > 0 && leftMarginSamplesCm.length > 0
       ? {
           top: minOrDefault(topMarginSamplesCm, 1.27),
           bottom: minOrDefault(bottomMarginSamplesCm, 1.27),
@@ -2885,8 +3527,12 @@ export async function extractRichPdfImportResult(
     cleanPagesCount,
     recoveredPagesCount,
     pendingOcrPagesCount: remainingPendingPages.length,
+    failedPageNumbers,
     sessionId,
     ocrError,
+    lastErrorCode,
+    hasTimeoutError,
+    errorKind,
     extractedMetadata,
   };
 }

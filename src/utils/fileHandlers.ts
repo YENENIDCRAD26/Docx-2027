@@ -56,11 +56,15 @@ import {
   sanitizeWordHtmlForExportAndPreview,
   PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS,
   PDF_MATERIALIZED_LIST_MARKERS_CSS,
+  PDF_EXPORT_UI_IGNORE_SELECTOR,
+  PDF_BIDI_ISOLATION_CSS,
+  PDF_TEXT_PAGE_SCALE,
+  flushWordEditorLiveDomSync,
   transformPdfCloneListsToExplicitRtlMarkers,
   materializeListNumbersForPdf,
   PDF_TEXT_PAGE_QUALITY
 } from './paperDimensions';
-import { extractRichPdfImportResult } from './pdfTextExtractor';
+import { extractRichPdfImportResult, validateExtractedPdfContent } from './pdfTextExtractor';
 import { extractRichDocxImport } from './docxImporter';
 import { 
   colIndexToLetter, 
@@ -449,12 +453,16 @@ export async function decompressPdfStreams(bytes: Uint8Array): Promise<string> {
       }
     }
 
-    const contentToScan = decompressed || streamStr;
-    const lines = extractLinesFromPdfOperatorStream(contentToScan);
+    if (!decompressed) continue;
+    const lines = extractLinesFromPdfOperatorStream(decompressed);
     extractedLines.push(...lines);
   }
 
-  return extractedLines.join('\n');
+  const joined = extractedLines.join('\n').trim();
+  if (!joined || !validateExtractedPdfContent(joined).isValid) {
+    return '';
+  }
+  return joined;
 }
 
 export function buildSerializableWordSnapshot(
@@ -683,7 +691,7 @@ export async function decompressPdfDocStatePayload(latinText: string): Promise<P
   try {
     const gzMatch = latinText.match(/%OFFICE_PRO_DOC_STATE_GZ_START%([\s\S]*?)%OFFICE_PRO_DOC_STATE_GZ_END%/);
     if (gzMatch && gzMatch[1]) {
-      const bin = atob(gzMatch[1].trim());
+      const bin = atob(gzMatch[1].replace(/\s+/g, ''));
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       if (typeof DecompressionStream !== 'undefined') {
@@ -713,7 +721,7 @@ export async function decompressPdfDocStatePayload(latinText: string): Promise<P
 
     const rawMatch = latinText.match(/%OFFICE_PRO_DOC_STATE_START%([\s\S]*?)%OFFICE_PRO_DOC_STATE_END%/);
     if (rawMatch && rawMatch[1]) {
-      const decodedJson = decodeURIComponent(escape(atob(rawMatch[1].trim())));
+      const decodedJson = decodeURIComponent(escape(atob(rawMatch[1].replace(/\s+/g, ''))));
       return JSON.parse(decodedJson);
     }
   } catch (e) {
@@ -746,53 +754,53 @@ export async function parsePdfFile(
   }
 
   // 2. High-precision extraction with bundled local pdfjs-dist worker (RTL/formatting/scanned-PDF/OCR aware)
+  let pdfDoc: any = null;
   try {
     const loadingTask = pdfjsLib.getDocument({ data: rawBytes.slice() } as any);
-    const pdfDoc: any = await loadingTask.promise;
+    pdfDoc = await loadingTask.promise;
+  } catch (workerErr) {
+    console.warn('Primary PDF worker notice in parsePdfFile, trying secondary worker:', workerErr);
+    try {
+      if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+        const version = (pdfjsLib as any).version || '6.5.438';
+        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${version}/build/pdf.worker.min.mjs`;
+      }
+      const loadingTaskFallback = pdfjsLib.getDocument({ data: rawBytes.slice() } as any);
+      pdfDoc = await loadingTaskFallback.promise;
+    } catch (secondErr: any) {
+      console.warn('PDF parser failed without latin1 fallback:', secondErr);
+      throw new Error('تعذر تحليل بنية ملف PDF؛ قد يكون الملف تالفاً أو محمياً بكلمة مرور. تم منع قراءته كنص خام (text/latin1).');
+    }
+  }
+
+  try {
     const richResult = await extractRichPdfImportResult(pdfDoc, {
-      renderScannedFallback: true,
+      renderScannedFallback: false,
       enableSmartOcr: true,
-      autoOcrLimit: 6,
+      autoOcrLimit: 1,
       sourceArrayBuffer: arrayBuffer.slice(0),
       title: cleanTitle,
     });
-    if (typeof pdfDoc.destroy === 'function') {
+    if (typeof pdfDoc?.destroy === 'function') {
       await pdfDoc.destroy().catch(() => {});
     }
 
-    if (richResult.html && richResult.html.trim()) {
-      const combinedHtml = normalizeImportedWordHtml(richResult.html);
-      return {
-        title: cleanTitle,
-        html: combinedHtml,
-        restoredState: richResult.extractedMetadata,
-        pdfRecoverySessionId: richResult.sessionId,
-      };
-    }
-  } catch (pdfErr) {
-    console.warn('pdfjs-dist extraction notice, trying internal stream decompressor fallback:', pdfErr);
-  }
+    const candidateHtml = richResult.html && richResult.html.trim() ? normalizeImportedWordHtml(richResult.html) : '';
+    const validation = validateExtractedPdfContent(candidateHtml);
+    const safeHtml = validation.isValid && candidateHtml ? candidateHtml : '<p dir="rtl"><br></p>';
 
-  // 3. Fallback: Internal PDF Stream Decompressor
-  try {
-    const decompressedText = await decompressPdfStreams(rawBytes);
-    if (decompressedText && decompressedText.trim().length > 10) {
-      const paragraphs = reconstructRawPdfParagraphsHtml(decompressedText.split(/\n+/));
-      return {
-        title: cleanTitle,
-        html: normalizeImportedWordHtml(paragraphs),
-      };
+    return {
+      title: cleanTitle,
+      html: safeHtml,
+      restoredState: richResult.extractedMetadata,
+      pdfRecoverySessionId: richResult.sessionId,
+    };
+  } catch (extractErr: any) {
+    if (typeof pdfDoc?.destroy === 'function') {
+      await pdfDoc.destroy().catch(() => {});
     }
-  } catch (decErr) {
-    console.warn('PDF stream decompression notice:', decErr);
+    throw new Error(extractErr?.message || 'تعذر استخراج محتوى مستند PDF؛ تم إيقاف القراءة لمنع ظهور رموز مشفّرة.');
   }
-
-  // 4. Raw text token scan fallback
-  const rawFallback = extractTextFromPdfRaw(new TextDecoder('latin1').decode(rawBytes));
-  return {
-    title: cleanTitle,
-    html: normalizeImportedWordHtml(rawFallback.html || '<p dir="rtl">تم استيراد مستند PDF بنجاح وهو جاهز للكتابة والتنسيق.</p>'),
-  };
 }
 
 // Parse PDF (.pdf) directly into structured Excel Sheets (rows & columns extracted from PDF layout/text)
@@ -940,39 +948,22 @@ export function extractTextFromPdfRaw(rawContent: string): { title: string; html
     try {
       const decodedJson = decodeURIComponent(escape(atob(stateMatch[1].trim())));
       const parsed = JSON.parse(decodedJson);
-      return {
-        title: parsed.title || 'مستند مستعاد',
-        html: parsed.contentHtml || '',
-        restoredState: parsed,
-      };
+      if (parsed && (!parsed.contentHtml || validateExtractedPdfContent(parsed.contentHtml).isValid)) {
+        return {
+          title: parsed.title || 'مستند مستعاد',
+          html: parsed.contentHtml || '',
+          restoredState: parsed,
+        };
+      }
     } catch (e) {
       console.warn('Failed to parse embedded state:', e);
     }
   }
 
-  const extractedLines = extractLinesFromPdfOperatorStream(rawContent);
-  let paragraphsHtml = extractedLines.length > 0 ? reconstructRawPdfParagraphsHtml(extractedLines) : '';
-
-  if (!paragraphsHtml) {
-    let stripped = rawContent.replace(/stream[\s\S]*?endstream/gi, ' ');
-    stripped = stripped.replace(/xref[\s\S]*?trailer/gi, ' ');
-    stripped = stripped.replace(/<[0-9a-fA-F]+>/g, ' ');
-    stripped = stripped.replace(/%PDF[\s\S]*?(\r|\n)/, ' ');
-    const words = stripped.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FFa-zA-Z0-9\s.,،؛:!؟()\-_\/]+/g) || [];
-    const cleanText = cleanInvisibleTextChars(
-      words
-        .map(w => w.trim())
-        .filter(w => w.length > 1 && !w.startsWith('obj') && !w.startsWith('endobj'))
-        .join(' ')
-    );
-    if (cleanText.trim()) {
-      paragraphsHtml = reconstructRawPdfParagraphsHtml(cleanText.split(/\n+/));
-    }
-  }
-
+  // Never fall back to raw text/latin1 scraping of unparsed PDF dictionaries or binary streams
   return {
     title: 'مستند PDF مستورد',
-    html: normalizeImportedWordHtml(paragraphsHtml || '<p dir="rtl">تم استيراد محتوى المستند بنجاح.</p>'),
+    html: '',
   };
 }
 
@@ -3185,14 +3176,21 @@ export async function loadAnyDocument(
     } catch {}
   }
 
-  // Default fallback: Verify file is truly readable plain text, NOT binary data
-  const sampleBuffer = await file.slice(0, 512).arrayBuffer();
+  // Default fallback: Verify file is truly readable plain text, NOT binary/PDF data or Mojibake
+  const sampleBuffer = await file.slice(0, 4096).arrayBuffer();
   const sampleBytes = new Uint8Array(sampleBuffer);
-  if (sampleBytes.some((b) => b === 0)) {
-    throw new Error(`صيغة الملف "${cleanTitle}" غير مدعومة كنص مقروء؛ يرجى التأكد من اختيار مستند Word (.docx) أو جدول بيانات (.xlsx) أو ملف PDF صالح.`);
+  const sampleLatin = new TextDecoder('latin1').decode(sampleBytes.subarray(0, 512));
+  if (
+    /%PDF-\d\.\d/.test(sampleLatin) ||
+    sampleBytes.some((b) => b === 0 || b < 9 || (b > 13 && b < 32 && b !== 27))
+  ) {
+    throw new Error(`صيغة الملف "${cleanTitle}" تحتوي على بيانات ثنائية أو ترويسات غير نصية؛ يرجى اختيار مستند Word (.docx) أو جدول بيانات (.xlsx) أو ملف PDF صالح.`);
   }
 
   const text = await readBlobAsText(file);
+  if (!validateExtractedPdfContent(text).isValid) {
+    throw new Error(`تم رفض فتح الملف "${cleanTitle}" لأن محتواه يحتوي على رموز مشفّرة (Mojibake) أو بيانات غير نصية.`);
+  }
   const safeText = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   return {
     mode: 'word',
@@ -3962,9 +3960,9 @@ export async function renderDomElementToCanvas(
     imageDataUriCache?: Map<string, string>;
   } = {}
 ): Promise<HTMLCanvasElement> {
-  if (typeof document !== 'undefined' && document.fonts?.ready) {
-    await document.fonts.ready.catch(() => {});
-  }
+  // Capture a synchronous DOM snapshot before any await so even if React unmounts/replaces
+  // the live element during font loading, image inlining, or SVG fallback, we still have a valid tree.
+  const initialElementClone = element.cloneNode(true) as HTMLElement;
   const preservePreviewLayout = Boolean(options.preservePreviewLayout);
   const width = Math.max(1, Math.round(options.width || element.offsetWidth || element.scrollWidth || 794));
   const height = Math.max(1, Math.round(options.height || element.offsetHeight || element.scrollHeight || 1123));
@@ -3973,9 +3971,13 @@ export async function renderDomElementToCanvas(
   const scale = options.scale || defaultScale;
   const backgroundColor = options.backgroundColor || '#ffffff';
   const resolvedComputedDir =
-    typeof window !== 'undefined' ? window.getComputedStyle(element).direction : '';
+    typeof window !== 'undefined' && element.isConnected ? window.getComputedStyle(element).direction : '';
   const elementDir: 'rtl' | 'ltr' =
     (element.getAttribute('dir') || resolvedComputedDir || 'rtl').toLowerCase() === 'ltr' ? 'ltr' : 'rtl';
+
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
 
   const inlineFontCss =
     options.precomputedInlineFontCss !== undefined
@@ -4024,7 +4026,7 @@ export async function renderDomElementToCanvas(
         : '';
     const extraDocCss = sanitizeCssForInlineSvg(rawExtraDocCss);
 
-    const clone = element.cloneNode(true) as HTMLElement;
+    const clone = (element.isConnected ? element : initialElementClone).cloneNode(true) as HTMLElement;
     clone.style.position = 'relative';
     clone.style.left = '0';
     clone.style.top = '0';
@@ -4046,11 +4048,14 @@ export async function renderDomElementToCanvas(
       clone.style.height = `${height}px`;
     }
 
-    clone.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"], [data-print-hide="true"], [data-shape-gallery-portal="true"]').forEach((el) => {
+    clone.querySelectorAll(PDF_EXPORT_UI_IGNORE_SELECTOR).forEach((el) => {
       el.remove();
     });
     clone.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((el) => {
       el.remove();
+    });
+    clone.querySelectorAll('[contenteditable]').forEach((el) => {
+      el.removeAttribute('contenteditable');
     });
     clone.querySelectorAll('[data-editing-shape-text]').forEach((el) => {
       el.removeAttribute('data-editing-shape-text');
@@ -4132,11 +4137,15 @@ export async function renderDomElementToCanvas(
       .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle {
         display: none !important;
       }
-      [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-marker]):not([data-pdf-list-marker]),
-      [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
-      .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
-      .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"],
-      [dir="rtl"] [data-line-fit], [data-line-fit][dir="rtl"] {
+      [dir="rtl"]:not([data-custom-spacing="true"]) *:not([dir="ltr"]):not([data-pdf-marker]):not([data-pdf-list-marker]):not([data-custom-spacing="true"]):not([data-custom-spacing="true"] *),
+      [dir="rtl"]:not([data-custom-spacing="true"]) .preview-word-content:not([data-custom-spacing="true"]),
+      [dir="rtl"]:not([data-custom-spacing="true"]) .print-worksheet-content:not([data-custom-spacing="true"]),
+      .preview-word-content[dir="rtl"]:not([data-custom-spacing="true"]),
+      .print-worksheet-content[dir="rtl"]:not([data-custom-spacing="true"]),
+      .pdf-preview-word-content[dir="rtl"]:not([data-custom-spacing="true"]),
+      .pdf-word-content[dir="rtl"]:not([data-custom-spacing="true"]),
+      [dir="rtl"] [data-line-fit]:not([data-custom-spacing="true"]),
+      [data-line-fit][dir="rtl"]:not([data-custom-spacing="true"]) {
         letter-spacing: 0px !important;
         font-variant-ligatures: normal common-ligatures contextual !important;
         font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
@@ -4181,6 +4190,7 @@ export async function renderDomElementToCanvas(
       ${inlineFontCss}
       ${extraDocCss}
       ${extractedCloneStyles.join('\n')}
+      ${PDF_BIDI_ISOLATION_CSS}
       ${PDF_MATERIALIZED_LIST_MARKERS_CSS}
     `.replace(/\]\]>/g, ']]&gt;');
 
@@ -4265,9 +4275,60 @@ export async function renderDomElementToCanvas(
   // Secondary Engine: Word-Coordinate-Locked html2canvas fallback
   // Locks every whole Arabic word inside justified/kashida blocks to its exact live Blink/HarfBuzz (x, y)
   // coordinate before rasterizing so line endings, Kashida gaps, and margins match Preview 100%.
-  const justifiedWordSnapshots = captureJustifiedWordSnapshots(element, width, height);
+  const isElementInLiveDoc = (el: HTMLElement | null | undefined): el is HTMLElement =>
+    Boolean(
+      el &&
+      typeof document !== 'undefined' &&
+      el.isConnected &&
+      el.ownerDocument === document &&
+      document.documentElement.contains(el)
+    );
 
-  return await html2canvas(element, {
+  const mountFallbackHost = (sourceClone: HTMLElement): { host: HTMLDivElement; mountedEl: HTMLElement } => {
+    const host = document.createElement('div');
+    host.setAttribute('data-pdf-temp-host', 'true');
+    host.style.position = 'fixed';
+    host.style.left = '0';
+    host.style.top = '0';
+    host.style.width = `${width}px`;
+    host.style.height = `${height}px`;
+    host.style.overflow = 'hidden';
+    host.style.opacity = '0';
+    host.style.pointerEvents = 'none';
+    host.style.zIndex = '-99999';
+    host.style.backgroundColor = backgroundColor;
+    host.style.direction = elementDir;
+
+    const mountedEl = sourceClone.cloneNode(true) as HTMLElement;
+    mountedEl.removeAttribute('data-html2canvas-ignore');
+    mountedEl.style.position = 'relative';
+    mountedEl.style.left = '0';
+    mountedEl.style.top = '0';
+    mountedEl.style.transform = 'none';
+    mountedEl.style.zoom = '1';
+    mountedEl.style.margin = '0';
+    mountedEl.style.opacity = '1';
+    mountedEl.style.visibility = 'visible';
+    mountedEl.style.display = 'flex';
+    mountedEl.style.flexDirection = 'column';
+    mountedEl.style.justifyContent = 'flex-start';
+    mountedEl.style.alignItems = 'stretch';
+    mountedEl.style.width = `${width}px`;
+    mountedEl.style.height = `${height}px`;
+    mountedEl.style.direction = elementDir;
+    mountedEl.style.unicodeBidi = 'isolate';
+    mountedEl.setAttribute('dir', elementDir);
+    mountedEl
+      .querySelectorAll(PDF_EXPORT_UI_IGNORE_SELECTOR)
+      .forEach((n) => n.remove());
+    mountedEl.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
+
+    host.appendChild(mountedEl);
+    document.body.appendChild(host);
+    return { host, mountedEl };
+  };
+
+  const buildHtml2CanvasOptions = (justifiedWordSnapshots: ReturnType<typeof captureJustifiedWordSnapshots>) => ({
     scale,
     useCORS: true,
     logging: false,
@@ -4280,7 +4341,7 @@ export async function renderDomElementToCanvas(
     scrollY: 0,
     x: 0,
     y: 0,
-    onclone: (clonedDoc, clonedEl) => {
+    onclone: (clonedDoc: globalThis.Document, clonedEl: HTMLElement) => {
       if (clonedEl) {
         clonedEl.style.position = 'relative';
         clonedEl.style.left = '0';
@@ -4299,8 +4360,10 @@ export async function renderDomElementToCanvas(
         clonedEl.style.direction = elementDir;
         clonedEl.style.unicodeBidi = 'isolate';
         clonedEl.setAttribute('dir', elementDir);
-        clonedEl.querySelectorAll('.no-print, .ui-floating-tools, .resize-handle, .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, .page-boundary-dot, .crop-mark, script, [data-preview-guide="true"], [data-ui-badge="true"], [data-print-hide="true"], [data-shape-gallery-portal="true"]').forEach((n) => n.remove());
+        clonedEl.querySelectorAll(PDF_EXPORT_UI_IGNORE_SELECTOR).forEach((n) => n.remove());
         clonedEl.querySelectorAll('.pdf-word-content button, .preview-word-content button').forEach((n) => n.remove());
+        clonedEl.querySelectorAll('[contenteditable]').forEach((n) => n.removeAttribute('contenteditable'));
+        clonedEl.querySelectorAll('[data-editing-shape-text]').forEach((n) => n.removeAttribute('data-editing-shape-text'));
 
         // Lock whole-word coordinates BEFORE list-marker/style overrides mutate block widths
         lockCloneRtlAndAlign(clonedEl, false);
@@ -4341,17 +4404,22 @@ export async function renderDomElementToCanvas(
                 blk.style.setProperty('text-justify', 'auto', 'important');
                 blk.style.setProperty('text-align-last', 'right', 'important');
               }
-              if (
-                (compStyle?.wordSpacing && compStyle.wordSpacing !== '0px' && compStyle.wordSpacing !== 'normal') ||
-                (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal')
-              ) {
-                blk.style.setProperty('word-spacing', '0px', 'important');
-              }
-              if (
-                (compStyle?.letterSpacing && compStyle.letterSpacing !== '0px' && compStyle.letterSpacing !== 'normal') ||
-                (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal')
-              ) {
-                blk.style.setProperty('letter-spacing', '0px', 'important');
+              const hasCustomSpacing =
+                blk.getAttribute('data-custom-spacing') === 'true' ||
+                Boolean(blk.closest('[data-custom-spacing="true"]'));
+              if (!hasCustomSpacing) {
+                if (
+                  (compStyle?.wordSpacing && compStyle.wordSpacing !== '0px' && compStyle.wordSpacing !== 'normal') ||
+                  (blk.style.wordSpacing && blk.style.wordSpacing !== '0px' && blk.style.wordSpacing !== 'normal')
+                ) {
+                  blk.style.setProperty('word-spacing', '0px', 'important');
+                }
+                if (
+                  (compStyle?.letterSpacing && compStyle.letterSpacing !== '0px' && compStyle.letterSpacing !== 'normal') ||
+                  (blk.style.letterSpacing && blk.style.letterSpacing !== '0px' && blk.style.letterSpacing !== 'normal')
+                ) {
+                  blk.style.setProperty('letter-spacing', '0px', 'important');
+                }
               }
             });
         }
@@ -4367,7 +4435,7 @@ export async function renderDomElementToCanvas(
             ancestor.style.zoom = '1';
             ancestor.style.opacity = '1';
             ancestor.style.visibility = 'visible';
-            if (ancestor.id === 'print-preview-export-source') {
+            if (ancestor.id === 'print-preview-export-source' || ancestor.hasAttribute('data-pdf-temp-host')) {
               ancestor.style.height = 'auto';
               ancestor.style.overflow = 'visible';
             }
@@ -4382,11 +4450,14 @@ export async function renderDomElementToCanvas(
         * {
           -webkit-font-smoothing: antialiased;
         }
-        [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
-        [dir="rtl"] *:not([dir="ltr"]):not([data-pdf-list-marker]):not([data-pdf-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]),
-        [dir="rtl"] .preview-word-content, [dir="rtl"] .print-worksheet-content,
-        .preview-word-content[dir="rtl"], .print-worksheet-content[dir="rtl"],
-        .pdf-preview-word-content[dir="rtl"], .pdf-word-content[dir="rtl"] {
+        [dir="rtl"]:not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]):not([data-custom-spacing="true"]),
+        [dir="rtl"]:not([data-custom-spacing="true"]) *:not([dir="ltr"]):not([data-pdf-list-marker]):not([data-pdf-marker]):not([data-pdf-word-locked="true"]):not([data-pdf-locked-word="true"]):not([data-custom-spacing="true"]):not([data-custom-spacing="true"] *),
+        [dir="rtl"]:not([data-custom-spacing="true"]) .preview-word-content:not([data-custom-spacing="true"]),
+        [dir="rtl"]:not([data-custom-spacing="true"]) .print-worksheet-content:not([data-custom-spacing="true"]),
+        .preview-word-content[dir="rtl"]:not([data-custom-spacing="true"]),
+        .print-worksheet-content[dir="rtl"]:not([data-custom-spacing="true"]),
+        .pdf-preview-word-content[dir="rtl"]:not([data-custom-spacing="true"]),
+        .pdf-word-content[dir="rtl"]:not([data-custom-spacing="true"]) {
           letter-spacing: 0px !important;
           word-spacing: 0px !important;
           text-justify: auto !important;
@@ -4450,12 +4521,46 @@ export async function renderDomElementToCanvas(
           font-feature-settings: "kern" 1, "liga" 1, "calt" 1 !important;
           text-rendering: auto !important;
         }
+        ${PDF_BIDI_ISOLATION_CSS}
         ${PDF_CLONE_EXPLICIT_LIST_MARKERS_CSS}
         ${PDF_MATERIALIZED_LIST_MARKERS_CSS}
       `;
       clonedDoc.head?.appendChild(fixStyle);
     },
   });
+
+  let tempHost: HTMLDivElement | null = null;
+  let usedTempHost = false;
+  try {
+    let targetEl: HTMLElement = element;
+    if (!isElementInLiveDoc(targetEl)) {
+      const mounted = mountFallbackHost(initialElementClone);
+      tempHost = mounted.host;
+      targetEl = mounted.mountedEl;
+      usedTempHost = true;
+    }
+    const justifiedWordSnapshots = captureJustifiedWordSnapshots(targetEl, width, height);
+    return await html2canvas(targetEl, buildHtml2CanvasOptions(justifiedWordSnapshots));
+  } catch (h2cErr) {
+    const errMsg = h2cErr instanceof Error ? h2cErr.message : String(h2cErr || '');
+    const isCloneMissingErr = /Unable to find element in cloned iframe|Error finding the/i.test(errMsg);
+    if (!usedTempHost && isCloneMissingErr && typeof document !== 'undefined') {
+      if (tempHost?.parentNode) {
+        tempHost.parentNode.removeChild(tempHost);
+        tempHost = null;
+      }
+      const mounted = mountFallbackHost(initialElementClone);
+      tempHost = mounted.host;
+      usedTempHost = true;
+      const retrySnapshots = captureJustifiedWordSnapshots(mounted.mountedEl, width, height);
+      return await html2canvas(mounted.mountedEl, buildHtml2CanvasOptions(retrySnapshots));
+    }
+    throw h2cErr;
+  } finally {
+    if (tempHost?.parentNode) {
+      tempHost.parentNode.removeChild(tempHost);
+    }
+  }
 }
 
 export async function exportWordAsJpg(doc: WordDocumentState, customName?: string) {
@@ -4729,12 +4834,14 @@ export async function captureUnifiedWordA4PageCanvases(
   const metrics = resolveWordDocumentMetrics(doc, {
     paperSize: options?.paperSize,
     orientation: options?.orientation,
+    zoom: 100,
     margins: options?.margins,
     customMargins: options?.customMargins,
     showHeader: options?.showHeader,
     showFooter: options?.showFooter,
   });
 
+  let sourceKind: 'preview' | 'editor' | 'mounted' = 'preview';
   let sheets = typeof document !== 'undefined'
     ? Array.from(document.querySelectorAll<HTMLElement>('#print-preview-export-source .print-preview-export-sheet'))
         .filter((s) => Boolean(s.querySelector('.preview-word-content') || s.querySelector('[data-doc-editor="true"]') || s.innerHTML.trim()))
@@ -4743,12 +4850,17 @@ export async function captureUnifiedWordA4PageCanvases(
 
   let cleanupMounted: (() => void) | null = null;
   if (sheets.length === 0 && typeof document !== 'undefined') {
+    sourceKind = 'editor';
+    flushWordEditorLiveDomSync();
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+    }
     sheets = Array.from(document.querySelectorAll<HTMLElement>('.page-container.word-page-editor, [data-shell-page-idx]'))
       .filter((s) => Boolean(s.querySelector('[data-doc-editor="true"]') || s.querySelector('[data-word-target="body"]')))
       .sort((a, b) => Number(a.getAttribute('data-shell-page-idx') || a.getAttribute('data-page-index') || 0) - Number(b.getAttribute('data-shell-page-idx') || b.getAttribute('data-page-index') || 0));
   }
 
-  if (sheets.length === 0 && typeof document !== 'undefined') {
+  const mountFallbackWorksheetSheets = (): HTMLElement[] => {
     const normalizedHtml = normalizeHtmlFontFamilies(sanitizeWordHtmlForExportAndPreview(doc.contentHtml || ''));
     const calculated = calculateUnifiedDocumentPagesWithMeta(normalizedHtml, metrics);
     const { container } = buildUnifiedPrintWorksheetDomTree(doc, {
@@ -4767,10 +4879,17 @@ export async function captureUnifiedWordA4PageCanvases(
     container.style.pointerEvents = 'none';
     container.style.zIndex = '-99999';
     document.body.appendChild(container);
-    sheets = Array.from(container.querySelectorAll<HTMLElement>('.print-page-sheet'));
+    const prevCleanup = cleanupMounted;
     cleanupMounted = () => {
+      if (prevCleanup) prevCleanup();
       if (container.parentNode) container.parentNode.removeChild(container);
     };
+    return Array.from(container.querySelectorAll<HTMLElement>('.print-page-sheet'));
+  };
+
+  if (sheets.length === 0 && typeof document !== 'undefined') {
+    sourceKind = 'mounted';
+    sheets = mountFallbackWorksheetSheets();
   }
 
   const results: Array<{ canvas: HTMLCanvasElement; pageNumber: number }> = [];
@@ -4778,10 +4897,42 @@ export async function captureUnifiedWordA4PageCanvases(
     const total = sheets.length;
     for (let i = 0; i < total; i++) {
       options?.onProgress?.(i + 1, total);
-      const sheet = sheets[i];
+      let sheet = sheets[i];
       const pageNum = i + 1;
 
-      const ignoreEls = Array.from(sheet.querySelectorAll<HTMLElement>('.no-print, [data-print-margin-guide="true"], [data-preview-guide="true"], [data-word-caret="1"], .shape-selection-overlay, .shape-resize-handle, .image-selection-overlay, .image-resize-handle, [data-export-ignore="true"]'));
+      // Re-resolve live sheet if React replaced/unmounted it during previous async capture or progress update
+      if (typeof document !== 'undefined' && (!sheet || !sheet.isConnected || !document.documentElement.contains(sheet))) {
+        if (sourceKind === 'preview') {
+          const refreshed = document.querySelector<HTMLElement>(
+            `#print-preview-export-source .print-preview-export-sheet[data-export-page-index="${i}"]`
+          );
+          if (refreshed) {
+            sheet = refreshed;
+          } else {
+            sourceKind = 'mounted';
+            sheets = mountFallbackWorksheetSheets();
+            sheet = sheets[Math.min(i, Math.max(0, sheets.length - 1))];
+          }
+        } else if (sourceKind === 'editor') {
+          const refreshedList = Array.from(document.querySelectorAll<HTMLElement>('.page-container.word-page-editor, [data-shell-page-idx]'))
+            .filter((s) => Boolean(s.querySelector('[data-doc-editor="true"]') || s.querySelector('[data-word-target="body"]')))
+            .sort((a, b) => Number(a.getAttribute('data-shell-page-idx') || a.getAttribute('data-page-index') || 0) - Number(b.getAttribute('data-shell-page-idx') || b.getAttribute('data-page-index') || 0));
+          if (refreshedList[i]) {
+            sheet = refreshedList[i];
+          } else {
+            sourceKind = 'mounted';
+            sheets = mountFallbackWorksheetSheets();
+            sheet = sheets[Math.min(i, Math.max(0, sheets.length - 1))];
+          }
+        } else {
+          sheets = mountFallbackWorksheetSheets();
+          sheet = sheets[Math.min(i, Math.max(0, sheets.length - 1))];
+        }
+      }
+      if (!sheet) continue;
+
+      const ignoreEls = Array.from(sheet.querySelectorAll<HTMLElement>(PDF_EXPORT_UI_IGNORE_SELECTOR))
+        .filter((el) => el.tagName !== 'SCRIPT');
       const originalDisplays = ignoreEls.map((el) => {
         const disp = el.style.display;
         el.style.setProperty('display', 'none', 'important');
@@ -4791,21 +4942,24 @@ export async function captureUnifiedWordA4PageCanvases(
       const widthPx = metrics.widthPx;
       const heightPx = metrics.heightPx;
 
-      const canvas = await renderDomElementToCanvas(sheet, {
-        width: sheet.offsetWidth || widthPx,
-        height: sheet.offsetHeight || heightPx,
-        scale: 2.8,
-        backgroundColor: options?.pageBgColor || '#ffffff',
-        preservePreviewLayout: true,
-      });
-
-      ignoreEls.forEach((el, idx) => {
-        if (originalDisplays[idx]) {
-          el.style.setProperty('display', originalDisplays[idx]);
-        } else {
-          el.style.removeProperty('display');
-        }
-      });
+      let canvas: HTMLCanvasElement;
+      try {
+        canvas = await renderDomElementToCanvas(sheet, {
+          width: widthPx,
+          height: heightPx,
+          scale: PDF_TEXT_PAGE_SCALE,
+          backgroundColor: options?.pageBgColor || '#ffffff',
+          preservePreviewLayout: true,
+        });
+      } finally {
+        ignoreEls.forEach((el, idx) => {
+          if (originalDisplays[idx]) {
+            el.style.setProperty('display', originalDisplays[idx]);
+          } else {
+            el.style.removeProperty('display');
+          }
+        });
+      }
 
       results.push({ canvas, pageNumber: pageNum });
     }
@@ -4828,8 +4982,11 @@ export async function generateWordPdfBlob(
   const metrics = resolveWordDocumentMetrics(doc, {
     paperSize: options?.paperSize,
     orientation: options?.orientation,
+    zoom: 100,
     margins: options?.margins,
     customMargins: options?.customMargins,
+    showHeader: options?.showHeader,
+    showFooter: options?.showFooter,
   });
   const widthMm = metrics.widthMm;
   const heightMm = metrics.heightMm;
@@ -4859,6 +5016,7 @@ export async function generateWordPdfBlob(
     if (i > 0) {
       pdf.addPage([widthMm, heightMm], orientation);
     }
+    const jpegQuality = PDF_TEXT_PAGE_QUALITY;
     const jpegBytes = await new Promise<Uint8Array | null>((resolve) => {
       canvas.toBlob(
         async (blob) => {
@@ -4874,14 +5032,14 @@ export async function generateWordPdfBlob(
           }
         },
         'image/jpeg',
-        PDF_TEXT_PAGE_QUALITY
+        jpegQuality
       );
     });
 
     if (jpegBytes && jpegBytes.byteLength > 0) {
       pdf.addImage(jpegBytes, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
     } else {
-      const imgData = canvas.toDataURL('image/jpeg', PDF_TEXT_PAGE_QUALITY);
+      const imgData = canvas.toDataURL('image/jpeg', jpegQuality);
       pdf.addImage(imgData, 'JPEG', 0, 0, widthMm, heightMm, undefined, 'FAST');
     }
 
@@ -4889,7 +5047,26 @@ export async function generateWordPdfBlob(
     canvas.height = 0;
   }
 
-  return pdf.output('blob');
+  const basePdfBlob = pdf.output('blob');
+  try {
+    const syncedState = mergeWordStateWithPdfOptions(doc, options);
+    const fullSnapshot = buildSerializableWordSnapshot({ ...syncedState, title: rawTitle }, total);
+    let { marker, payload } = await compressPdfDocStatePayload(JSON.stringify(fullSnapshot));
+    if (payload.length > 500_000) {
+      const metaOnlySnapshot = { ...fullSnapshot, contentHtml: undefined };
+      ({ marker, payload } = await compressPdfDocStatePayload(JSON.stringify(metaOnlySnapshot)));
+    }
+    if (payload && payload.length <= 500_000) {
+      const comment =
+        marker === 'GZ'
+          ? `\n%OFFICE_PRO_DOC_STATE_GZ_START%${payload}%OFFICE_PRO_DOC_STATE_GZ_END%\n`
+          : `\n%OFFICE_PRO_DOC_STATE_START%${payload}%OFFICE_PRO_DOC_STATE_END%\n`;
+      return new Blob([basePdfBlob, comment], { type: 'application/pdf' });
+    }
+  } catch (embedErr) {
+    console.warn('PDF embedded state trailer skipped:', embedErr);
+  }
+  return basePdfBlob;
 }
 
 // Export Word Document as PDF file download
@@ -5432,63 +5609,6 @@ export function exportToExcelXLS(stateOrTitle: { title: string; sheets: ExcelShe
 
 export function exportToCSV(sheet: ExcelSheet, title: string = 'بيانات_الجدول') {
   exportExcelAsCsv(sheet, title);
-}
-
-// 300 DPI High Resolution Screenshot Capture Tool (لقطة شاشة الصفحة المعاينة بدقة 300 نقطة في البوصة)
-export async function captureElementScreenshot300Dpi(
-  element: HTMLElement,
-  options?: {
-    format?: 'png' | 'jpeg';
-    quality?: number;
-    backgroundColor?: string;
-  }
-): Promise<{ dataUrl: string; blob: Blob; width: number; height: number }> {
-  const isMobile = typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-  const scale = isMobile ? 2.8 : 3.0; // True 300 DPI scaling (210x297mm -> ~2480x3508px)
-  
-  // Temporarily hide page boundary dots, crop marks, and handles during capture
-  const originalStyles = new Map<HTMLElement, string>();
-  const unwantedElements = element.querySelectorAll('.resize-handle, .page-boundary-dot, .crop-mark');
-  unwantedElements.forEach((el) => {
-    const htmlEl = el as HTMLElement;
-    originalStyles.set(htmlEl, htmlEl.style.display);
-    htmlEl.style.display = 'none';
-  });
-
-  try {
-    const elWidth = Math.max(1, Math.round(element.offsetWidth || element.scrollWidth || 794));
-    const elHeight = Math.max(1, Math.round(element.offsetHeight || element.scrollHeight || 1123));
-    const canvas = await renderDomElementToCanvas(element, {
-      width: elWidth,
-      height: elHeight,
-      scale,
-      backgroundColor: options?.backgroundColor || '#ffffff',
-      fontNames: ['Cairo', 'Amiri', 'Tajawal'],
-      copyDocumentStyles: true,
-    });
-
-    const format = options?.format === 'jpeg' ? 'image/jpeg' : 'image/png';
-    const quality = options?.quality ?? (options?.format === 'jpeg' ? 0.95 : 1);
-    const dataUrl = canvas.toDataURL(format, quality);
-
-    const blob = await new Promise<Blob>((resolve) => {
-      canvas.toBlob((b) => resolve(b || new Blob()), format, quality);
-    });
-
-    return {
-      dataUrl,
-      blob,
-      width: canvas.width,
-      height: canvas.height,
-    };
-  } finally {
-    unwantedElements.forEach((el) => {
-      const htmlEl = el as HTMLElement;
-      if (originalStyles.has(htmlEl)) {
-        htmlEl.style.display = originalStyles.get(htmlEl)!;
-      }
-    });
-  }
 }
 
 export { downloadBlob };

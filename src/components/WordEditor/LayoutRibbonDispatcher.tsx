@@ -465,7 +465,7 @@ const LayoutRibbonDispatcherComponent: React.FC<LayoutRibbonDispatcherProps> = (
                 <button
                   type="button"
                   onClick={() => {
-                    onUpdateDoc({ showBorders: false, borderStyle: 'none', pageBorderStyle: 'none' });
+                    onUpdateDoc({ showBorders: false, borderStyle: 'none', pageBorderStyle: 'none', pageBorderArt: 'none', pageBorderPreset: 'none' });
                     setActiveMenu(null);
                     setMenuCoords(null);
                   }}
@@ -480,7 +480,7 @@ const LayoutRibbonDispatcherComponent: React.FC<LayoutRibbonDispatcherProps> = (
                 <button
                   type="button"
                   onClick={() => {
-                    onUpdateDoc({ showBorders: false, borderStyle: 'none', pageBorderStyle: 'none' });
+                    onUpdateDoc({ showBorders: false, borderStyle: 'none', pageBorderStyle: 'none', pageBorderArt: 'none', pageBorderPreset: 'none' });
                     setActiveMenu(null);
                     setMenuCoords(null);
                   }}

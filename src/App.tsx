@@ -136,7 +136,6 @@ import {
   parseDocxFile,
   parseExcelFile,
   parseCsvFile,
-  extractTextFromPdfRaw,
   parsePdfFile,
   sanitizeDocumentTitle,
   loadAnyDocument,
@@ -145,6 +144,7 @@ import {
   generateDocumentBlob,
   upsertLocalSavedDocument
 } from './utils/fileHandlers';
+import { validateExtractedPdfContent, normalizeExtractedPdfToEditableHtml } from './utils/pdfTextExtractor';
 import { 
   calculateUnifiedPaperDimensionsAndScale, 
   calculateUnifiedDocumentPages, 
@@ -298,20 +298,112 @@ export default function App() {
 
   const [activePdfSessionId, setActivePdfSessionId] = useState<string | null>(null);
 
-  const handleAppendPdfRecoveredHtml = useCallback((chunkHtml: string) => {
-    const cleanChunk = normalizeImportedWordHtml(chunkHtml);
-    if (!cleanChunk || !cleanChunk.trim()) return;
-    setWordState((prev) => {
-      const currentRaw = (prev.contentHtml || '').replace(/(?:<p[^>]*>\s*(?:<br\s*\/?>|&nbsp;|\s)*<\/p>\s*)+$/i, '');
-      const nextCombined = normalizeImportedWordHtml(`${currentRaw}${cleanChunk}`);
-      return {
-        ...prev,
-        contentHtml: nextCombined,
-      };
-    });
-  }, []);
+  const handleAppendPdfRecoveredHtml = useCallback(
+    (chunkHtml: string, pageResults?: Array<{ pageNumber: number; html: string }>) => {
+      const validPageResults = (pageResults || []).filter(
+        (pr) => Boolean(pr?.html?.trim()) && validateExtractedPdfContent(pr.html).isValid
+      );
+      const isChunkValid = Boolean(chunkHtml?.trim()) && validateExtractedPdfContent(chunkHtml).isValid;
+      if (validPageResults.length === 0 && !isChunkValid) {
+        return;
+      }
 
-  // Android Open Intent Modal State (تخير المستخدم بين الاستعراض السريع أو التحرير)
+      setWordState((prev) => {
+        const currentRaw = (prev.contentHtml || '').replace(/(?:<p[^>]*>\s*(?:<br\s*\/?>|&nbsp;|\s)*<\/p>\s*)+$/i, '');
+
+        if (validPageResults.length > 0 && typeof DOMParser !== 'undefined') {
+          try {
+            const parser = new DOMParser();
+            const docFrag = parser.parseFromString(`<div>${currentRaw}</div>`, 'text/html');
+            const root = docFrag.body.firstElementChild as HTMLElement | null;
+            if (root) {
+              let mutated = false;
+              const unmatchedHtml: string[] = [];
+
+              for (const pr of validPageResults) {
+                const isManualFallback = /data-pdf-fallback-page/.test(pr.html);
+                const cleanPage = normalizeExtractedPdfToEditableHtml(pr.html, {
+                  allowManualFallbackImages: isManualFallback,
+                });
+                if (!cleanPage || !cleanPage.trim() || !validateExtractedPdfContent(cleanPage).isValid) continue;
+                const buildTaggedFrag = () => {
+                  const temp = docFrag.createElement('div');
+                  temp.innerHTML = cleanPage;
+                  const frag = docFrag.createDocumentFragment();
+                  const children = Array.from(temp.childNodes);
+                  for (const node of children) {
+                    if (node.nodeType === 1 && !/data-pdf-fallback-page/.test(cleanPage)) {
+                      (node as HTMLElement).setAttribute('data-pdf-ocr-page', String(pr.pageNumber));
+                    }
+                    frag.appendChild(node);
+                  }
+                  return frag;
+                };
+
+                const existingOcrNodes = Array.from(
+                  root.querySelectorAll(`[data-pdf-ocr-page="${pr.pageNumber}"]`)
+                );
+                const placeholder = root.querySelector(`[data-pdf-fallback-page="${pr.pageNumber}"]`);
+                if (existingOcrNodes.length > 0 && !/data-pdf-fallback-page/.test(cleanPage)) {
+                  const first = existingOcrNodes[0];
+                  first.before(buildTaggedFrag());
+                  for (const el of existingOcrNodes) {
+                    el.remove();
+                  }
+                  mutated = true;
+                } else if (placeholder) {
+                  placeholder.replaceWith(buildTaggedFrag());
+                  mutated = true;
+                } else if (!/data-pdf-fallback-page/.test(cleanPage)) {
+                  const temp = docFrag.createElement('div');
+                  temp.innerHTML = cleanPage;
+                  for (const el of Array.from(temp.children)) {
+                    el.setAttribute('data-pdf-ocr-page', String(pr.pageNumber));
+                  }
+                  unmatchedHtml.push(temp.innerHTML);
+                  mutated = true;
+                } else {
+                  unmatchedHtml.push(cleanPage);
+                }
+              }
+
+              if (mutated) {
+                const unmatchedJoined = unmatchedHtml.join(`\n${MANUAL_PAGE_BREAK_HTML}\n`);
+                const mergedHtml = root.innerHTML.trim()
+                  ? (unmatchedJoined ? `${root.innerHTML}\n${MANUAL_PAGE_BREAK_HTML}\n${unmatchedJoined}` : root.innerHTML)
+                  : unmatchedJoined;
+                const finalNormalized = normalizeImportedWordHtml(mergedHtml);
+                if (!validateExtractedPdfContent(finalNormalized).isValid) {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  contentHtml: finalNormalized,
+                };
+              }
+            }
+          } catch {
+            // fallback to append below
+          }
+        }
+
+        if (!isChunkValid) return prev;
+        const cleanChunk = normalizeExtractedPdfToEditableHtml(chunkHtml, {
+          allowManualFallbackImages: /data-pdf-fallback-page/.test(chunkHtml),
+        });
+        if (!cleanChunk || !cleanChunk.trim() || !validateExtractedPdfContent(cleanChunk).isValid) return prev;
+        const nextCombined = normalizeImportedWordHtml(
+          currentRaw.trim() ? `${currentRaw}\n${MANUAL_PAGE_BREAK_HTML}\n${cleanChunk}` : cleanChunk
+        );
+        if (!validateExtractedPdfContent(nextCombined).isValid) return prev;
+        return {
+          ...prev,
+          contentHtml: nextCombined,
+        };
+      });
+    },
+    []
+  );  // Android Open Intent Modal State (تخير المستخدم بين الاستعراض السريع أو التحرير)
   const [intentModalState, setIntentModalState] = useState<{
     isOpen: boolean;
     fileName: string;
@@ -479,8 +571,18 @@ export default function App() {
         setIsReadMode(true);
         setIsPdfPreviewReaderOpen(true);
       } else {
+        const rawIncomingHtml = String(result.wordPartial?.contentHtml || '');
+        const isIncomingValid = validateExtractedPdfContent(rawIncomingHtml).isValid;
+        if (!isIncomingValid && !result.pdfRecoverySessionId) {
+          showToast('تم رفض محتوى غير صالح أو رموز مشفّرة قبل الإدراج.', 'error');
+          setIntentModalState((prev) => ({ ...prev, isOpen: false }));
+          return;
+        }
+        const safePartial = !isIncomingValid
+          ? { ...(result.wordPartial || {}), paperSize: 'A4' as const, direction: 'rtl' as const, textAlign: 'right' as const, contentHtml: '<p dir="rtl"><br></p>' }
+          : result.wordPartial;
         setWordState((prev) =>
-          mergeImportedWordState(prev, result.title || cleanDocTitle, result.wordPartial)
+          mergeImportedWordState(prev, result.title || cleanDocTitle, safePartial)
         );
         setActivePdfSessionId(result.pdfRecoverySessionId || null);
         setMode('word');
@@ -500,10 +602,25 @@ export default function App() {
         setMode('excel');
         setIsReadMode(false);
       } else {
-        setWordHistory((prev) => [...prev.slice(-35), wordState]);
-        setWordRedoStack([]);
+        const rawIncomingHtml = String(result.wordPartial?.contentHtml || '');
+        const isIncomingValid = validateExtractedPdfContent(rawIncomingHtml).isValid;
+        if (!isIncomingValid && !result.pdfRecoverySessionId) {
+          showToast('تم رفض محتوى غير صالح أو رموز مشفّرة قبل الإدراج أو الحفظ في السجل.', 'error');
+          setIntentModalState((prev) => ({ ...prev, isOpen: false }));
+          return;
+        }
+        const safePartial = !isIncomingValid
+          ? { ...(result.wordPartial || {}), paperSize: 'A4' as const, direction: 'rtl' as const, textAlign: 'right' as const, contentHtml: '<p dir="rtl"><br></p>' }
+          : result.wordPartial;
+        const hasExtractedText = Boolean(
+          String(safePartial?.contentHtml || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim()
+        );
+        if (hasExtractedText && isIncomingValid) {
+          setWordHistory((prev) => [...prev.slice(-35), wordState]);
+          setWordRedoStack([]);
+        }
         setWordState((prev) =>
-          mergeImportedWordState(prev, result.title || cleanDocTitle, result.wordPartial)
+          mergeImportedWordState(prev, result.title || cleanDocTitle, safePartial)
         );
         setActivePdfSessionId(result.pdfRecoverySessionId || null);
         setMode('word');
@@ -5987,23 +6104,44 @@ export default function App() {
           }
           if (universalRes.success && universalRes.htmlContent) {
             const cleanImportedHtml = normalizeImportedWordHtml(universalRes.htmlContent);
-            setWordHistory((prev) => [...prev.slice(-35), wordStateRef.current]);
-            setWordRedoStack([]);
+            const validation = validateExtractedPdfContent(cleanImportedHtml);
+            if (!validation.isValid && !universalRes.pdfRecoverySessionId) {
+              throw new Error(validation.reason || 'تم رفض مخرجات تالفة أو مشفّرة قبل الإدراج.');
+            }
+            const safeHtml = validation.isValid ? cleanImportedHtml : '<p dir="rtl"><br></p>';
+            const hasRealText = Boolean(safeHtml.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim());
+            if (hasRealText && validation.isValid) {
+              setWordHistory((prev) => [...prev.slice(-35), wordStateRef.current]);
+              setWordRedoStack([]);
+            }
             setWordState((prev) =>
               mergeImportedWordState(prev, universalRes.title || cleanDocTitle, {
                 ...(universalRes.wordPartial || {}),
-                contentHtml: cleanImportedHtml,
+                ...(!validation.isValid ? { paperSize: 'A4', direction: 'rtl', textAlign: 'right' } : {}),
+                contentHtml: safeHtml,
               })
             );
             setActivePdfSessionId(universalRes.pdfRecoverySessionId || null);
             setMode('word');
-            setLastSavedText(`تم فتح المستند (${cleanDocTitle}) بنجاح 📄✓`);
-            showToast(`تم استيراد وفتح المستند (${cleanDocTitle}) بنجاح`, 'local');
+            setLastSavedText(
+              hasRealText
+                ? `تم فتح المستند (${cleanDocTitle}) بنجاح 📄✓`
+                : `تم تجهيز المستند (${cleanDocTitle}) — في انتظار استخراج النص`
+            );
+            if (hasRealText) {
+              showToast(`تم استيراد وفتح المستند (${cleanDocTitle}) بنجاح`, 'local');
+            }
             setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2500);
             return;
           }
-        } catch (uErr) {
+          if (!universalRes.success && ext === 'pdf' && universalRes.error && !/worker/i.test(universalRes.error)) {
+            throw new Error(universalRes.error);
+          }
+        } catch (uErr: any) {
           console.warn('UniversalImporter file import attempt notice:', uErr);
+          if (ext === 'pdf' && /latin1|خام|تالف|محمي|رموز|Mojibake/i.test(String(uErr?.message || ''))) {
+            throw uErr;
+          }
         }
       }
 
@@ -6044,18 +6182,35 @@ export default function App() {
         const resolvedContentHtml = partial.contentHtml
           ? (isFullSavedSnapshot ? partial.contentHtml : normalizeImportedWordHtml(partial.contentHtml))
           : undefined;
-        setWordHistory((prev) => [...prev.slice(-35), wordStateRef.current]);
-        setWordRedoStack([]);
+        const validation = validateExtractedPdfContent(resolvedContentHtml || '');
+        if (!validation.isValid && !result.pdfRecoverySessionId) {
+          throw new Error(validation.reason || 'تم رفض مخرجات تالفة أو مشفّرة قبل الإدراج.');
+        }
+        const safeContentHtml = validation.isValid ? resolvedContentHtml : '<p dir="rtl"><br></p>';
+        const hasRealText = Boolean(
+          String(safeContentHtml || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim()
+        );
+        if (hasRealText && validation.isValid) {
+          setWordHistory((prev) => [...prev.slice(-35), wordStateRef.current]);
+          setWordRedoStack([]);
+        }
         setWordState((prev) =>
           mergeImportedWordState(prev, result.title || cleanDocTitle, {
             ...partial,
-            ...(resolvedContentHtml ? { contentHtml: resolvedContentHtml } : {}),
+            ...(!validation.isValid ? { paperSize: 'A4', direction: 'rtl', textAlign: 'right' } : {}),
+            ...(safeContentHtml ? { contentHtml: safeContentHtml } : {}),
           })
         );
         setActivePdfSessionId(result.pdfRecoverySessionId || null);
         setMode('word');
-        setLastSavedText(`تم فتح المستند (${result.title || cleanDocTitle}) بنجاح 📄✓`);
-        showToast(`تم استيراد وفتح المستند (${result.title || cleanDocTitle}) بنجاح`, 'local');
+        setLastSavedText(
+          hasRealText
+            ? `تم فتح المستند (${result.title || cleanDocTitle}) بنجاح 📄✓`
+            : `تم تجهيز المستند (${result.title || cleanDocTitle}) — في انتظار استخراج النص`
+        );
+        if (hasRealText) {
+          showToast(`تم استيراد وفتح المستند (${result.title || cleanDocTitle}) بنجاح`, 'local');
+        }
       }
       setTimeout(() => setLastSavedText('محفوظ تلقائياً'), 2500);
     } catch (err: any) {
@@ -6259,7 +6414,11 @@ export default function App() {
   }, [wordState.contentHtml, mode]);
 
   const { wordCount, charCount } = useMemo(() => {
-    const cleanWordText = (debouncedWordStatsHtml || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+    const html = debouncedWordStatsHtml || '';
+    if (!validateExtractedPdfContent(html).isValid) {
+      return { wordCount: 0, charCount: 0 };
+    }
+    const cleanWordText = html.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
     return {
       wordCount: cleanWordText ? cleanWordText.split(/\s+/).length : 0,
       charCount: cleanWordText.length,
@@ -6946,6 +7105,7 @@ export default function App() {
             onTargetFocus={handleWordTargetFocus}
             isDarkMode={isDarkMode}
             isReadMode={isReadMode}
+            onToggleReadMode={() => setIsReadMode((r) => !r)}
             suppressSystemKeyboard={suppressSystemKeyboard}
             onAddNewPage={handleAddNewPageCb}
             onInsertPageBreak={handleInsertPageBreakCb}
@@ -7403,6 +7563,12 @@ export default function App() {
         mode={mode}
         wordState={wordState}
         excelSheets={[currentSheet, ...excelState.sheets.filter((s) => s.id !== currentSheet?.id)].filter(Boolean)}
+        onSwitchToEditMode={() => {
+          setIsPdfPreviewReaderOpen(false);
+          setIsReadMode(false);
+          setMode(mode);
+          setLastSavedText('تم التبديل إلى وضع التحرير الكامل ✓');
+        }}
       />
 
       {/* Android Open Intent Choice Modal (تخيير فتح المستند بين الاستعراض أو التحرير الكامل) */}
