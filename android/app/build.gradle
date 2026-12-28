@@ -7,20 +7,20 @@ android {
         applicationId "com.aistudio.documenteditor.abxzw2"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        def resolvedVersionCode = (System.getenv("ANDROID_VERSION_CODE")
+            ?: (project.hasProperty("androidVersionCode") ? project.property("androidVersionCode") : "2")).toString().toInteger()
+        def resolvedVersionName = (System.getenv("ANDROID_VERSION_NAME")
+            ?: (project.hasProperty("androidVersionName") ? project.property("androidVersionName") : "1.0.1")).toString()
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"
         }
-        aaptOptions {
-             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
-             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
-            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
-        }
     }
     androidResources {
         noCompress += ["arsc"]
+        ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*aistudio*:!server.cjs:!server.js:!index.js:!*.map'
     }
     packaging {
         jniLibs {

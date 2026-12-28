@@ -1,4 +1,4 @@
-name: Build & Release Android APK
+name: Build & Release Android APK & AAB
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build Web Assets & Android APK
+    name: Build Web Assets & Android Release Artifacts
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -43,11 +43,25 @@ jobs:
       - name: Build Web Application
         run: npm run build
 
-      - name: Sync Capacitor Android
+      - name: Stage Clean Web Assets & Sync Capacitor Android
         run: |
+          rm -rf android/app/src/main/assets/public
           mkdir -p android/app/src/main/assets/public
+          # Exclude server bundles, source maps, and AI Studio attachment cache from mobile APK/AAB
           cp -r dist/* android/app/src/main/assets/public/
-          npx cap sync android || echo "Capacitor sync completed with fallback"
+          rm -rf android/app/src/main/assets/public/assets/aistudio \
+                 android/app/src/main/assets/public/server.cjs \
+                 android/app/src/main/assets/public/server.js \
+                 android/app/src/main/assets/public/index.js \
+                 android/app/src/main/assets/public/server.cjs.map
+          npx cap sync android
+          rm -rf android/app/src/main/assets/public/assets/aistudio \
+                 android/app/src/main/assets/public/server.cjs \
+                 android/app/src/main/assets/public/server.js \
+                 android/app/src/main/assets/public/index.js \
+                 android/app/src/main/assets/public/server.cjs.map
+          echo "Staged Android web assets size:"
+          du -sh android/app/src/main/assets/public
           mkdir -p android/capacitor-cordova-android-plugins
           if [ ! -f android/capacitor-cordova-android-plugins/cordova.variables.gradle ]; then
             printf '%s\n' \
@@ -87,35 +101,44 @@ jobs:
           EOF
             echo "Loaded external release keystore from repository secrets."
           else
+            echo "::warning::Repository signing secrets are missing; generating an ephemeral keystore. Configure ANDROID_KEYSTORE_BASE64/PASSWORD/ALIAS/KEY_PASSWORD secrets for stable SHA-256 upgrades."
             ./android/generate-release-keystore.sh
           fi
 
-      - name: Build Android Release APK (assembleRelease)
+      - name: Build Android Release APK & AAB (clean assembleRelease bundleRelease)
         env:
           JAVA_OPTS: "-Djava.awt.headless=true -Xmx2048m"
           GRADLE_OPTS: "-Djava.awt.headless=true -Dorg.gradle.daemon=false"
         run: |
           cd android
-          ./gradlew clean assembleRelease --stacktrace -Dorg.gradle.daemon=false
+          ./gradlew clean assembleRelease bundleRelease --stacktrace -Dorg.gradle.daemon=false
 
-      - name: Zipalign, Sign (v1+v2+v3) & Verify app-release.apk
+      - name: Zipalign, Sign (v1+v2+v3) & Verify APK + AAB
         run: |
-          ./android/sign-and-verify-release.sh android/app/build/outputs/apk/release
+          ./android/sign-and-verify-release.sh \
+            android/app/build/outputs/apk/release \
+            android/app/build/outputs/bundle/release/app-release.aab
 
-      - name: Prepare Final app-release.apk Output
+      - name: Prepare Final Release Outputs
         run: |
           rm -rf build-artifacts
           mkdir -p build-artifacts
           cp -p android/app/build/outputs/apk/release/app-release.apk build-artifacts/app-release.apk
+          cp -p android/app/build/outputs/apk/release/app-release.apk.sha256 build-artifacts/app-release.apk.sha256
+          if [ -f android/app/build/outputs/bundle/release/app-release.aab ]; then
+            cp -p android/app/build/outputs/bundle/release/app-release.aab build-artifacts/app-release.aab
+            cp -p android/app/build/outputs/bundle/release/app-release.aab.sha256 build-artifacts/app-release.aab.sha256
+          fi
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
-          "$APKSIGNER" verify --verbose build-artifacts/app-release.apk
+          "$APKSIGNER" verify --verbose --print-certs build-artifacts/app-release.apk
+          ls -lh build-artifacts/
 
-      - name: Upload APK Artifact (app-release.apk)
+      - name: Upload APK & AAB Artifacts
         uses: actions/upload-artifact@v4
         continue-on-error: true
         with:
-          name: app-release-apk
-          path: build-artifacts/app-release.apk
+          name: android-release-artifacts
+          path: build-artifacts/
           retention-days: 7
 
       - name: Upload Web Build (HTML/JS/CSS)
@@ -126,20 +149,21 @@ jobs:
           path: dist/
           retention-days: 1
 
-      - name: Release Android APK (GitHub Release)
+      - name: Release Android APK & AAB (GitHub Release)
         uses: softprops/action-gh-release@v2
         if: success()
         continue-on-error: true
         with:
           tag_name: latest
-          name: "Word & Excel Editor APK - Latest Build"
-          body: "Official signed Android Release APK (zipaligned + apksigner v1/v2/v3 verified) — app-release.apk."
-          files: build-artifacts/app-release.apk
+          name: "Word & Excel Editor APK & AAB - Latest Build"
+          body: "Official signed Android Release APK & AAB (16KB/4-byte zipaligned + apksigner v1/v2/v3 verified + SHA-256 checksums)."
+          files: build-artifacts/*
 
       - name: Build Success Notification
         run: |
           echo "=========================================================="
-          echo "✅ Release build, zipalign, and apksigner verification completed!"
-          echo "📱 Android APK file: build-artifacts/app-release.apk"
-          echo "🌐 Web assets built into dist/"
+          echo "✅ Clean Release build, zipalign, and verification completed!"
+          echo "📱 Android APK: build-artifacts/app-release.apk"
+          echo "📦 Android AAB: build-artifacts/app-release.aab"
+          echo "🔐 Checksums:   build-artifacts/*.sha256"
           echo "=========================================================="

@@ -1,21 +1,36 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep source line numbers for debugging release stack traces
+-keepattributes SourceFile,LineNumberTable
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep WebView JavaScript interfaces intact (e.g. AndroidPrintBridge)
+-keepattributes JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class com.aistudio.documenteditor.abxzw2.MainActivity$AndroidPrintBridge {
+    public *;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Capacitor bridge, plugins, and annotations
+-keep class com.getcapacitor.** { *; }
+-keep interface com.getcapacitor.** { *; }
+-keep class com.capacitorjs.** { *; }
+-keep class * extends com.getcapacitor.Plugin { *; }
+-keepclassmembers class * extends com.getcapacitor.Plugin {
+    @com.getcapacitor.PluginMethod public <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Cordova compatibility classes referenced by Capacitor plugins
+-keep class org.apache.cordova.** { *; }
+-dontwarn org.apache.cordova.**
+
+# Keep AndroidX WebKit / Print / FileProvider classes
+-keep class androidx.core.content.FileProvider { *; }
+-keep class androidx.webkit.** { *; }
+-dontwarn androidx.webkit.**
+
+# Keep JSON classes used by native bridge
+-keep class org.json.** { *; }
+
+# Keep MainActivity and lifecycle callbacks
+-keep public class com.aistudio.documenteditor.abxzw2.MainActivity { *; }
