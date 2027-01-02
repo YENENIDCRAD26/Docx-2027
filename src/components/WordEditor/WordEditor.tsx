@@ -2736,6 +2736,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
   const lastEnterTimeRef = useRef<number>(0);
   const isHandlingEnterRef = useRef<boolean>(false);
   const virtualDeleteUndoPushedInHoldRef = useRef<boolean>(false);
+  const lastVirtualDeleteUndoAtRef = useRef<number>(0);
   const pushUndoSnapshot = useCallback(() => {
     window.dispatchEvent(new CustomEvent('word-prepare-atomic-history'));
   }, []);
@@ -4377,10 +4378,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       typingSyncRafRef.current = null;
     }
 
-    // Coalesce page overflow measurement into requestAnimationFrame (throttled ~340ms during rapid bursts, immediate next-frame on Enter/IME commit)
+    // Fast Input Path: coalesce page overflow measurement into requestAnimationFrame
+    // (throttled >= 550ms during rapid bursts, immediate next-frame on Enter/IME commit)
+    // so free typing only touches the active paragraph without forcing full reflow or multi-page sync.
     if (!isWebMode && activeEl && !isComposingRef.current) {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if ((checkOverflowSoon || now - lastOverflowCheckAtRef.current >= 340) && overflowCheckRafRef.current === null) {
+      if ((checkOverflowSoon || now - lastOverflowCheckAtRef.current >= 550) && overflowCheckRafRef.current === null) {
         overflowCheckRafRef.current = requestAnimationFrame(() => {
           overflowCheckRafRef.current = null;
           lastOverflowCheckAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -4425,7 +4428,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           pendingTypingPageIdxRef.current = undefined;
           syncLinkedDocumentFlow(idx, false);
         });
-      }, 420);
+      }, 450);
     };
     scheduleTypingFlush();
   }, [editorRef, isWebMode, measureUnscaledContentHeightPx, paperMetrics, syncLinkedDocumentFlow]);
@@ -5697,6 +5700,26 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     }
   }, [alignCaretToViewportCenter, docState.direction, placeCaretAtLogicalOffset, pushUndoSnapshot, recalculateActiveKashidaBlocks, saveExactRange, syncLinkedDocumentFlow]);
 
+  const preserveOrderedListStartOffset = useCallback((listEl: HTMLElement | null) => {
+    if (!listEl || listEl.tagName !== 'OL') return;
+    const rawStart =
+      listEl.getAttribute('start') ||
+      listEl.getAttribute('data-start') ||
+      listEl.getAttribute('data-list-start');
+    if (rawStart !== null && rawStart !== '') {
+      const parsedStart = parseInt(rawStart, 10);
+      if (Number.isFinite(parsedStart) && parsedStart >= 1) {
+        listEl.setAttribute('start', String(parsedStart));
+        listEl.setAttribute('data-start', String(parsedStart));
+        listEl.style.setProperty('--list-start-offset', String(Math.max(0, parsedStart - 1)));
+      }
+    }
+    const existingStyle = listEl.getAttribute('data-numbering-style');
+    if (existingStyle) {
+      listEl.setAttribute('data-numbering-style', existingStyle);
+    }
+  }, []);
+
   const performIntraPageBackspace = useCallback((pageIdx: number): boolean => {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) return false;
@@ -5739,13 +5762,23 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         }
         currentBlock.remove();
         parentList.parentNode?.insertBefore(p, parentList);
-        if (parentList.children.length === 0) parentList.remove();
+        if (parentList.children.length === 0) {
+          parentList.remove();
+        } else {
+          preserveOrderedListStartOffset(parentList);
+        }
         placeCaretAtLogicalOffset(p, 0, sel);
         saveExactRange();
         pendingIsDeleteOpRef.current = true;
         lastInputTypeRef.current = 'deleteContentBackward';
-        syncLinkedDocumentFlow(pageIdx, true);
-        requestAnimationFrame(() => alignCaretToViewportCenter(false));
+        handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
+        requestAnimationFrame(() => {
+          if (p.isConnected) {
+            placeCaretAtLogicalOffset(p, 0, window.getSelection() || undefined);
+            saveExactRange();
+          }
+          alignCaretToViewportCenter(false);
+        });
         return true;
       }
 
@@ -5762,14 +5795,21 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         prevLi.innerHTML = '<br>';
       }
       currentBlock.remove();
+      preserveOrderedListStartOffset(parentList);
       prevLi.removeAttribute('data-flow-item-id');
       prevLi.removeAttribute('data-flow-part');
       placeCaretAtLogicalOffset(prevLi, seamOffset, sel);
       saveExactRange();
       pendingIsDeleteOpRef.current = true;
       lastInputTypeRef.current = 'deleteContentBackward';
-      syncLinkedDocumentFlow(pageIdx, true);
-      requestAnimationFrame(() => alignCaretToViewportCenter(false));
+      handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
+      requestAnimationFrame(() => {
+        if (prevLi.isConnected) {
+          placeCaretAtLogicalOffset(prevLi, seamOffset, window.getSelection() || undefined);
+          saveExactRange();
+        }
+        alignCaretToViewportCenter(false);
+      });
       return true;
     }
 
@@ -5831,10 +5871,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     lastInputTypeRef.current = 'deleteContentBackward';
     handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
     requestAnimationFrame(() => {
+      if (prevLeaf.isConnected) {
+        placeCaretAtLogicalOffset(prevLeaf, seamOffset, window.getSelection() || undefined);
+        saveExactRange();
+      }
       alignCaretToViewportCenter(false);
     });
     return true;
-  }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, unifiedPages.length]);
+  }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, preserveOrderedListStartOffset, saveExactRange, unifiedPages.length]);
 
   const performIntraPageForwardDelete = useCallback((pageIdx: number): boolean => {
     const sel = window.getSelection();
@@ -5901,7 +5945,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
     if (nextLeaf !== nextBlock) {
       nextLeaf.remove();
-      if (nextBlock.children.length === 0) nextBlock.remove();
+      if (nextBlock.children.length === 0) {
+        nextBlock.remove();
+      } else {
+        preserveOrderedListStartOffset(nextBlock);
+      }
     } else {
       nextBlock.remove();
     }
@@ -5913,9 +5961,15 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     pendingIsDeleteOpRef.current = true;
     lastInputTypeRef.current = 'deleteContentForward';
     handleInput(pageIdx, false, pageIdx < unifiedPages.length - 1);
-    requestAnimationFrame(() => alignCaretToViewportCenter(false));
+    requestAnimationFrame(() => {
+      if (currentBlock.isConnected) {
+        placeCaretAtLogicalOffset(currentBlock, seamOffset, window.getSelection() || undefined);
+        saveExactRange();
+      }
+      alignCaretToViewportCenter(false);
+    });
     return true;
-  }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, saveExactRange, unifiedPages.length]);
+  }, [alignCaretToViewportCenter, editorRef, handleInput, measureLogicalLengthBefore, placeCaretAtLogicalOffset, preserveOrderedListStartOffset, saveExactRange, unifiedPages.length]);
 
   const COMBINING_MARK_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E4\u06E7-\u06E8\u06EA-\u06ED\u0300-\u036F\uFE00-\uFE0F\u200D]/;
   const ZERO_WIDTH_CHAR_RE = /[\u200B\uFEFF\u200E\u200F\u2066-\u2069]/;
@@ -5961,7 +6015,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       deletingLockRef: React.MutableRefObject<boolean>,
       onSync: (forceRepaginate?: boolean) => void,
       onPushUndo: () => void,
-      options?: { pageIdx?: number; forceWordDelete?: boolean }
+      options?: { pageIdx?: number; forceWordDelete?: boolean; fromRepeat?: boolean }
     ): boolean => {
       if (deletingLockRef.current) return true;
       const sel = window.getSelection();
@@ -5973,6 +6027,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
       const pageIdx = options?.pageIdx ?? 0;
       const forceWordDelete = Boolean(options?.forceWordDelete);
+      const fromRepeat = Boolean(options?.fromRepeat);
+      let rafPinAnchor: { block: HTMLElement; offset: number } | null = null;
 
       deletingLockRef.current = true;
       let didMutate = false;
@@ -5989,11 +6045,58 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           sel.addRange(r);
         };
 
+        const BIDI_ISOLATE_SELECTOR =
+          'bdi, [data-numeric="true"], [data-financial="true"], [data-bidi-isolate="true"], [style*="unicode-bidi: isolate"], [style*="unicode-bidi:isolate"]';
+
+        const findBidiIsolateHost = (node: Node, stopAt: HTMLElement | null): HTMLElement | null => {
+          const startEl =
+            node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+          if (!startEl) return null;
+          const iso = startEl.closest(BIDI_ISOLATE_SELECTOR) as HTMLElement | null;
+          if (!iso || !editorRoot.contains(iso)) return null;
+          if (stopAt && stopAt !== iso && !stopAt.contains(iso)) return null;
+          return iso;
+        };
+
         const cleanupEmptyTextNodeInPlace = (tn: Text, block: HTMLElement | null) => {
+          const isoHost = findBidiIsolateHost(tn, block);
           const parent = tn.parentNode;
           if (!parent) return;
           const idx = Array.from(parent.childNodes).indexOf(tn);
           parent.removeChild(tn);
+
+          // If deleting removed the last character inside an isolated numeric/financial span, remove the empty span cleanly
+          if (
+            isoHost &&
+            isoHost !== block &&
+            !(isoHost.textContent || '').replace(/[\u200B\uFEFF\u200E\u200F\u2066-\u2069]/g, '').length &&
+            !isoHost.querySelector('img, svg, br, [data-word-shape]')
+          ) {
+            const isoParent = isoHost.parentNode;
+            if (isoParent) {
+              const isoIdx = Array.from(isoParent.childNodes).indexOf(isoHost);
+              isoParent.removeChild(isoHost);
+              const host = block || (isoParent as HTMLElement);
+              if (
+                !(host.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
+                !host.querySelector('img, table, hr, svg, br, [data-word-shape]')
+              ) {
+                host.appendChild(document.createElement('br'));
+                setCollapsedRange(host, 0);
+                rafPinAnchor = { block: host, offset: 0 };
+                return;
+              }
+              setCollapsedRange(isoParent, isoIdx);
+              if (block && block.contains(isoParent)) {
+                rafPinAnchor = {
+                  block,
+                  offset: measureLogicalLengthBefore(block, isoParent, isoIdx),
+                };
+              }
+              return;
+            }
+          }
+
           const host = block || (parent as HTMLElement);
           if (
             !(host.textContent || '').replace(/[\u200B\uFEFF]/g, '').length &&
@@ -6001,6 +6104,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           ) {
             host.appendChild(document.createElement('br'));
             setCollapsedRange(host, 0);
+            rafPinAnchor = { block: host, offset: 0 };
             return;
           }
           setCollapsedRange(parent, idx);
@@ -6083,8 +6187,13 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 if (!(p.textContent || '').length && !p.querySelector('img, table, br')) p.innerHTML = '<br>';
                 currentBlock.remove();
                 parentList.parentNode?.insertBefore(p, parentList);
-                if (parentList.children.length === 0) parentList.remove();
+                if (parentList.children.length === 0) {
+                  parentList.remove();
+                } else {
+                  preserveOrderedListStartOffset(parentList);
+                }
                 setCollapsedRange(p, 0);
+                rafPinAnchor = { block: p, offset: 0 };
                 didMutate = true;
                 return true;
               }
@@ -6099,9 +6208,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
                 prevLi.innerHTML = '<br>';
               }
               currentBlock.remove();
+              preserveOrderedListStartOffset(parentList);
               prevLi.removeAttribute('data-flow-item-id');
               prevLi.removeAttribute('data-flow-part');
               placeCaretAtLogicalOffset(prevLi, seamOffset, sel);
+              rafPinAnchor = { block: prevLi, offset: seamOffset };
               didMutate = true;
               return true;
             }
@@ -6149,6 +6260,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               prevLeaf.removeAttribute('data-flow-id');
               prevLeaf.removeAttribute('data-flow-part');
               placeCaretAtLogicalOffset(prevLeaf, seamOffset, sel);
+              rafPinAnchor = { block: prevLeaf, offset: seamOffset };
               didMutate = true;
               return true;
             }
@@ -6166,6 +6278,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         if (startContainer.nodeType === Node.TEXT_NODE && startOffset > 0) {
           const tn = startContainer as Text;
           const beforeText = (tn.nodeValue || '').slice(0, startOffset);
+          const isoHost = findBidiIsolateHost(tn, currentBlock);
           const delLen = forceWordDelete
             ? getPrevWordDeleteLength(beforeText)
             : getPrevCharClusterLength(beforeText);
@@ -6175,7 +6288,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             if ((tn.nodeValue || '').length === 0) {
               cleanupEmptyTextNodeInPlace(tn, currentBlock);
             } else {
-              setCollapsedRange(tn, startOffset - delLen);
+              const nextOffset = startOffset - delLen;
+              setCollapsedRange(tn, nextOffset);
+              if (isoHost && currentBlock) {
+                rafPinAnchor = {
+                  block: currentBlock,
+                  offset: measureLogicalLengthBefore(currentBlock, tn, nextOffset),
+                };
+              }
             }
             didMutate = true;
             return true;
@@ -6208,6 +6328,7 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
           if (prevCandidate.nodeType === Node.TEXT_NODE) {
             const tn = prevCandidate as Text;
             const txt = tn.nodeValue || '';
+            const isoHost = findBidiIsolateHost(tn, currentBlock);
             const delLen = forceWordDelete
               ? getPrevWordDeleteLength(txt)
               : getPrevCharClusterLength(txt);
@@ -6217,7 +6338,14 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
               if ((tn.nodeValue || '').length === 0) {
                 cleanupEmptyTextNodeInPlace(tn, currentBlock);
               } else {
-                setCollapsedRange(tn, txt.length - delLen);
+                const nextOffset = txt.length - delLen;
+                setCollapsedRange(tn, nextOffset);
+                if (isoHost && currentBlock) {
+                  rafPinAnchor = {
+                    block: currentBlock,
+                    offset: measureLogicalLengthBefore(currentBlock, tn, nextOffset),
+                  };
+                }
               }
               didMutate = true;
               return true;
@@ -6229,6 +6357,12 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
             prevCandidate.parentNode?.removeChild(prevCandidate);
             if (parent) {
               setCollapsedRange(parent, idx);
+              if (currentBlock && currentBlock.contains(parent)) {
+                rafPinAnchor = {
+                  block: currentBlock,
+                  offset: measureLogicalLengthBefore(currentBlock, parent, idx),
+                };
+              }
             }
             didMutate = true;
             return true;
@@ -6240,7 +6374,28 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         if (didMutate) {
           pendingIsDeleteOpRef.current = true;
           lastInputTypeRef.current = 'deleteContentBackward';
-          onSync(false);
+          if (rafPinAnchor) {
+            const anchor = rafPinAnchor;
+            requestAnimationFrame(() => {
+              if (
+                deletingLockRef.current ||
+                !anchor.block.isConnected ||
+                lastInputTypeRef.current !== 'deleteContentBackward'
+              ) {
+                return;
+              }
+              const liveSel = window.getSelection();
+              if (!liveSel) return;
+              placeCaretAtLogicalOffset(anchor.block, anchor.offset, liveSel);
+              saveExactRange();
+            });
+          }
+          if (!fromRepeat) {
+            onSync(false);
+          } else {
+            // Defer heavy syncLinkedDocumentFlow while user holds DELETE; lightweight debounced input keeps state accurate
+            handleInput(pageIdx, false, false);
+          }
         }
         // Keep lock active through the synchronous event turn so trailing beforeinput/selectionchange cannot interfere
         deletingLockRef.current = false;
@@ -6249,8 +6404,11 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
     [
       docState.direction,
       handleCrossPageBoundaryEdit,
+      handleInput,
       measureLogicalLengthBefore,
       placeCaretAtLogicalOffset,
+      preserveOrderedListStartOffset,
+      saveExactRange,
     ]
   );
 
@@ -6302,10 +6460,6 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
       return performSmartEnterSplit(pageIdx, Boolean(detail.shift));
     }
     if (detail.action === 'delete') {
-      if (typingSyncTimerRef.current) {
-        clearTimeout(typingSyncTimerRef.current);
-        typingSyncTimerRef.current = null;
-      }
       if (typingSyncRafRef.current !== null) {
         cancelAnimationFrame(typingSyncRafRef.current);
         typingSyncRafRef.current = null;
@@ -6314,22 +6468,30 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
         cancelAnimationFrame(overflowCheckRafRef.current);
         overflowCheckRafRef.current = null;
       }
-      pendingTypingPageIdxRef.current = undefined;
-      if (!detail.fromRepeat) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!detail.fromRepeat && nowMs - lastVirtualDeleteUndoAtRef.current > 420) {
         virtualDeleteUndoPushedInHoldRef.current = false;
       }
       const pushUndoOnce = () => {
         if (!virtualDeleteUndoPushedInHoldRef.current) {
           virtualDeleteUndoPushedInHoldRef.current = true;
+          lastVirtualDeleteUndoAtRef.current = nowMs;
           pushUndoSnapshot();
         }
       };
       return deleteAtLiveCaret(
         pageEl,
         isDeletingRef,
-        (forceRepaginate?: boolean) => syncLinkedDocumentFlow(pageIdx, Boolean(forceRepaginate)),
+        () => {
+          // مسار سريع: تأجيل syncLinkedDocumentFlow ودمج/ترقيم الصفحات ومزامنة إكسل إلى مؤقت debounce (450ms)
+          handleInput(pageIdx, false, false);
+        },
         pushUndoOnce,
-        { pageIdx, forceWordDelete: Boolean(detail.forceWordDelete) }
+        {
+          pageIdx,
+          forceWordDelete: Boolean(detail.forceWordDelete),
+          fromRepeat: Boolean(detail.fromRepeat),
+        }
       );
     }
     return false;
@@ -12171,6 +12333,8 @@ export const WordEditor: React.FC<WordEditorProps> = React.memo(({
 
                   <div
                     id={isFirst ? "word-document-page" : `word-document-page-${pageIdx}`}
+                    data-active-page={pageIdx === activeFocusedPageIdx ? 'true' : 'false'}
+                    data-page-offscreen={!isWebMode && pageIdx !== activeFocusedPageIdx && Math.abs(pageIdx - activeFocusedPageIdx) > 1 ? 'true' : 'false'}
                     onClick={(e) => {
                       if (isReadMode) return;
                       const target = e.target as HTMLElement | null;

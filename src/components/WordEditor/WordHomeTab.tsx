@@ -45,7 +45,9 @@ import {
   ArrowUpDown,
   Hash,
   AlertTriangle,
-  FileCheck2
+  FileCheck2,
+  Plus,
+  Settings
 } from 'lucide-react';
 import { WordDocumentState } from '../../types';
 import { 
@@ -92,6 +94,12 @@ import {
   RECENT_FONTS_UPDATED_EVENT,
   normalizeFontPrimaryName,
 } from '../../utils/recentFonts';
+import {
+  CUSTOM_FONTS_UPDATED_EVENT,
+  type CustomFontRecord,
+  getInstalledCustomFonts,
+} from '../../utils/customFontsManager';
+import { CustomFontsModal } from './CustomFontsModal';
 
 export const FONT_GROUPS = [
   {
@@ -741,6 +749,38 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     docPatch?: Partial<WordDocumentState>;
     hasDomChange: boolean;
   } | null>(null);
+  const spacingDragRafRef = useRef<number | null>(null);
+  const pendingSpacingFrameRef = useRef<(() => void) | null>(null);
+  const cachedSpacingTargetBlocksRef = useRef<HTMLElement[] | null>(null);
+  const spacingDragStrippedKeyRef = useRef<string | null>(null);
+  const spacingBidiGuardKeyRef = useRef<string | null>(null);
+  const lastSpacingMutationMetaRef = useRef<{
+    kind: 'letterSpacing' | 'wordSpacing' | 'lineSpacing' | 'paragraphAfter' | 'paragraphBefore';
+    scope: 'selected' | 'paragraph' | 'wholeDoc';
+    value: number;
+    unit: 'px' | 'em' | 'pt';
+    cssVal: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (activeDropdown !== 'spacing' && !showAdvancedSpacingSheet) {
+      cachedSpacingTargetBlocksRef.current = null;
+      spacingDragStrippedKeyRef.current = null;
+      spacingBidiGuardKeyRef.current = null;
+    }
+  }, [activeDropdown, showAdvancedSpacingSheet]);
+
+  useEffect(() => {
+    return () => {
+      if (spacingDragRafRef.current !== null) {
+        cancelAnimationFrame(spacingDragRafRef.current);
+        spacingDragRafRef.current = null;
+      }
+      pendingSpacingFrameRef.current = null;
+      cachedSpacingTargetBlocksRef.current = null;
+      document.getElementById('word-spacing-drag-preview-style')?.remove();
+    };
+  }, []);
   const [fontSearchQuery, setFontSearchQuery] = useState<string>('');
   const [recentFonts, setRecentFonts] = useState<RecentFontEntry[]>(() => loadRecentFonts());
   const [activeCaretFontFamily, setActiveCaretFontFamily] = useState<string>(docState.fontFamily || "'Amiri', serif");
@@ -771,21 +811,34 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   const [lineFitKashidaChoice, setLineFitKashidaChoice] = useState<KashidaLevel>('auto');
   const [lineFitFeedback, setLineFitFeedback] = useState<string | null>(null);
 
+  const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>(() => getInstalledCustomFonts());
+  const [customFontsModalState, setCustomFontsModalState] = useState<{ open: boolean; mode: 'add' | 'manage' }>({
+    open: false,
+    mode: 'manage',
+  });
+
   useEffect(() => {
     const handleSyncRecent = () => {
       setRecentFonts(loadRecentFonts());
+    };
+    const handleSyncCustomFonts = () => {
+      setCustomFonts(getInstalledCustomFonts());
     };
     const handleSyncDictionary = () => {
       setUserDictWords(getUserDictionaryWords());
     };
     window.addEventListener(RECENT_FONTS_UPDATED_EVENT, handleSyncRecent);
+    window.addEventListener(CUSTOM_FONTS_UPDATED_EVENT, handleSyncCustomFonts);
     window.addEventListener('custom-arabic-dictionary-updated', handleSyncDictionary);
     window.addEventListener('storage', handleSyncRecent);
+    window.addEventListener('storage', handleSyncCustomFonts);
     window.addEventListener('storage', handleSyncDictionary);
     return () => {
       window.removeEventListener(RECENT_FONTS_UPDATED_EVENT, handleSyncRecent);
+      window.removeEventListener(CUSTOM_FONTS_UPDATED_EVENT, handleSyncCustomFonts);
       window.removeEventListener('custom-arabic-dictionary-updated', handleSyncDictionary);
       window.removeEventListener('storage', handleSyncRecent);
+      window.removeEventListener('storage', handleSyncCustomFonts);
       window.removeEventListener('storage', handleSyncDictionary);
     };
   }, []);
@@ -928,8 +981,38 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       };
     }).filter((g) => g.fonts.length > 0);
 
+    const matchingCustom = customFonts.filter((cf) => {
+      if (!q) return true;
+      return (
+        cf.displayName.toLowerCase().includes(q) ||
+        cf.family.toLowerCase().includes(q) ||
+        cf.format.toLowerCase().includes(q) ||
+        'مخصص مثبت custom'.includes(q)
+      );
+    });
+
+    const customSection =
+      matchingCustom.length > 0
+        ? [
+            {
+              category: '✨ الخطوط المخصصة المثبتة (.ttf / .otf / .woff2)',
+              isHandwritingSection: false,
+              isRecentSection: false as const,
+              fonts: matchingCustom.map((cf) => ({
+                name: `${cf.displayName} (${cf.format.toUpperCase()})`,
+                shortName: cf.displayName,
+                value: cf.cssStack,
+                sample: 'أبجد هوز — 123,456',
+                weight: cf.weights.includes('400') ? '400' : cf.weights[0],
+                tag: 'مخصص',
+                isHandwriting: false,
+              })),
+            },
+          ]
+        : [];
+
     if (matchingRecent.length === 0) {
-      return remainingGroups;
+      return [...customSection, ...remainingGroups];
     }
 
     const recentSection = {
@@ -947,8 +1030,8 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       })),
     };
 
-    return [recentSection, ...remainingGroups];
-  }, [fontSearchQuery, recentFonts]);
+    return [...customSection, recentSection, ...remainingGroups];
+  }, [customFonts, fontSearchQuery, recentFonts]);
 
   // Hovered font for non-destructive live typographic preview
   const [hoveredFont, setHoveredFont] = useState<string | null>(null);
@@ -3152,6 +3235,39 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     }
   };
 
+  const BIDI_ISOLATE_NUMERIC_SELECTOR =
+    'bdi, [data-numeric="true"], [data-financial="true"], [data-bidi-isolate="true"], .bidi-isolate, .financial-amount, [data-currency="true"], [style*="unicode-bidi: isolate"], [style*="unicode-bidi:isolate"]';
+
+  const protectBidiNumericSpansFromNegativeWordSpacing = (
+    root: HTMLElement,
+    numericVal: number
+  ) => {
+    const targets = root.querySelectorAll<HTMLElement>(BIDI_ISOLATE_NUMERIC_SELECTOR);
+    if (targets.length === 0) return;
+    targets.forEach((el) => {
+      el.style.setProperty('unicode-bidi', 'isolate', 'important');
+      if (numericVal < 0) {
+        el.setAttribute('data-bidi-ws-guard', '1');
+        el.style.setProperty('word-spacing', '0px', 'important');
+      } else if (el.getAttribute('data-bidi-ws-guard') === '1') {
+        el.removeAttribute('data-bidi-ws-guard');
+        el.style.removeProperty('word-spacing');
+      }
+    });
+  };
+
+  const restoreSelectionIfNotTypingInput = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (
+      active &&
+      (active.tagName === 'SELECT' ||
+        (active.tagName === 'INPUT' && (active as HTMLInputElement).type === 'number'))
+    ) {
+      return;
+    }
+    restoreSelection();
+  };
+
   // Targeted inline spacing wrapper: reuses existing <span data-custom-spacing="true"> on the same selection to avoid tag stacking
   const applyTargetedSpacing = (
     kind: 'letterSpacing' | 'wordSpacing',
@@ -3160,11 +3276,15 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
   ): { applied: boolean; spans: HTMLElement[] } => {
     const sel = window.getSelection();
     const cssProp = kind === 'letterSpacing' ? 'letter-spacing' : 'word-spacing';
+    const numericVal = parseFloat(cssVal);
 
     const setSpacingOnSpan = (span: HTMLElement) => {
       span.setAttribute('data-custom-spacing', 'true');
       span.setAttribute('data-inline-styled', 'true');
       span.style.setProperty(cssProp, cssVal, 'important');
+      if (kind === 'wordSpacing' && Number.isFinite(numericVal)) {
+        protectBidiNumericSpansFromNegativeWordSpacing(span, numericVal);
+      }
     };
 
     const flattenNestedSpacingProp = (root: ParentNode) => {
@@ -3172,6 +3292,9 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         .querySelectorAll<HTMLElement>('span[data-custom-spacing="true"], span[data-inline-styled="true"]')
         .forEach((child) => {
           if (child.style) {
+            if (cssProp === 'word-spacing' && child.getAttribute('data-bidi-ws-guard') === '1') {
+              return;
+            }
             child.style.removeProperty(cssProp);
           }
           if (
@@ -3329,6 +3452,18 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
     return { applied: touchedSpans.length > 0, spans: touchedSpans };
   };
 
+  const flushPendingSpacingFrame = () => {
+    if (spacingDragRafRef.current !== null) {
+      cancelAnimationFrame(spacingDragRafRef.current);
+      spacingDragRafRef.current = null;
+    }
+    const fn = pendingSpacingFrameRef.current;
+    pendingSpacingFrameRef.current = null;
+    if (fn) {
+      fn();
+    }
+  };
+
   const applyUnifiedSpacing = (
     kind: 'letterSpacing' | 'wordSpacing' | 'lineSpacing' | 'paragraphAfter' | 'paragraphBefore',
     rawValue: number,
@@ -3366,217 +3501,372 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
       scope = 'paragraph';
     }
 
-    const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
     let docPatch: Partial<WordDocumentState> = {};
+    let cleanVal = rawValue;
+    let unit: 'px' | 'em' | 'pt' = 'px';
+    let cssVal = '';
 
-    const resolveTargetBlocksForRange = (): HTMLElement[] => {
-      const blocks = getIntersectingBlocks(effectiveRange, allEditors);
-      if (blocks.length > 0) return blocks;
-      const fallbackStart = findBlockContainer(effectiveRange?.startContainer ?? null);
-      if (fallbackStart) return [fallbackStart];
-      const fallbackEnd = findBlockContainer(effectiveRange?.endContainer ?? null);
-      if (fallbackEnd) return [fallbackEnd];
-      const firstEditor = allEditors[0];
-      if (firstEditor) {
-        const firstBlock = firstEditor.querySelector<HTMLElement>('p, h1, h2, h3, h4, h5, h6, li, blockquote');
-        if (firstBlock) return [firstBlock];
-      }
-      return [];
-    };
-
+    // Update UI slider/number state immediately for zero-lag thumb tracking
     if (kind === 'letterSpacing') {
-      const unit: 'px' | 'em' = options?.unit === 'em' ? 'em' : 'px';
-      const cleanVal = Math.round(Math.max(-2, Math.min(20, rawValue)) * 100) / 100;
-      const cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
-
+      unit = options?.unit === 'em' ? 'em' : 'px';
+      cleanVal = Math.round(Math.max(-2, Math.min(20, rawValue)) * 100) / 100;
+      cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
+      setActiveCaretLetterSpacing({ value: cleanVal, unit });
       if (scope === 'wholeDoc') {
-        allEditors.forEach((ed) => {
-          ed.setAttribute('data-custom-spacing', 'true');
-          ed.style.setProperty('letter-spacing', cssVal, 'important');
-          ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
-            if (!el.style) return;
-            if (el.style.letterSpacing) el.style.removeProperty('letter-spacing');
-          });
-        });
-        setActiveCaretLetterSpacing({ value: cleanVal, unit });
         docPatch = { letterSpacing: cleanVal, letterSpacingUnit: unit };
-      } else if (scope === 'paragraph') {
-        const targetBlocks = resolveTargetBlocksForRange();
-        if (targetBlocks.length > 0) {
-          targetBlocks.forEach((blk) => {
-            blk.setAttribute('data-custom-spacing', 'true');
-            blk.style.setProperty('letter-spacing', cssVal, 'important');
-            blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
-              if (child.style && child.style.letterSpacing) child.style.removeProperty('letter-spacing');
-            });
-          });
-        } else {
-          allEditors.forEach((ed) => {
-            ed.setAttribute('data-custom-spacing', 'true');
-            ed.style.setProperty('letter-spacing', cssVal, 'important');
-          });
-        }
-        setActiveCaretLetterSpacing({ value: cleanVal, unit });
-      } else if (hasSelection && effectiveRange) {
-        applyTargetedSpacing('letterSpacing', cssVal, effectiveRange);
-        setActiveCaretLetterSpacing({ value: cleanVal, unit });
       }
     } else if (kind === 'wordSpacing') {
-      const unit: 'px' | 'em' | 'pt' = options?.unit || activeCaretWordSpacing.unit || 'px';
-      const cleanVal = Math.round(Math.max(-4, Math.min(40, rawValue)) * 100) / 100;
-      const cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
-
+      unit = options?.unit || activeCaretWordSpacing.unit || 'px';
+      cleanVal = Math.round(Math.max(-4, Math.min(40, rawValue)) * 100) / 100;
+      cssVal = cleanVal === 0 ? '0px' : `${cleanVal}${unit}`;
+      setActiveCaretWordSpacing({ value: cleanVal, unit });
       if (scope === 'wholeDoc') {
-        allEditors.forEach((ed) => {
-          ed.setAttribute('data-custom-spacing', 'true');
-          ed.style.setProperty('word-spacing', cssVal, 'important');
-          ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
-            if (el.style && el.style.wordSpacing) el.style.removeProperty('word-spacing');
-          });
-        });
-        setActiveCaretWordSpacing({ value: cleanVal, unit });
         docPatch = { wordSpacing: cleanVal, wordSpacingUnit: unit };
-      } else if (scope === 'paragraph') {
-        const targetBlocks = resolveTargetBlocksForRange();
-        if (targetBlocks.length > 0) {
-          targetBlocks.forEach((blk) => {
-            blk.setAttribute('data-custom-spacing', 'true');
-            blk.style.setProperty('word-spacing', cssVal, 'important');
-            blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
-              if (child.style && child.style.wordSpacing) child.style.removeProperty('word-spacing');
-            });
-          });
-        } else {
-          allEditors.forEach((ed) => {
-            ed.setAttribute('data-custom-spacing', 'true');
-            ed.style.setProperty('word-spacing', cssVal, 'important');
-          });
-        }
-        setActiveCaretWordSpacing({ value: cleanVal, unit });
-      } else if (hasSelection && effectiveRange) {
-        applyTargetedSpacing('wordSpacing', cssVal, effectiveRange);
-        setActiveCaretWordSpacing({ value: cleanVal, unit });
       }
     } else if (kind === 'lineSpacing') {
-      const cleanVal = Math.round(Math.max(0.9, Math.min(3.5, rawValue)) * 100) / 100;
+      cleanVal = Math.round(Math.max(0.9, Math.min(3.5, rawValue)) * 100) / 100;
+      cssVal = `${cleanVal}`;
       setActiveCaretLineSpacing(cleanVal);
-
       if (scope === 'wholeDoc') {
-        allEditors.forEach((ed) => {
-          ed.setAttribute('data-custom-spacing', 'true');
-          ed.style.setProperty('line-height', `${cleanVal}`, 'important');
-          ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th').forEach((el) => {
-            if (el.style && el.style.lineHeight) {
-              el.style.removeProperty('line-height');
-            }
-          });
-        });
         docPatch = { lineSpacing: cleanVal };
-      } else {
-        // Works for both 'selected' and 'paragraph': apply to nearest real block container(s) via findBlockContainer / getIntersectingBlocks
-        const targetBlocks = resolveTargetBlocksForRange();
-        if (targetBlocks.length > 0) {
-          targetBlocks.forEach((blk) => {
-            blk.setAttribute('data-custom-spacing', 'true');
-            blk.style.setProperty('line-height', `${cleanVal}`, 'important');
-            blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
-              if (child.style && child.style.lineHeight) child.style.removeProperty('line-height');
-            });
-          });
-        } else {
-          allEditors.forEach((ed) => {
-            ed.setAttribute('data-custom-spacing', 'true');
-            ed.style.setProperty('line-height', `${cleanVal}`, 'important');
-          });
-          docPatch = { lineSpacing: cleanVal };
-        }
       }
     } else if (kind === 'paragraphAfter' || kind === 'paragraphBefore') {
-      const cleanVal = Math.round(Math.max(0, Math.min(48, rawValue)) * 10) / 10;
-      const cssProp = kind === 'paragraphAfter' ? 'margin-bottom' : 'margin-top';
+      cleanVal = Math.round(Math.max(0, Math.min(48, rawValue)) * 10) / 10;
+      cssVal = `${cleanVal}pt`;
       if (kind === 'paragraphAfter') {
         setActiveCaretParagraphSpacingAfter(cleanVal);
       } else {
         setActiveCaretParagraphSpacingBefore(cleanVal);
       }
-
       if (scope === 'wholeDoc') {
-        allEditors.forEach((ed) => {
-          ed.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6').forEach((el) => {
-            if (el.style && el.style.getPropertyValue(cssProp)) {
-              el.style.removeProperty(cssProp);
-            }
-          });
-        });
         docPatch =
           kind === 'paragraphAfter'
             ? { paragraphSpacingAfter: cleanVal }
             : { paragraphSpacingBefore: cleanVal };
-      } else {
-        // Works for both 'selected' and 'paragraph': apply margin-bottom / margin-top to nearest real block container(s)
-        const targetBlocks = resolveTargetBlocksForRange();
-        if (targetBlocks.length > 0) {
-          targetBlocks.forEach((blk) => {
-            blk.setAttribute('data-custom-spacing', 'true');
-            blk.style.setProperty(cssProp, `${cleanVal}pt`, 'important');
-          });
-        } else {
-          docPatch =
-            kind === 'paragraphAfter'
-              ? { paragraphSpacingAfter: cleanVal }
-              : { paragraphSpacingBefore: cleanVal };
-        }
       }
     }
+
+    lastSpacingMutationMetaRef.current = { kind, scope, value: cleanVal, unit, cssVal };
+
+    const performDomMutation = (isFinalPass: boolean) => {
+      const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+      const stripKey = `${kind}:${scope}`;
+      const shouldStripChildren =
+        isFinalPass || spacingDragStrippedKeyRef.current !== stripKey;
+
+      const resolveTargetBlocksForRange = (): HTMLElement[] => {
+        if (!isFinalPass && cachedSpacingTargetBlocksRef.current?.length) {
+          const connected = cachedSpacingTargetBlocksRef.current.filter((b) => b.isConnected);
+          if (connected.length > 0) return connected;
+        }
+        const blocks = getIntersectingBlocks(effectiveRange, allEditors);
+        if (blocks.length > 0) {
+          cachedSpacingTargetBlocksRef.current = blocks;
+          return blocks;
+        }
+        const fallbackStart = findBlockContainer(effectiveRange?.startContainer ?? null);
+        if (fallbackStart) {
+          cachedSpacingTargetBlocksRef.current = [fallbackStart];
+          return [fallbackStart];
+        }
+        const fallbackEnd = findBlockContainer(effectiveRange?.endContainer ?? null);
+        if (fallbackEnd) {
+          cachedSpacingTargetBlocksRef.current = [fallbackEnd];
+          return [fallbackEnd];
+        }
+        const firstEditor = allEditors[0];
+        if (firstEditor) {
+          const firstBlock = firstEditor.querySelector<HTMLElement>('p, h1, h2, h3, h4, h5, h6, li, blockquote');
+          if (firstBlock) {
+            cachedSpacingTargetBlocksRef.current = [firstBlock];
+            return [firstBlock];
+          }
+        }
+        return [];
+      };
+
+      if (kind === 'letterSpacing') {
+        if (scope === 'wholeDoc') {
+          allEditors.forEach((ed) => {
+            ed.setAttribute('data-custom-spacing', 'true');
+            ed.style.setProperty('letter-spacing', cssVal, 'important');
+            if (shouldStripChildren) {
+              ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
+                if (el.style && el.style.letterSpacing) el.style.removeProperty('letter-spacing');
+              });
+            }
+          });
+          spacingDragStrippedKeyRef.current = stripKey;
+        } else if (scope === 'paragraph') {
+          const targetBlocks = resolveTargetBlocksForRange();
+          if (targetBlocks.length > 0) {
+            targetBlocks.forEach((blk) => {
+              blk.setAttribute('data-custom-spacing', 'true');
+              blk.style.setProperty('letter-spacing', cssVal, 'important');
+              if (shouldStripChildren) {
+                blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+                  if (child.style && child.style.letterSpacing) child.style.removeProperty('letter-spacing');
+                });
+              }
+            });
+            spacingDragStrippedKeyRef.current = stripKey;
+          } else {
+            allEditors.forEach((ed) => {
+              ed.setAttribute('data-custom-spacing', 'true');
+              ed.style.setProperty('letter-spacing', cssVal, 'important');
+            });
+          }
+        } else if (hasSelection && effectiveRange) {
+          applyTargetedSpacing('letterSpacing', cssVal, effectiveRange);
+        }
+      } else if (kind === 'wordSpacing') {
+        const negKey = cleanVal < 0 ? `${scope}:neg` : `${scope}:pos`;
+        const shouldSyncBidiGuard = isFinalPass || spacingBidiGuardKeyRef.current !== negKey;
+
+        if (scope === 'wholeDoc') {
+          allEditors.forEach((ed) => {
+            ed.setAttribute('data-custom-spacing', 'true');
+            ed.style.setProperty('word-spacing', cssVal, 'important');
+            if (shouldStripChildren) {
+              ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
+                if (!el.style || !el.style.wordSpacing) return;
+                if (el.getAttribute('data-bidi-ws-guard') === '1') return;
+                el.style.removeProperty('word-spacing');
+              });
+            }
+            if (shouldSyncBidiGuard) {
+              protectBidiNumericSpansFromNegativeWordSpacing(ed, cleanVal);
+            }
+          });
+          spacingDragStrippedKeyRef.current = stripKey;
+          spacingBidiGuardKeyRef.current = negKey;
+        } else if (scope === 'paragraph') {
+          const targetBlocks = resolveTargetBlocksForRange();
+          if (targetBlocks.length > 0) {
+            targetBlocks.forEach((blk) => {
+              blk.setAttribute('data-custom-spacing', 'true');
+              blk.style.setProperty('word-spacing', cssVal, 'important');
+              if (shouldStripChildren) {
+                blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+                  if (!child.style || !child.style.wordSpacing) return;
+                  if (child.getAttribute('data-bidi-ws-guard') === '1') return;
+                  child.style.removeProperty('word-spacing');
+                });
+              }
+              if (shouldSyncBidiGuard) {
+                protectBidiNumericSpansFromNegativeWordSpacing(blk, cleanVal);
+              }
+            });
+            spacingDragStrippedKeyRef.current = stripKey;
+            spacingBidiGuardKeyRef.current = negKey;
+          } else {
+            allEditors.forEach((ed) => {
+              ed.setAttribute('data-custom-spacing', 'true');
+              ed.style.setProperty('word-spacing', cssVal, 'important');
+              if (shouldSyncBidiGuard) {
+                protectBidiNumericSpansFromNegativeWordSpacing(ed, cleanVal);
+              }
+            });
+            spacingBidiGuardKeyRef.current = negKey;
+          }
+        } else if (hasSelection && effectiveRange) {
+          applyTargetedSpacing('wordSpacing', cssVal, effectiveRange);
+        }
+      } else if (kind === 'lineSpacing') {
+        if (scope === 'wholeDoc') {
+          allEditors.forEach((ed) => {
+            ed.setAttribute('data-custom-spacing', 'true');
+            ed.style.setProperty('line-height', cssVal, 'important');
+            if (shouldStripChildren) {
+              ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th').forEach((el) => {
+                if (el.style && el.style.lineHeight) {
+                  el.style.removeProperty('line-height');
+                }
+              });
+            }
+          });
+          spacingDragStrippedKeyRef.current = stripKey;
+        } else {
+          const targetBlocks = resolveTargetBlocksForRange();
+          if (targetBlocks.length > 0) {
+            targetBlocks.forEach((blk) => {
+              blk.setAttribute('data-custom-spacing', 'true');
+              blk.style.setProperty('line-height', cssVal, 'important');
+              if (shouldStripChildren) {
+                blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+                  if (child.style && child.style.lineHeight) child.style.removeProperty('line-height');
+                });
+              }
+            });
+            spacingDragStrippedKeyRef.current = stripKey;
+          } else {
+            allEditors.forEach((ed) => {
+              ed.setAttribute('data-custom-spacing', 'true');
+              ed.style.setProperty('line-height', cssVal, 'important');
+            });
+            spacingSliderPendingCommitRef.current = {
+              docPatch: {
+                ...(spacingSliderPendingCommitRef.current?.docPatch || {}),
+                lineSpacing: cleanVal,
+              },
+              hasDomChange: true,
+            };
+          }
+        }
+      } else if (kind === 'paragraphAfter' || kind === 'paragraphBefore') {
+        const cssProp = kind === 'paragraphAfter' ? 'margin-bottom' : 'margin-top';
+        if (scope === 'wholeDoc') {
+          if (shouldStripChildren) {
+            allEditors.forEach((ed) => {
+              ed.querySelectorAll<HTMLElement>('p, li, blockquote, h1, h2, h3, h4, h5, h6').forEach((el) => {
+                if (el.style && el.style.getPropertyValue(cssProp)) {
+                  el.style.removeProperty(cssProp);
+                }
+              });
+            });
+            spacingDragStrippedKeyRef.current = stripKey;
+          }
+          // Instant zero-loop visual preview across all pages via a single temporary stylesheet rule
+          const styleId = 'word-spacing-drag-preview-style';
+          if (isFinalPass) {
+            document.getElementById(styleId)?.remove();
+          } else {
+            let previewStyle = document.getElementById(styleId) as HTMLStyleElement | null;
+            if (!previewStyle) {
+              previewStyle = document.createElement('style');
+              previewStyle.id = styleId;
+              document.head.appendChild(previewStyle);
+            }
+            const prop = kind === 'paragraphAfter' ? 'margin-bottom' : 'margin-top';
+            previewStyle.textContent = `[data-doc-editor="true"] p, [data-doc-editor="true"] li, [data-doc-editor="true"] blockquote { ${prop}: ${cssVal} !important; }`;
+          }
+        } else {
+          const targetBlocks = resolveTargetBlocksForRange();
+          if (targetBlocks.length > 0) {
+            targetBlocks.forEach((blk) => {
+              blk.setAttribute('data-custom-spacing', 'true');
+              blk.style.setProperty(cssProp, cssVal, 'important');
+            });
+          } else {
+            spacingSliderPendingCommitRef.current = {
+              docPatch: {
+                ...(spacingSliderPendingCommitRef.current?.docPatch || {}),
+                ...(kind === 'paragraphAfter'
+                  ? { paragraphSpacingAfter: cleanVal }
+                  : { paragraphSpacingBefore: cleanVal }),
+              },
+              hasDomChange: true,
+            };
+          }
+        }
+      }
+    };
 
     spacingSliderPendingCommitRef.current = {
       docPatch: { ...(spacingSliderPendingCommitRef.current?.docPatch || {}), ...docPatch },
       hasDomChange: true,
     };
 
-    // Always call syncLinkedDocumentFlow (via dispatchReflow) immediately on every slider/input edit
-    dispatchReflow();
-
     if (commit) {
+      flushPendingSpacingFrame();
+      performDomMutation(true);
+
       const pendingPatch = spacingSliderPendingCommitRef.current?.docPatch || {};
       spacingSliderPendingCommitRef.current = null;
       spacingSliderAtomicPreparedRef.current = false;
+      cachedSpacingTargetBlocksRef.current = null;
+      spacingDragStrippedKeyRef.current = null;
+      spacingBidiGuardKeyRef.current = null;
 
-      const activeEditor =
-        (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
-        (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
-        document.getElementById('word-body-editable');
-      if (activeEditor) {
-        activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      saveCurrentSelection();
+      // Ensure long interactions still collapse into exactly one undo/redo snapshot
+      window.dispatchEvent(
+        new CustomEvent('word-prepare-atomic-history', {
+          detail: { suppressOnly: true, durationMs: 1200 },
+        })
+      );
       onUpdateDoc({ ...pendingPatch, contentHtml: getFullDocHtml() });
+      dispatchReflow();
+      restoreSelectionIfNotTypingInput();
+      return;
+    }
+
+    // Smooth 60fps drag path: coalesce DOM style updates via requestAnimationFrame.
+    // Defer syncLinkedDocumentFlow (dispatchReflow), onUpdateDoc, persistence, and Excel sync until pointerup/change.
+    pendingSpacingFrameRef.current = () => performDomMutation(false);
+    if (spacingDragRafRef.current === null) {
+      spacingDragRafRef.current = requestAnimationFrame(() => {
+        spacingDragRafRef.current = null;
+        const fn = pendingSpacingFrameRef.current;
+        pendingSpacingFrameRef.current = null;
+        if (fn) {
+          fn();
+        }
+      });
     }
   };
 
   const commitPendingSpacingDrag = () => {
+    flushPendingSpacingFrame();
     const pending = spacingSliderPendingCommitRef.current;
     if (!pending?.hasDomChange) {
       spacingSliderAtomicPreparedRef.current = false;
+      cachedSpacingTargetBlocksRef.current = null;
+      spacingDragStrippedKeyRef.current = null;
+      spacingBidiGuardKeyRef.current = null;
       return;
     }
+
+    // Run final BiDi guard & cleanup pass once on drag end
+    const meta = lastSpacingMutationMetaRef.current;
+    document.getElementById('word-spacing-drag-preview-style')?.remove();
+    if (meta) {
+      const allEditors = document.querySelectorAll<HTMLElement>('[data-doc-editor="true"]');
+      if (meta.scope === 'wholeDoc') {
+        allEditors.forEach((ed) => {
+          if (meta.kind === 'wordSpacing') {
+            ed.querySelectorAll<HTMLElement>('span, p, div, h1, h2, h3, h4, h5, h6, li, td, th, font, strong, b, em, i, u').forEach((el) => {
+              if (!el.style || !el.style.wordSpacing) return;
+              if (el.getAttribute('data-bidi-ws-guard') === '1') return;
+              el.style.removeProperty('word-spacing');
+            });
+            protectBidiNumericSpansFromNegativeWordSpacing(ed, meta.value);
+          }
+        });
+      } else if (meta.scope === 'paragraph' && meta.kind === 'wordSpacing') {
+        const blocks = cachedSpacingTargetBlocksRef.current || [];
+        blocks.forEach((blk) => {
+          if (blk.isConnected) {
+            protectBidiNumericSpansFromNegativeWordSpacing(blk, meta.value);
+          }
+        });
+      }
+    }
+
     const patch = pending.docPatch || {};
     spacingSliderPendingCommitRef.current = null;
     spacingSliderAtomicPreparedRef.current = false;
+    cachedSpacingTargetBlocksRef.current = null;
+    spacingDragStrippedKeyRef.current = null;
+    spacingBidiGuardKeyRef.current = null;
 
-    const activeEditor =
-      (document.querySelector('[data-doc-editor="true"]:focus') as HTMLElement) ||
-      (document.querySelector('[data-doc-editor="true"]') as HTMLElement) ||
-      document.getElementById('word-body-editable');
-    if (activeEditor) {
-      activeEditor.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    saveCurrentSelection();
+    // Guarantee the whole drag is recorded as ONE undo/redo snapshot even if drag > 900ms
+    window.dispatchEvent(
+      new CustomEvent('word-prepare-atomic-history', {
+        detail: { suppressOnly: true, durationMs: 1200 },
+      })
+    );
     onUpdateDoc({ ...patch, contentHtml: getFullDocHtml() });
     dispatchReflow();
+    restoreSelectionIfNotTypingInput();
   };
 
   const handleResetAllSpacing = (explicitScope?: 'selected' | 'paragraph' | 'wholeDoc') => {
+    flushPendingSpacingFrame();
+    document.getElementById('word-spacing-drag-preview-style')?.remove();
+    cachedSpacingTargetBlocksRef.current = null;
+    spacingDragStrippedKeyRef.current = null;
+    spacingBidiGuardKeyRef.current = null;
+
     const allSelected = isAllDocSelected();
     const targetScope: 'selected' | 'paragraph' | 'wholeDoc' =
       explicitScope || (allSelected ? 'wholeDoc' : spacingScope);
@@ -3602,14 +3892,20 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         ed.style.letterSpacing = '0px';
         ed.style.wordSpacing = '0px';
         ed.style.setProperty('line-height', '1.15', 'important');
-        ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, font, strong, b, em, i, u').forEach((el) => {
+        ed.style.removeProperty('--doc-paragraph-after');
+        ed.style.removeProperty('--doc-paragraph-before');
+        ed.querySelectorAll<HTMLElement>('p, div, span, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, font, strong, b, em, i, u, bdi').forEach((el) => {
           if (!el.style) return;
+          if (el.getAttribute('data-bidi-ws-guard') === '1') {
+            el.removeAttribute('data-bidi-ws-guard');
+          }
           if (el.style.letterSpacing) el.style.removeProperty('letter-spacing');
           if (el.style.wordSpacing) el.style.removeProperty('word-spacing');
           if (el.style.lineHeight) el.style.removeProperty('line-height');
           if (el.style.getPropertyValue('margin-top')) el.style.removeProperty('margin-top');
           if (el.style.getPropertyValue('margin-bottom')) el.style.removeProperty('margin-bottom');
         });
+        protectBidiNumericSpansFromNegativeWordSpacing(ed, 0);
       });
       onUpdateDoc({
         letterSpacing: 0,
@@ -3629,18 +3925,22 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
         blk.style.setProperty('line-height', '1.15', 'important');
         blk.style.setProperty('margin-top', '0pt', 'important');
         blk.style.setProperty('margin-bottom', '6pt', 'important');
-        blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u').forEach((child) => {
+        blk.querySelectorAll<HTMLElement>('span, font, strong, b, em, i, u, bdi').forEach((child) => {
           if (!child.style) return;
+          if (child.getAttribute('data-bidi-ws-guard') === '1') {
+            child.removeAttribute('data-bidi-ws-guard');
+          }
           if (child.style.letterSpacing) child.style.removeProperty('letter-spacing');
           if (child.style.wordSpacing) child.style.removeProperty('word-spacing');
           if (child.style.lineHeight) child.style.removeProperty('line-height');
         });
+        protectBidiNumericSpansFromNegativeWordSpacing(blk, 0);
       });
       onUpdateDoc({ contentHtml: getFullDocHtml() });
     }
 
-    saveCurrentSelection();
     dispatchReflow();
+    restoreSelection();
     setLineFitFeedback('تمت إعادة ضبط التباعد للقيم القياسية.');
     setTimeout(() => setLineFitFeedback(null), 2200);
   };
@@ -5974,23 +6274,53 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                 })}
               </div>
 
-              {/* Footer: Quick Gallery Button */}
-              <div className="p-1 border-t border-slate-200/60 bg-slate-50/60 dark:bg-slate-800/60 flex items-center justify-between shrink-0">
-                <span className="text-[9.5px] text-slate-500 truncate max-w-[120px]">
-                  الخط: <strong className="text-blue-700">{getFontDisplayName(activeCaretFontFamily || docState.fontFamily)}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleFontHoverEnd();
-                    setActiveDropdown(null);
-                    onOpenFontGallery?.();
-                  }}
-                  className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 text-[9.5px] font-bold flex items-center gap-0.5 transition cursor-pointer"
-                >
-                  <Sparkles className="w-2.5 h-2.5 text-amber-600" />
-                  <span>معرض الخطوط</span>
-                </button>
+              {/* Footer: Custom Fonts Import / Manage + Quick Gallery Button */}
+              <div className="p-1.5 border-t border-slate-200/60 bg-slate-50/80 dark:bg-slate-800/80 flex flex-col gap-1.5 shrink-0">
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      handleFontHoverEnd();
+                      setActiveDropdown(null);
+                      setCustomFontsModalState({ open: true, mode: 'add' });
+                    }}
+                    className="px-1.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[9.5px] font-bold flex items-center justify-center gap-1 transition cursor-pointer"
+                  >
+                    <Plus className="w-2.5 h-2.5 shrink-0" />
+                    <span>إضافة خط مخصص</span>
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      handleFontHoverEnd();
+                      setActiveDropdown(null);
+                      setCustomFontsModalState({ open: true, mode: 'manage' });
+                    }}
+                    className="px-1.5 py-1 rounded bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[9.5px] font-bold flex items-center justify-center gap-1 transition cursor-pointer"
+                  >
+                    <Settings className="w-2.5 h-2.5 shrink-0" />
+                    <span>إدارة الخطوط المثبتة ({customFonts.length})</span>
+                  </button>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[9.5px] text-slate-500 truncate max-w-[140px]">
+                    الخط: <strong className="text-blue-700">{getFontDisplayName(activeCaretFontFamily || docState.fontFamily)}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleFontHoverEnd();
+                      setActiveDropdown(null);
+                      onOpenFontGallery?.();
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 text-[9.5px] font-bold flex items-center gap-0.5 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-2.5 h-2.5 text-amber-600" />
+                    <span>معرض الخطوط</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -8880,9 +9210,14 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                   onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                   onClick={() => {
+                    commitPendingSpacingDrag();
+                    cachedSpacingTargetBlocksRef.current = null;
+                    spacingDragStrippedKeyRef.current = null;
+                    spacingBidiGuardKeyRef.current = null;
                     setSpacingScope(item.id);
                     setLetterSpacingScope(item.id);
                     setWordSpacingScope(item.id);
+                    requestAnimationFrame(() => restoreSelection());
                   }}
                   className={`py-1 rounded-md text-center cursor-pointer transition ${
                     spacingScope === item.id
@@ -9151,10 +9486,22 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
             dir="rtl"
             data-print-hide="true"
             className="fixed inset-0 z-[100000] flex items-end justify-center bg-slate-950/35 backdrop-blur-[2px] no-print home-ribbon-popover"
-            onClick={() => setShowAdvancedSpacingSheet(false)}
+            onClick={() => {
+              commitPendingSpacingDrag();
+              setShowAdvancedSpacingSheet(false);
+              requestAnimationFrame(() => restoreSelection());
+            }}
           >
             <div
               onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => {
+                const targetEl = e.target as HTMLElement | null;
+                saveCurrentSelection();
+                if (!targetEl || !['INPUT', 'SELECT', 'LABEL', 'OPTION'].includes(targetEl.tagName)) {
+                  e.preventDefault();
+                }
+                e.stopPropagation();
+              }}
               onMouseDown={(e) => {
                 const targetEl = e.target as HTMLElement | null;
                 if (!targetEl || !['INPUT', 'SELECT', 'LABEL', 'OPTION'].includes(targetEl.tagName)) {
@@ -9177,6 +9524,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                     onMouseDown={handleBtnMouseDown}
                     onClick={() => handleResetAllSpacing(spacingScope)}
                     className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-200 text-[10.5px] font-bold transition cursor-pointer"
@@ -9186,8 +9534,13 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   </button>
                   <button
                     type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                     onMouseDown={handleBtnMouseDown}
-                    onClick={() => setShowAdvancedSpacingSheet(false)}
+                    onClick={() => {
+                      commitPendingSpacingDrag();
+                      setShowAdvancedSpacingSheet(false);
+                      requestAnimationFrame(() => restoreSelection());
+                    }}
                     className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition cursor-pointer"
                     title="إغلاق"
                   >
@@ -9208,11 +9561,17 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                   <button
                     key={item.id}
                     type="button"
+                    onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                     onMouseDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                     onClick={() => {
+                      commitPendingSpacingDrag();
+                      cachedSpacingTargetBlocksRef.current = null;
+                      spacingDragStrippedKeyRef.current = null;
+                      spacingBidiGuardKeyRef.current = null;
                       setSpacingScope(item.id);
                       setLetterSpacingScope(item.id);
                       setWordSpacingScope(item.id);
+                      requestAnimationFrame(() => restoreSelection());
                     }}
                     className={`py-1.5 rounded-lg text-center cursor-pointer transition ${
                       spacingScope === item.id
@@ -9238,6 +9597,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                         min={-2}
                         max={20}
                         value={activeCaretLetterSpacing.value}
+                        onPointerDown={() => saveCurrentSelection()}
                         onChange={(e) => {
                           const n = parseFloat(e.target.value);
                           if (Number.isFinite(n)) {
@@ -9252,6 +9612,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                       />
                       <select
                         value={activeCaretLetterSpacing.unit}
+                        onPointerDown={() => saveCurrentSelection()}
                         onChange={(e) => {
                           const nextUnit = e.target.value === 'em' ? 'em' : 'px';
                           applyUnifiedSpacing('letterSpacing', activeCaretLetterSpacing.value, {
@@ -9309,6 +9670,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                       min={0.9}
                       max={3.5}
                       value={activeCaretLineSpacing}
+                      onPointerDown={() => saveCurrentSelection()}
                       onChange={(e) => {
                         const n = parseFloat(e.target.value);
                         if (Number.isFinite(n)) {
@@ -9347,6 +9709,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                       <button
                         key={v}
                         type="button"
+                        onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                         onMouseDown={handleBtnMouseDown}
                         onClick={() => applyUnifiedSpacing('lineSpacing', v, { scope: spacingScope, commit: true })}
                         className={`py-1 rounded border text-[10px] font-mono font-bold cursor-pointer transition ${
@@ -9372,6 +9735,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                         min={0}
                         max={48}
                         value={activeCaretParagraphSpacingAfter}
+                        onPointerDown={() => saveCurrentSelection()}
                         onChange={(e) => {
                           const n = parseFloat(e.target.value);
                           if (Number.isFinite(n)) {
@@ -9415,6 +9779,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                         min={0}
                         max={48}
                         value={activeCaretParagraphSpacingBefore}
+                        onPointerDown={() => saveCurrentSelection()}
                         onChange={(e) => {
                           const n = parseFloat(e.target.value);
                           if (Number.isFinite(n)) {
@@ -9463,6 +9828,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                       min={-4}
                       max={40}
                       value={activeCaretWordSpacing.value}
+                      onPointerDown={() => saveCurrentSelection()}
                       onChange={(e) => {
                         const n = parseFloat(e.target.value);
                         if (Number.isFinite(n)) {
@@ -9477,6 +9843,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                     />
                     <select
                       value={activeCaretWordSpacing.unit}
+                      onPointerDown={() => saveCurrentSelection()}
                       onChange={(e) => {
                         const nextUnit = e.target.value as 'px' | 'em' | 'pt';
                         applyUnifiedSpacing('wordSpacing', activeCaretWordSpacing.value, {
@@ -9532,6 +9899,7 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
                     <button
                       key={preset.label}
                       type="button"
+                      onPointerDown={(e) => { e.preventDefault(); saveCurrentSelection(); }}
                       onMouseDown={handleBtnMouseDown}
                       onClick={() =>
                         applyUnifiedSpacing('wordSpacing', preset.val, {
@@ -9559,6 +9927,12 @@ const WordHomeTabComponent: React.FC<WordHomeTabProps> = ({
           document.body
         )}
 
+      <CustomFontsModal
+        isOpen={customFontsModalState.open}
+        initialMode={customFontsModalState.mode}
+        onClose={() => setCustomFontsModalState((prev) => ({ ...prev, open: false }))}
+        onApplyFont={(cssStack, weight) => handleFontSelect(cssStack, weight)}
+      />
     </div>
   );
 };

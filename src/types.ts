@@ -213,6 +213,12 @@ export interface CellData {
   direction?: 'rtl' | 'ltr' | string;
   comment?: CellComment;
   dropdownOptions?: string[];
+  /** Stable logical row identifier preserved across syncs & scrolling */
+  rowId?: string;
+  /** Stable logical column key (e.g. 'seq', 'label', 'cash_yer', 'gold_grams', 'unit', 'notes') */
+  colKey?: string;
+  /** Stable semantic binding key linking Word clauses to Excel rows */
+  bindingKey?: string;
 }
 
 export interface SheetChartDataPoint {

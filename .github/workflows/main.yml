@@ -43,23 +43,12 @@ jobs:
       - name: Build Web Application
         run: npm run build
 
-      - name: Stage Clean Web Assets & Sync Capacitor Android
+      - name: Stage Full Web Assets & Sync Capacitor Android
         run: |
           rm -rf android/app/src/main/assets/public
           mkdir -p android/app/src/main/assets/public
-          # Exclude server bundles, source maps, and AI Studio attachment cache from mobile APK/AAB
           cp -r dist/* android/app/src/main/assets/public/
-          rm -rf android/app/src/main/assets/public/assets/aistudio \
-                 android/app/src/main/assets/public/server.cjs \
-                 android/app/src/main/assets/public/server.js \
-                 android/app/src/main/assets/public/index.js \
-                 android/app/src/main/assets/public/server.cjs.map
           npx cap sync android
-          rm -rf android/app/src/main/assets/public/assets/aistudio \
-                 android/app/src/main/assets/public/server.cjs \
-                 android/app/src/main/assets/public/server.js \
-                 android/app/src/main/assets/public/index.js \
-                 android/app/src/main/assets/public/server.cjs.map
           echo "Staged Android web assets size:"
           du -sh android/app/src/main/assets/public
           mkdir -p android/capacitor-cordova-android-plugins

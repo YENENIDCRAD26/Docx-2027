@@ -18,6 +18,7 @@ import {
   resolveFontStack,
 } from './excelCalculations';
 import { isFlowWrapperClass, isProtectedBlockContainer, unwrapPageFlowContainer, stripSpellcheckMarkupFromHtml } from './wordHtmlNormalizer';
+import { ensureCustomFontsLoadedForExport } from './customFontsManager';
 
 export type SupportedPaperKey = 'A4' | 'Letter' | 'A5' | 'A3' | 'Legal' | 'Executive' | 'B4' | 'B5' | 'A6' | 'A2' | 'A1';
 
@@ -1017,6 +1018,8 @@ export async function ensureDocumentFontsLoaded(
       ]);
       missingTargets.forEach((fontName) => loadedFontFamiliesCache.add(fontName.toLowerCase()));
     }
+    // Always verify any user-installed custom fonts referenced by the document are registered & loaded
+    await ensureCustomFontsLoadedForExport(fontNames).catch(() => {});
   } catch {}
 }
 
@@ -1713,6 +1716,15 @@ export const PDF_EXPORT_UI_IGNORE_SELECTOR = [
 ].join(', ');
 
 export const PDF_BIDI_ISOLATION_CSS = `
+  .page-container,
+  .word-page-editor,
+  .print-page-sheet,
+  .print-preview-export-sheet,
+  [data-preview-sheet="true"],
+  [data-page-offscreen="true"] {
+    content-visibility: visible !important;
+    contain: none !important;
+  }
   bdi,
   [data-numeric="true"],
   [data-financial="true"],
@@ -1721,6 +1733,10 @@ export const PDF_BIDI_ISOLATION_CSS = `
   .financial-amount,
   [data-currency="true"] {
     unicode-bidi: isolate !important;
+  }
+  [data-bidi-ws-guard="1"] {
+    unicode-bidi: isolate !important;
+    word-spacing: 0px !important;
   }
   [data-word-caret="1"],
   .word-caret,

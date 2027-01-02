@@ -34,3 +34,14 @@
 
 # Keep MainActivity and lifecycle callbacks
 -keep public class com.aistudio.documenteditor.abxzw2.MainActivity { *; }
+
+# Protect Office Parsers, PDF engine, SheetJS, LocalStorage, and Web Audio API
+-keep class com.capacitorjs.plugins.app.** { *; }
+-keep class com.capacitorjs.plugins.filesystem.** { *; }
+-keep class com.capacitorjs.plugins.share.** { *; }
+-keep class com.capacitorjs.plugins.keyboard.** { *; }
+-keep class android.webkit.WebChromeClient$FileChooserParams { *; }
+-keep class android.webkit.ValueCallback { *; }
+-keepattributes *JavascriptInterface*, *EnclosingMethod*, *Signature*
+-dontwarn android.webkit.**
+-dontwarn java.lang.invoke.**

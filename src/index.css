@@ -122,20 +122,33 @@ body {
   margin-right: 1px;
 }
 
-/* مؤشر الكتابة الاحترافي في محرر وورد (Professional Word Caret & RTL Alignment) */
+/* مؤشر الكتابة الاحترافي في محرر وورد (Professional Word Caret & RTL Alignment Stability) */
 [data-doc-editor="true"],
 .word-page-editor,
-.document-page {
+.document-page,
+[contenteditable="true"] {
   caret-color: #2563eb !important;
+  scroll-padding: 24px;
 }
 
 .dark [data-doc-editor="true"],
 .dark .word-page-editor,
-.dark .document-page {
+.dark .document-page,
+.dark [contenteditable="true"] {
   caret-color: #60a5fa !important;
 }
 
-/* السماح بفتح قائمة النظام العائمة (نسخ / لصق / تحديد) عند التحديد في أندرويد و iOS */
+::selection {
+  background-color: rgba(37, 99, 235, 0.28) !important;
+  color: inherit !important;
+}
+
+.dark ::selection {
+  background-color: rgba(96, 165, 250, 0.35) !important;
+  color: inherit !important;
+}
+
+/* السماح بفتح قائمة النظام العائمة (نسخ / لصق / تحديد) والتحديد السلس في أندرويد و iOS */
 [contenteditable="true"],
 [contenteditable="true"] *:not([contenteditable="false"]),
 .editable-content-stream,
@@ -143,6 +156,7 @@ body {
   -webkit-user-select: text !important;
   user-select: text !important;
   -webkit-touch-callout: default !important;
+  -webkit-tap-highlight-color: rgba(37, 99, 235, 0.12);
 }
 
 /* =========================================================================
@@ -862,9 +876,24 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.page-container,
-.word-page-editor {
-  contain: style;
+.page-container[data-page-offscreen="true"]:not([data-active-page="true"]):not(:focus-within):not([data-preview-sheet="true"]):not(.print-page-sheet):not(.print-preview-export-sheet),
+.word-page-editor[data-page-offscreen="true"]:not([data-active-page="true"]):not(:focus-within):not([data-preview-sheet="true"]):not(.print-page-sheet):not(.print-preview-export-sheet) {
+  contain: style layout;
+  content-visibility: auto;
+  contain-intrinsic-size: 210mm 297mm;
+}
+
+.page-container[data-active-page="true"],
+.page-container:focus-within,
+.word-page-editor[data-active-page="true"],
+.word-page-editor:focus-within,
+#print-preview-rendered-sheet,
+[data-preview-sheet="true"],
+.print-page-sheet,
+.print-preview-export-sheet,
+[data-export-capture="true"] {
+  content-visibility: visible !important;
+  contain: style !important;
 }
 
 .dark .page-container,
@@ -1582,6 +1611,7 @@ button[class*="simulation"] {
   }
 
   .page-container,
+  .word-page-editor,
   .document-page,
   .print-page-sheet,
   .preview-a4-page,
@@ -1592,6 +1622,8 @@ button[class*="simulation"] {
     box-shadow: none !important;
     margin: 0 auto !important;
     border: none !important;
+    content-visibility: visible !important;
+    contain: none !important;
     max-width: 100% !important;
     page-break-after: always !important;
     break-after: page !important;

@@ -151,3 +151,7 @@ if [ -f "$AAB_FILE" ]; then
 fi
 
 echo "✅ Verified aligned and signed release artifacts."
+echo "ℹ️  Optional device install check: adb install -r \"$FINAL_APK\""
+if [ -f "$AAB_FILE" ]; then
+  echo "ℹ️  Optional AAB check (Play App Signing): bundletool build-apks --bundle=\"$AAB_FILE\" --output=/tmp/app.apks"
+fi

@@ -590,76 +590,232 @@ export function upsertSyncSummaryIntoWordHtml(
   };
 }
 
+export interface SyncWordToExcelOptions {
+  source?: 'word' | 'excel' | 'sync';
+}
+
+const FINANCIAL_UNIT_TO_COL_KEY: Array<{ col: string; colKey: string }> = [
+  { col: 'A', colKey: 'seq' },
+  { col: 'B', colKey: 'label' },
+  { col: 'C', colKey: 'cash_yer' },
+  { col: 'D', colKey: 'gold_grams' },
+  { col: 'E', colKey: 'unit' },
+  { col: 'F', colKey: 'notes' },
+];
+
+/** Normalizes Arabic/Persian digits to ASCII digits for reliable numeric parsing */
+function normalizeArabicDigits(raw: string): string {
+  return String(raw || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+}
+
+/** Generates a stable semantic bindingKey independent of numeric amount edits or row order */
+function buildStableClauseId(text: string): string {
+  const normalized = normalizeArabicDigits(text)
+    .replace(/[\d,،.]+/g, ' ')
+    .replace(/[()[\]{}:؛،\-—–/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `clause_${(hash >>> 0).toString(36)}`;
+}
+
+/** Extracts cash amount (YER/SAR/USD) and gold weight (grams) separately, ignoring case numbers, dates, and years */
+function extractCashAndGoldValues(rawText: string): {
+  cashAmount: number | null;
+  goldGrams: number | null;
+  unitLabel: string;
+} {
+  const cleaned = normalizeArabicDigits(rawText)
+    // Strip dates like 2024/2/25 or 2026-10-25
+    .replace(/\b\d{2,4}[\/\-]\d{1,2}[\/\-]\d{1,4}\b/g, ' ')
+    // Strip Hijri/Gregorian years like 1442هـ or 2020م
+    .replace(/\b(?:13|14|15|19|20)\d{2}\s*(?:هـ|ه|م)?\b/g, ' ')
+    // Strip case/article/clause references like رقم (42) or المادة (302)
+    .replace(/(?:رقم|لسنة|المادة|بالمواد|فقرة|جلسة|صفحة|عيار|سنوات)\s*\(?\s*\d+\s*\)?/g, ' ');
+
+  let goldGrams: number | null = null;
+  const goldMatch = cleaned.match(/(\d[\d,]*(?:\.\d+)?)\s*(?:غرام|غراماً|جرام|جراماً|جم)\s*(?:ذهب|من\s+الذهب)?/);
+  if (goldMatch && goldMatch[1]) {
+    const parsedGold = Number(goldMatch[1].replace(/,/g, ''));
+    if (Number.isFinite(parsedGold) && parsedGold > 0) {
+      goldGrams = parsedGold;
+    }
+  } else {
+    // Also detect "ذهب ... (56)" patterns where unit follows later
+    const goldParenMatch = cleaned.match(/ذهب[^.\n]{0,40}\(\s*(\d[\d,]*(?:\.\d+)?)\s*\)/);
+    if (goldParenMatch && goldParenMatch[1]) {
+      const parsedGold = Number(goldParenMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(parsedGold) && parsedGold > 0 && parsedGold < 5000) {
+        goldGrams = parsedGold;
+      }
+    }
+  }
+
+  let cashAmount: number | null = null;
+  const cashMatch = cleaned.match(/(\d[\d,]{2,}(?:\.\d+)?)\s*(?:ريال|ر\.س|ر\.ي|دولار|\$)?/);
+  if (cashMatch && cashMatch[1]) {
+    const candidate = Number(cashMatch[1].replace(/,/g, ''));
+    // Avoid mistaking gold weight itself as a cash amount when no cash currency is present
+    const hasCashHint = /(ريال|ر\.س|ر\.ي|مليون|ملايين|ألف|آلاف|دولار|\$|بمبلغ|بقيمة|وقدره)/.test(cleaned);
+    if (
+      Number.isFinite(candidate) &&
+      candidate >= 100 &&
+      (hasCashHint || goldGrams === null || Math.abs(candidate - goldGrams) > 0.001)
+    ) {
+      cashAmount = candidate;
+    }
+  }
+
+  let unitLabel = 'ريال يمني';
+  if (cashAmount !== null && goldGrams !== null) {
+    unitLabel = 'ريال يمني + ذهب (جم)';
+  } else if (goldGrams !== null) {
+    unitLabel = /عيار\s*21/.test(normalizeArabicDigits(rawText)) ? 'جرام ذهب عيار 21' : 'جرام ذهب';
+  } else if (/جنيه\s+ذهب|جنيهات\s+ذهب/.test(rawText)) {
+    unitLabel = 'جنيه ذهب';
+  } else if (/دولار|\$/.test(rawText)) {
+    unitLabel = 'دولار';
+  }
+
+  return { cashAmount, goldGrams, unitLabel };
+}
+
 export function syncWordItemsToExcelSheet(
   wordState: WordDocumentState,
-  currentExcel: ExcelState
+  currentExcel: ExcelState,
+  options?: SyncWordToExcelOptions
 ): { sheets: ExcelSheet[]; activeSheetId: string; importedCount: number } {
+  const source = options?.source || 'word';
+  if (source === 'excel') {
+    // Prevent reverse sync loops if triggered from Excel side
+    return { sheets: currentExcel.sheets, activeSheetId: currentExcel.activeSheetId, importedCount: 0 };
+  }
+
   const summary = extractWordDocumentSummary(wordState.title, wordState.contentHtml, {
     id: 'active-word',
     source: 'active-word',
   });
 
-  const targetSheetName = 'خلاصة_مستند_وورد';
+  const targetSheetName = 'خلاصة المبالغ المالية';
   const existingIdx = currentExcel.sheets.findIndex(
-    (s) => s.id === 'sheet-word-sync' || s.name === targetSheetName
+    (s) => s.id === 'sheet-financial-summary' || s.name === targetSheetName || s.name === 'خلاصة_مستند_وورد'
   );
-  const sheetId = existingIdx >= 0 ? currentExcel.sheets[existingIdx].id : 'sheet-word-sync';
+  const sheetId = existingIdx >= 0 ? currentExcel.sheets[existingIdx].id : 'sheet-financial-summary';
+  const existingSheet = existingIdx >= 0 ? currentExcel.sheets[existingIdx] : undefined;
+
+  // Preserve previous manual notes keyed by bindingKey (or statement prefix fallback)
+  const previousNotesByKey = new Map<string, string>();
+  if (existingSheet && existingSheet.data) {
+    const maxScanRow = Math.max(existingSheet.rowCount || 50, 50);
+    for (let r = 2; r <= maxScanRow; r++) {
+      const labelCell = existingSheet.data[`B${r}`];
+      if (!labelCell) continue;
+      const stmt = String(labelCell.value || '').trim();
+      if (!stmt || stmt.startsWith('الإجمالي العام')) continue;
+      const noteCell = existingSheet.data[`F${r}`] || existingSheet.data[`E${r}`];
+      const note = String(noteCell?.value || '').trim();
+      if (note && !note.includes('محدّث تلقائياً') && !note.includes('مرتبط تلقائياً')) {
+        if (labelCell.bindingKey) {
+          previousNotesByKey.set(labelCell.bindingKey, note);
+        }
+        previousNotesByKey.set(stmt.slice(0, 28), note);
+      }
+    }
+  }
 
   const data: Record<string, CellData> = {
-    A1: { value: 'م', bold: true, align: 'center', bg: '#1d4ed8', color: '#ffffff' },
-    B1: { value: 'المستند / القسم', bold: true, align: 'center', bg: '#1e40af', color: '#ffffff' },
-    C1: { value: 'البند أو الهدف المختصر', bold: true, align: 'center', bg: '#1e40af', color: '#ffffff', wrapText: true },
-    D1: { value: 'المبلغ / القيمة المستخلصة', bold: true, align: 'center', bg: '#1e40af', color: '#ffffff' },
-    E1: { value: 'حالة المزامنة', bold: true, align: 'center', bg: '#1e40af', color: '#ffffff' },
+    A1: { value: 'م', bold: true, align: 'center', bg: '#047857', color: '#ffffff', rowId: 'header', colKey: 'seq' },
+    B1: { value: 'البيان / البند (الطلبات الختامية والمطالبات)', bold: true, align: 'center', bg: '#047857', color: '#ffffff', wrapText: true, rowId: 'header', colKey: 'label' },
+    C1: { value: 'المبلغ النقدي (ريال)', bold: true, align: 'center', bg: '#047857', color: '#ffffff', wrapText: true, rowId: 'header', colKey: 'cash_yer' },
+    D1: { value: 'وزن الذهب (جرام)', bold: true, align: 'center', bg: '#b45309', color: '#ffffff', wrapText: true, rowId: 'header', colKey: 'gold_grams' },
+    E1: { value: 'الوحدة / التصنيف', bold: true, align: 'center', bg: '#047857', color: '#ffffff', rowId: 'header', colKey: 'unit' },
+    F1: { value: 'ملاحظات / حالة التوثيق', bold: true, align: 'center', bg: '#047857', color: '#ffffff', rowId: 'header', colKey: 'notes' },
   };
 
-  // Row 2: Document Objective (الهدف)
-  data['A2'] = { value: 'الهدف', bold: true, align: 'center', bg: '#dbeafe', color: '#1e3a8a' };
-  data['B2'] = { value: summary.title, bold: true, align: 'right', bg: '#eff6ff', wrapText: true };
-  data['C2'] = { value: summary.goal, bold: true, align: 'right', bg: '#eff6ff', wrapText: true };
-  data['D2'] = { value: '-', align: 'center', bg: '#eff6ff' };
-  data['E2'] = { value: 'هدف المستند الأساسي', align: 'center', bg: '#eff6ff', color: '#1d4ed8' };
+  let rowNum = 2;
+  let cashCount = 0;
+  let goldCount = 0;
+  const seenClauseIds = new Map<string, number>();
 
-  let rowNum = 3;
-  let numericCount = 0;
+  // Filter specifically financial or gold clauses (never case numbers / years alone)
+  const financialItems = summary.items.filter((it) => {
+    const parsed = extractCashAndGoldValues(it);
+    return parsed.cashAmount !== null || parsed.goldGrams !== null;
+  });
+  const itemsToSync = financialItems.length > 0 ? financialItems : summary.items;
 
-  summary.items.forEach((itemText, idx) => {
-    const amountMatch = itemText.match(/(\d[\d,]{2,}(?:\.\d+)?)\s*(?:ريال|ر\.س|ر\.ي|جنيه|دولار|\$)?/);
-    const extractedNum = amountMatch ? amountMatch[1].replace(/,/g, '') : '';
-    if (extractedNum) numericCount++;
+  itemsToSync.forEach((itemText, idx) => {
+    const { cashAmount, goldGrams, unitLabel } = extractCashAndGoldValues(itemText);
+    if (cashAmount !== null) cashCount++;
+    if (goldGrams !== null) goldCount++;
 
-    data[`A${rowNum}`] = { value: String(idx + 1), align: 'center' };
-    data[`B${rowNum}`] = { value: summary.title, align: 'right', wrapText: true };
-    data[`C${rowNum}`] = { value: itemText, align: 'right', wrapText: true };
-    data[`D${rowNum}`] = extractedNum
-      ? { value: Number(extractedNum).toLocaleString('en-US'), align: 'left' }
-      : { value: '-', align: 'center' };
-    data[`E${rowNum}`] = { value: 'متزامن من وورد', align: 'center', color: '#047857' };
+    const baseClauseId = buildStableClauseId(itemText);
+    const dupCount = seenClauseIds.get(baseClauseId) || 0;
+    seenClauseIds.set(baseClauseId, dupCount + 1);
+    const clauseId = dupCount === 0 ? baseClauseId : `${baseClauseId}_${dupCount + 1}`;
+    const preservedNote =
+      previousNotesByKey.get(clauseId) ||
+      previousNotesByKey.get(itemText.slice(0, 28)) ||
+      'مرتبط تلقائياً بمستند وورد';
+
+    data[`A${rowNum}`] = { value: String(idx + 1), align: 'center', rowId: clauseId, colKey: 'seq', bindingKey: clauseId };
+    data[`B${rowNum}`] = { value: itemText, align: 'right', wrapText: true, rowId: clauseId, colKey: 'label', bindingKey: clauseId };
+    data[`C${rowNum}`] = cashAmount !== null
+      ? { value: cashAmount.toLocaleString('en-US'), align: 'left', format: 'currency_yer', rowId: clauseId, colKey: 'cash_yer', bindingKey: clauseId }
+      : { value: '', align: 'center', rowId: clauseId, colKey: 'cash_yer', bindingKey: clauseId };
+    data[`D${rowNum}`] = goldGrams !== null
+      ? { value: String(goldGrams), align: 'left', format: 'number', color: '#92400e', bold: true, rowId: clauseId, colKey: 'gold_grams', bindingKey: clauseId }
+      : { value: '', align: 'center', rowId: clauseId, colKey: 'gold_grams', bindingKey: clauseId };
+    data[`E${rowNum}`] = { value: unitLabel, align: 'center', rowId: clauseId, colKey: 'unit', bindingKey: clauseId };
+    data[`F${rowNum}`] = { value: preservedNote, align: 'center', color: '#047857', bold: true, rowId: clauseId, colKey: 'notes', bindingKey: clauseId };
+
+    // Ensure every column carries consistent binding metadata
+    FINANCIAL_UNIT_TO_COL_KEY.forEach(({ col, colKey }) => {
+      const cell = data[`${col}${rowNum}`];
+      if (cell) {
+        cell.rowId = clauseId;
+        cell.colKey = colKey;
+        cell.bindingKey = clauseId;
+      }
+    });
     rowNum++;
   });
 
-  // Totals row
-  data[`A${rowNum}`] = { value: '∑', bold: true, align: 'center', bg: '#fef08a' };
-  data[`B${rowNum}`] = { value: `إجمالي البنود المستخلصة (${summary.items.length})`, bold: true, align: 'right', bg: '#fef08a' };
-  data[`C${rowNum}`] = { value: summary.metricsSummary, bold: true, align: 'right', bg: '#fef08a' };
+  // Totals row with strictly separated SUM formulas for cash (C) and gold grams (D)
+  data[`A${rowNum}`] = { value: '∑', bold: true, align: 'center', bg: '#fef08a', rowId: 'totals', colKey: 'seq' };
+  data[`B${rowNum}`] = { value: `الإجمالي العام للبنود المستخلصة (${itemsToSync.length})`, bold: true, align: 'right', bg: '#fef08a', rowId: 'totals', colKey: 'label' };
+  data[`C${rowNum}`] =
+    cashCount > 0 && rowNum > 2
+      ? { value: '', formula: `=SUM(C2:C${rowNum - 1})`, bold: true, align: 'left', bg: '#fef08a', format: 'currency_yer', rowId: 'totals', colKey: 'cash_yer' }
+      : { value: '-', bold: true, align: 'center', bg: '#fef08a', rowId: 'totals', colKey: 'cash_yer' };
   data[`D${rowNum}`] =
-    numericCount > 0 && rowNum > 3
-      ? { value: '', formula: `=SUM(D3:D${rowNum - 1})`, bold: true, align: 'left', bg: '#fef08a' }
-      : { value: '-', bold: true, align: 'center', bg: '#fef08a' };
-  data[`E${rowNum}`] = { value: 'محدّث تلقائياً', bold: true, align: 'center', bg: '#fef08a' };
+    goldCount > 0 && rowNum > 2
+      ? { value: '', formula: `=SUM(D2:D${rowNum - 1})`, bold: true, align: 'left', bg: '#fef3c7', color: '#92400e', format: 'number', rowId: 'totals', colKey: 'gold_grams' }
+      : { value: '-', bold: true, align: 'center', bg: '#fef08a', rowId: 'totals', colKey: 'gold_grams' };
+  data[`E${rowNum}`] = { value: 'نقد منفصل / ذهب منفصل', bold: true, align: 'center', bg: '#fef08a', rowId: 'totals', colKey: 'unit' };
+  data[`F${rowNum}`] = { value: 'محدّث تلقائياً', bold: true, align: 'center', bg: '#fef08a', color: '#047857', rowId: 'totals', colKey: 'notes' };
 
   const newSheet: ExcelSheet = {
     id: sheetId,
     name: targetSheetName,
-    rowCount: Math.max(30, rowNum + 10),
-    colCount: 10,
+    rowCount: Math.max(35, rowNum + 12),
+    colCount: Math.max(10, existingSheet?.colCount || 10),
     freezeRow: 1,
     colWidths: {
-      A: 70,
-      B: 185,
-      C: 340,
-      D: 165,
-      E: 150,
+      ...(existingSheet?.colWidths || {}),
+      A: existingSheet?.colWidths?.A || 56,
+      B: existingSheet?.colWidths?.B || 340,
+      C: existingSheet?.colWidths?.C || 165,
+      D: existingSheet?.colWidths?.D || 135,
+      E: existingSheet?.colWidths?.E || 145,
+      F: existingSheet?.colWidths?.F || 175,
     },
     data,
   };
@@ -667,11 +823,11 @@ export function syncWordItemsToExcelSheet(
   const nextSheets =
     existingIdx >= 0
       ? currentExcel.sheets.map((s, idx) => (idx === existingIdx ? newSheet : s))
-      : [...currentExcel.sheets, newSheet];
+      : [newSheet, ...currentExcel.sheets];
 
   return {
     sheets: nextSheets,
     activeSheetId: sheetId,
-    importedCount: summary.items.length,
+    importedCount: itemsToSync.length,
   };
 }

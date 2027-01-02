@@ -105,6 +105,17 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
   const [dragSelectState, setDragSelectState] = useState<{ startAddr: string; currentAddr: string } | null>(null);
   const dragSelectRef = useRef<{ startAddr: string; currentAddr: string } | null>(null);
 
+  // Touch tap vs vertical/horizontal scroll discrimination (prevents scroll hijacking & accidental selection in RTL)
+  const touchPendingRef = useRef<{
+    addr: string;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    longPressActive: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const suppressClickAfterTouchUntilRef = useRef<number>(0);
+
   // Fill handle state for corner (+) handle drag numbering & fill
   const [fillHandleState, setFillHandleState] = useState<{ startRange: { start: string; end: string }; currentAddr: string } | null>(null);
   const fillHandleRef = useRef<{ startRange: { start: string; end: string }; currentAddr: string } | null>(null);
@@ -534,6 +545,10 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
 
   // Clear transient overlays/drag states when switching sheets
   useEffect(() => {
+    if (touchPendingRef.current?.timer) {
+      clearTimeout(touchPendingRef.current.timer);
+    }
+    touchPendingRef.current = null;
     dragSelectRef.current = null;
     fillHandleRef.current = null;
     setDragSelectState(null);
@@ -543,6 +558,16 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
     setDropdownOpenCell(null);
     setSelectedImageId(null);
   }, [sheet.id]);
+
+  // Cleanup any pending long-press timer on unmount
+  useEffect(() => {
+    return () => {
+      if (touchPendingRef.current?.timer) {
+        clearTimeout(touchPendingRef.current.timer);
+      }
+      touchPendingRef.current = null;
+    };
+  }, []);
 
   const rows = Array.from({ length: sheet.rowCount }, (_, i) => i + 1);
   const cols = Array.from({ length: sheet.colCount }, (_, i) => colIndexToLetter(i));
@@ -1210,13 +1235,22 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
                     const condStyle = getConditionalStyle(addr, cell);
                     const isInFillPreview = Boolean(fillPreview?.targetAddrs.has(addr));
 
+                    const stableRowId = cell?.rowId || `row_${rowNum}`;
+                    const stableColKey = cell?.colKey || col;
+                    const stableBindingKey = cell?.bindingKey || '';
+
                     return (
                       <td
                         key={addr}
                         id={`excel-cell-${addr}`}
+                        data-cell-addr={addr}
+                        data-cell-row-id={stableRowId}
+                        data-cell-col-key={stableColKey}
+                        data-cell-binding-key={stableBindingKey || undefined}
                         colSpan={mergeMaster ? mergeMaster.colspan : 1}
                         rowSpan={mergeMaster ? mergeMaster.rowspan : 1}
                         onClick={(e) => {
+                          if (Date.now() < suppressClickAfterTouchUntilRef.current) return;
                           setSelectedImageId(null);
                           if (isEditing && selectedCell !== addr) onCommitInlineEdit();
                           if (e.shiftKey && selectedCell) {
@@ -1227,7 +1261,7 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
                           }
                         }}
                         onMouseDown={(e) => {
-                          if (e.button !== 0) return;
+                          if (e.button !== 0 || Date.now() < suppressClickAfterTouchUntilRef.current) return;
                           if (isEditing && selectedCell !== addr) onCommitInlineEdit();
                           if (e.shiftKey && selectedCell) {
                             onSelectRange?.({ start: selectedCell, end: addr });
@@ -1240,12 +1274,66 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
                           }
                         }}
                         onTouchStart={(e) => {
-                          if (isEditing && selectedCell !== addr) onCommitInlineEdit();
-                          onSelectCell(addr);
-                          onSelectRange?.(null);
-                          const initialDrag = { startAddr: addr, currentAddr: addr };
-                          dragSelectRef.current = initialDrag;
-                          setDragSelectState(initialDrag);
+                          const touch = e.touches[0];
+                          if (!touch) return;
+                          if (touchPendingRef.current?.timer) {
+                            clearTimeout(touchPendingRef.current.timer);
+                          }
+                          const pending = {
+                            addr,
+                            startX: touch.clientX,
+                            startY: touch.clientY,
+                            moved: false,
+                            longPressActive: false,
+                            timer: setTimeout(() => {
+                              const cur = touchPendingRef.current;
+                              if (!cur || cur.moved || cur.addr !== addr) return;
+                              cur.longPressActive = true;
+                              if (isEditing && selectedCell !== addr) onCommitInlineEdit();
+                              onSelectCell(addr);
+                              onSelectRange?.(null);
+                              const initialDrag = { startAddr: addr, currentAddr: addr };
+                              dragSelectRef.current = initialDrag;
+                              setDragSelectState(initialDrag);
+                            }, 320),
+                          };
+                          touchPendingRef.current = pending;
+                        }}
+                        onTouchMove={(e) => {
+                          const cur = touchPendingRef.current;
+                          const touch = e.touches[0];
+                          if (!cur || !touch || cur.longPressActive) return;
+                          const dx = Math.abs(touch.clientX - cur.startX);
+                          const dy = Math.abs(touch.clientY - cur.startY);
+                          if (dx > 10 || dy > 10) {
+                            cur.moved = true;
+                            if (cur.timer) {
+                              clearTimeout(cur.timer);
+                              cur.timer = null;
+                            }
+                          }
+                        }}
+                        onTouchEnd={() => {
+                          const cur = touchPendingRef.current;
+                          touchPendingRef.current = null;
+                          if (!cur) return;
+                          if (cur.timer) {
+                            clearTimeout(cur.timer);
+                            cur.timer = null;
+                          }
+                          suppressClickAfterTouchUntilRef.current = Date.now() + 400;
+                          if (!cur.moved && !cur.longPressActive) {
+                            setSelectedImageId(null);
+                            if (isEditing && selectedCell !== cur.addr) onCommitInlineEdit();
+                            onSelectCell(cur.addr);
+                            onSelectRange?.(null);
+                          }
+                        }}
+                        onTouchCancel={() => {
+                          if (touchPendingRef.current?.timer) {
+                            clearTimeout(touchPendingRef.current.timer);
+                          }
+                          touchPendingRef.current = null;
                         }}
                         onDoubleClick={() => onCellDoubleClick(addr)}
                         onContextMenu={(e) => {
@@ -1260,6 +1348,7 @@ export const ExcelGrid: React.FC<ExcelGridProps> = ({
                             : ''
                         }`}
                         style={{
+                          touchAction: 'manipulation',
                           width: `${colWidth}px`,
                           maxWidth: `${colWidth}px`,
                           ...(rowHasWrappedCell && !mergeMaster?.rowspan

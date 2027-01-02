@@ -4,6 +4,12 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
+import { initializeCustomFonts } from './utils/customFontsManager';
+
+// Non-blocking hydration of user-installed custom fonts from IndexedDB into FontFace API
+if (typeof window !== 'undefined') {
+  void initializeCustomFonts().catch(() => {});
+}
 
 // Bulletproof safeguard against DOM removeChild reconciliation mismatches
 if (typeof window !== 'undefined' && typeof Node !== 'undefined' && Node.prototype.removeChild) {

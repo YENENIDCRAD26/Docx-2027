@@ -64,6 +64,10 @@ import {
   materializeListNumbersForPdf,
   PDF_TEXT_PAGE_QUALITY
 } from './paperDimensions';
+import {
+  ensureCustomFontsLoadedForExport,
+  getCustomFontInlineFontFaceCss,
+} from './customFontsManager';
 import { extractRichPdfImportResult, validateExtractedPdfContent } from './pdfTextExtractor';
 import { extractRichDocxImport } from './docxImporter';
 import { 
@@ -3325,10 +3329,15 @@ let cachedSameOriginCss: { signature: string; css: string } | null = null;
 async function buildInlineFontFaceCss(fontNames: string[] = []): Promise<string> {
   const { targets: targetFamilies, primaryRequested } = collectTargetFontFamilyNames(fontNames);
   const cacheKey = Array.from(targetFamilies).sort().join('|');
+  const customFontCss = await getCustomFontInlineFontFaceCss(Array.from(targetFamilies)).catch(() => '');
   if (cachedInlineFontCssByKey.has(cacheKey)) {
-    return cachedInlineFontCssByKey.get(cacheKey)!;
+    const cached = cachedInlineFontCssByKey.get(cacheKey)!;
+    return customFontCss ? `${customFontCss}\n${cached}` : cached;
   }
   const rules: string[] = [];
+  if (customFontCss) {
+    rules.push(customFontCss);
+  }
 
   // Include any local/same-origin @font-face rules already registered with data: URIs
   if (typeof document !== 'undefined') {
@@ -4829,7 +4838,13 @@ export async function captureUnifiedWordA4PageCanvases(
     await document.fonts.ready.catch(() => {});
   }
   const docFontNames = extractDocumentFontNames(doc);
-  await ensureDocumentFontsLoaded(docFontNames, 2500).catch(() => {});
+  await Promise.all([
+    ensureDocumentFontsLoaded(docFontNames, 2500).catch(() => {}),
+    ensureCustomFontsLoadedForExport(docFontNames).catch(() => {}),
+  ]);
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
 
   const metrics = resolveWordDocumentMetrics(doc, {
     paperSize: options?.paperSize,

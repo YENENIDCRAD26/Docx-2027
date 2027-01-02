@@ -14,13 +14,10 @@ android {
         versionCode resolvedVersionCode
         versionName resolvedVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters "arm64-v8a", "armeabi-v7a"
-        }
+        // No restrictive abiFilters or splits: keep universal compatibility across arm64-v8a, armeabi-v7a, x86, and x86_64 devices/emulators.
     }
     androidResources {
         noCompress += ["arsc"]
-        ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:!*aistudio*:!server.cjs:!server.js:!index.js:!*.map'
     }
     packaging {
         jniLibs {

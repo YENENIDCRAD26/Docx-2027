@@ -34,6 +34,12 @@ import {
   normalizeFontPrimaryName,
   recordRecentFontUsage,
 } from '../../utils/recentFonts';
+import {
+  CUSTOM_FONTS_UPDATED_EVENT,
+  type CustomFontRecord,
+  getInstalledCustomFonts,
+} from '../../utils/customFontsManager';
+import { CustomFontsModal } from './CustomFontsModal';
 import { 
   COURT_APPEAL_MEMO_HTML, 
   SNIPPETS_LEGAL,
@@ -284,7 +290,8 @@ export interface WordFontFamilyItem {
     | 'الخط الديواني'
     | 'الخط المغربي والإجازة'
     | 'الخطوط العصرية'
-    | 'الخطوط القياسية';
+    | 'الخطوط القياسية'
+    | 'custom_installed';
   scriptType: string;
   badge: string;
   preview: string;
@@ -2056,6 +2063,11 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
   const [fontTestText, setFontTestText] = useState('أبجد هوز — الفوائد النحوية واللغوية الممتعة');
   const [fontSearchQuery, setFontSearchQuery] = useState('');
   const [recentFonts, setRecentFonts] = useState<RecentFontEntry[]>(() => loadRecentFonts());
+  const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>(() => getInstalledCustomFonts());
+  const [customFontsModalState, setCustomFontsModalState] = useState<{ open: boolean; mode: 'add' | 'manage' }>({
+    open: false,
+    mode: 'manage',
+  });
 
   useEffect(() => {
     const syncRecentFonts = (e?: Event) => {
@@ -2066,11 +2078,18 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
         setRecentFonts(loadRecentFonts());
       }
     };
+    const syncCustomFonts = () => {
+      setCustomFonts(getInstalledCustomFonts());
+    };
     window.addEventListener(RECENT_FONTS_UPDATED_EVENT, syncRecentFonts);
+    window.addEventListener(CUSTOM_FONTS_UPDATED_EVENT, syncCustomFonts);
     window.addEventListener('storage', syncRecentFonts);
+    window.addEventListener('storage', syncCustomFonts);
     return () => {
       window.removeEventListener(RECENT_FONTS_UPDATED_EVENT, syncRecentFonts);
+      window.removeEventListener(CUSTOM_FONTS_UPDATED_EVENT, syncCustomFonts);
       window.removeEventListener('storage', syncRecentFonts);
+      window.removeEventListener('storage', syncCustomFonts);
     };
   }, []);
 
@@ -8501,13 +8520,29 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
                   </p>
                 </div>
               </div>
-              <button
-                onClick={() => setShowFontGalleryModal(false)}
-                className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition font-bold"
-                title="إغلاق المعرض"
-              >
-                ✕
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setCustomFontsModalState({ open: true, mode: 'add' })}
+                  className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                >
+                  + إضافة خط مخصص (.ttf / .otf / .woff2)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomFontsModalState({ open: true, mode: 'manage' })}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-bold transition cursor-pointer whitespace-nowrap"
+                >
+                  إدارة الخطوط المثبتة ({customFonts.length})
+                </button>
+                <button
+                  onClick={() => setShowFontGalleryModal(false)}
+                  className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition font-bold cursor-pointer"
+                  title="إغلاق المعرض"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
 
             {/* Test Text, Weight & Scope Controls */}
@@ -8621,6 +8656,7 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[11px]">
                 {[
                   { id: 'all', label: '🌟 كافة الخطوط' },
+                  { id: 'custom_installed', label: `✨ الخطوط المخصصة (${customFonts.length})` },
                   { id: 'bold_all', label: '🔥 كافة العريضة (السميكة)' },
                   { id: 'الخطوط الأكثر استخداماً', label: '⭐ الأكثر استخداماً' },
                   { id: 'الخطوط اليدوية الحقيقية', label: '✍️ الخطوط اليدوية الحقيقية' },
@@ -8659,8 +8695,23 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
             <div className="overflow-y-auto space-y-3 flex-1 pr-1">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {(() => {
-                  const filtered = WORD_FONT_FAMILIES.filter((f) => {
-                    if (fontGalleryCategory === 'bold_all') {
+                  const customGalleryItems: WordFontFamilyItem[] = customFonts.map((cf) => ({
+                    name: `${cf.displayName} (${cf.format.toUpperCase()})`,
+                    shortName: cf.displayName,
+                    value: cf.cssStack,
+                    primary: cf.family,
+                    category: 'custom_installed',
+                    scriptType: cf.script === 'rtl' ? 'خط عربي مخصص' : cf.script === 'latin' ? 'Latin Custom' : 'عربي ولاتيني مخصص',
+                    badge: 'خط مخصص مثبت',
+                    preview: 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ — 3,750,000 ريال | Preview',
+                    desc: `ملف محلي: ${cf.fileName} • الأوزان ${cf.weights[0]}–${cf.weights[cf.weights.length - 1]}`,
+                    fontWeight: cf.weights.includes('400') ? '400' : cf.weights[0],
+                  }));
+                  const allGalleryFonts = [...customGalleryItems, ...WORD_FONT_FAMILIES];
+                  const filtered = allGalleryFonts.filter((f) => {
+                    if (fontGalleryCategory === 'custom_installed') {
+                      if (f.category !== 'custom_installed') return false;
+                    } else if (fontGalleryCategory === 'bold_all') {
                       const isBoldCat =
                         f.category === 'خطوط عريضة هندسية وحديثة' ||
                         f.category === 'خطوط كوفية سميكة' ||
@@ -8892,6 +8943,16 @@ const WordRibbonComponent: React.FC<WordRibbonProps> = ({
           onClick={closeAllDropdowns} 
         />
       )}
+
+      <CustomFontsModal
+        isOpen={customFontsModalState.open}
+        initialMode={customFontsModalState.mode}
+        onClose={() => setCustomFontsModalState((prev) => ({ ...prev, open: false }))}
+        onApplyFont={(cssStack, weight) => {
+          applyFontFamily(cssStack, fontApplyScope, fontGalleryWeight || weight);
+          setShowFontGalleryModal(false);
+        }}
+      />
 
     </div>
   );

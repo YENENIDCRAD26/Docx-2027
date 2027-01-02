@@ -640,6 +640,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const lastControlActionRef = useRef<Map<string, number>>(new Map());
   const lastPointerByControlRef = useRef<Map<string, number>>(new Map());
   const lastKeyTouchRef = useRef<{ key: string; at: number; pointerId?: number }>({ key: '', at: 0 });
+  const lastDispatchedVirtualKeyRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
 
   const markPointerHandled = (id: string) => {
     lastPointerByControlRef.current.set(id, performance.now());
@@ -797,7 +798,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const stopDeleteHoldRef = useRef<(pointerId?: number) => void>(() => {});
   const stopUnifiedHoldRef = useRef<(pointerId?: number) => void>(() => {});
   const unifiedHoldRef = useRef<{
-    kind: 'delete' | 'space' | 'tatweel' | 'arrowLeft' | 'arrowRight' | 'char';
+    kind: 'delete' | 'space' | 'enter' | 'tatweel' | 'arrowLeft' | 'arrowRight' | 'char';
     pointerId: number;
     startX: number;
     startY: number;
@@ -955,6 +956,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       stopDeleteHoldRef.current();
       clearLongPressTimer();
       hideKeyPopupBubble();
+      hidePredictionBarNow();
       longPressPointerStartRef.current = null;
       longPressTriggeredRef.current = false;
     };
@@ -1252,6 +1254,10 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   const [isActivelyTyping, setIsActivelyTyping] = useState(false);
   const typingIdleTimerRef = useRef<number | null>(null);
   const bookmarkSyncTimerRef = useRef<number | null>(null);
+  const deferredCaretUiTimerRef = useRef<number | null>(null);
+  const tatweelLockUntilRef = useRef<number>(0);
+  const lastDeleteSoundAtRef = useRef<number>(0);
+  const lastTatweelSoundAtRef = useRef<number>(0);
   const lastScrollCaretAtRef = useRef<number>(0);
   const predictionRefreshRafRef = useRef<number | null>(null);
   const predictionTrailingTimerRef = useRef<number | null>(null);
@@ -1378,6 +1384,25 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     }, hideAfterMs);
   };
 
+  const scheduleDeferredUiAfterInput = (targetEl?: HTMLElement | null) => {
+    if (deferredCaretUiTimerRef.current !== null) {
+      window.clearTimeout(deferredCaretUiTimerRef.current);
+    }
+    deferredCaretUiTimerRef.current = window.setTimeout(() => {
+      deferredCaretUiTimerRef.current = null;
+      const host =
+        targetEl && targetEl.isConnected
+          ? targetEl
+          : lastEditableElRef.current && lastEditableElRef.current.isConnected
+          ? lastEditableElRef.current
+          : null;
+      if (!host) return;
+      scheduleCaretStatusUpdate();
+      syncRangeAndBookmark(host, true);
+      scrollCaretIntoViewAboveKeyboard(host);
+    }, 280);
+  };
+
   useEffect(() => {
     return () => {
       clearDeleteHoldTimers();
@@ -1386,6 +1411,9 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       }
       if (bookmarkSyncTimerRef.current !== null) {
         window.clearTimeout(bookmarkSyncTimerRef.current);
+      }
+      if (deferredCaretUiTimerRef.current !== null) {
+        window.clearTimeout(deferredCaretUiTimerRef.current);
       }
       if (predictionRefreshRafRef.current !== null) {
         cancelAnimationFrame(predictionRefreshRafRef.current);
@@ -2226,7 +2254,6 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
   };
 
   const schedulePredictionRefresh = (forceDocRefresh = false) => {
-    scheduleCaretStatusUpdate();
     if (!showKeyboardTab || !isPredictionBarEnabled) return;
     if (predictionTrailingTimerRef.current !== null) {
       window.clearTimeout(predictionTrailingTimerRef.current);
@@ -3518,47 +3545,154 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     const textToInsert = char === '\t' ? '\u00A0\u00A0\u00A0\u00A0' : char;
     let inserted = false;
 
-    try {
-      if (document.execCommand) {
-        inserted = document.execCommand('insertText', false, textToInsert);
+    // مسار إدخال مباشر وخفيف عبر TextNode/Range دون استدعاء execCommand البطيء أو إعادة رسم الصفحات الأخرى
+    const sel = window.getSelection();
+    if (sel) {
+      let range: Range;
+      if (sel.rangeCount > 0 && targetEl.contains(sel.getRangeAt(0).startContainer)) {
+        range = sel.getRangeAt(0);
+      } else {
+        range = document.createRange();
+        range.selectNodeContents(targetEl);
+        range.collapse(false);
       }
-    } catch {
-      inserted = false;
-    }
 
-    if (!inserted) {
-      const sel = window.getSelection();
-      if (sel) {
-        let range: Range;
-        if (sel.rangeCount > 0) {
-          range = sel.getRangeAt(0);
-        } else {
-          range = document.createRange();
-          range.selectNodeContents(targetEl);
-          range.collapse(false);
+      if (range.collapsed && range.startContainer.nodeType === Node.TEXT_NODE) {
+        const tn = range.startContainer as Text;
+        const off = Math.max(0, Math.min(range.startOffset, tn.length));
+        tn.insertData(off, textToInsert);
+        range.setStart(tn, off + textToInsert.length);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        inserted = true;
+      } else {
+        if (!range.collapsed) {
+          range.deleteContents();
         }
-        range.deleteContents();
         const textNode = document.createTextNode(textToInsert);
         range.insertNode(textNode);
-        const nextRange = document.createRange();
-        nextRange.setStartAfter(textNode);
-        nextRange.collapse(true);
+        range.setStartAfter(textNode);
+        range.collapse(true);
         sel.removeAllRanges();
-        sel.addRange(nextRange);
-        targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.addRange(range);
         inserted = true;
+      }
+
+      if (inserted) {
+        try {
+          targetEl.dispatchEvent(
+            new InputEvent('input', {
+              bubbles: true,
+              inputType: 'insertText',
+              data: textToInsert,
+            })
+          );
+        } catch {
+          targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+        }
       }
     }
 
-    // تحديث شريط المؤشر ومراجع الكاتب بشكل مؤجل (RAF) مع استئناف التتبع الذكي أثناء الكتابة
-    scheduleCaretStatusUpdate();
-    syncRangeAndBookmark(targetEl, true);
-    scrollCaretIntoViewAboveKeyboard(targetEl, { resumeAutoScroll: true });
+    // تأجيل تحديث شريط «موضع» والمؤشر المرجعي والتمرير لما بعد توقف الكتابة (debounce) لمنع إعادة حساب التخطيط على كل ضغطة
+    scheduleDeferredUiAfterInput(targetEl);
 
     return inserted;
   };
 
+  const insertTatweelFast = (fromRepeat = false): boolean => {
+    const now = performance.now();
+    if (!fromRepeat && now < tatweelLockUntilRef.current) {
+      return false;
+    }
+    tatweelLockUntilRef.current = now + (fromRepeat ? 28 : 42);
+
+    // تشغيل الصوت بشكل مستقل وغير حاجب، وبمعدل مخفف أثناء الضغط المطوّل
+    if (!fromRepeat || now - lastTatweelSoundAtRef.current >= 95) {
+      lastTatweelSoundAtRef.current = now;
+      playKeyClickSound('key', isSoundEnabled);
+    }
+
+    let targetEl: HTMLElement | null = null;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      activeEl &&
+      activeEl.isConnected &&
+      activeEl.isContentEditable &&
+      !activeEl.closest('#unified-status-bar') &&
+      !activeEl.closest('[data-virtual-keyboard-strip="true"]')
+    ) {
+      targetEl = activeEl;
+    } else if (
+      activeEl &&
+      activeEl.isConnected &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') &&
+      !activeEl.closest('#unified-status-bar') &&
+      !activeEl.closest('[data-virtual-keyboard-strip="true"]')
+    ) {
+      targetEl = activeEl;
+    } else {
+      targetEl = lastEditableElRef.current?.isConnected ? lastEditableElRef.current : ensureEditableFocus();
+    }
+    if (!targetEl) return false;
+
+    if (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA') {
+      return insertCharacterAtCaret('\u0640');
+    }
+
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) {
+      return insertCharacterAtCaret('\u0640');
+    }
+    const range = sel.getRangeAt(0);
+    if (!targetEl.contains(range.startContainer)) {
+      return insertCharacterAtCaret('\u0640');
+    }
+
+    if (range.collapsed && range.startContainer.nodeType === Node.TEXT_NODE) {
+      const tn = range.startContainer as Text;
+      const off = Math.max(0, Math.min(range.startOffset, tn.length));
+      tn.insertData(off, '\u0640');
+      range.setStart(tn, off + 1);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else {
+      if (!range.collapsed) {
+        range.deleteContents();
+      }
+      const tn = document.createTextNode('\u0640');
+      range.insertNode(tn);
+      range.setStartAfter(tn);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+
+    try {
+      targetEl.dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          data: '\u0640',
+        })
+      );
+    } catch {
+      targetEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    scheduleDeferredUiAfterInput(targetEl);
+    return true;
+  };
+
   const handleVirtualKeyClick = (char: string) => {
+    const nowTs = performance.now();
+    const lastKey = lastDispatchedVirtualKeyRef.current;
+    if (lastKey.key === char && nowTs - lastKey.at < 40) {
+      return;
+    }
+    lastDispatchedVirtualKeyRef.current = { key: char, at: nowTs };
+
     const lowerChar = char.toLowerCase();
 
     if (ctrlActive || isPhysicalModifierActive.ctrl) {
@@ -3689,8 +3823,12 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       return;
     }
     isDeletingRef.current = true;
-    deleteLockUntilRef.current = now + (fromRepeat ? 35 : 110);
-    playKeyClickSound('delete', isSoundEnabled);
+    deleteLockUntilRef.current = now + (fromRepeat ? 35 : 90);
+    // عزل صوت Web Audio API عن مؤقت الضغط المطوّل لتجنّب تراكم المهام الدقيقة أثناء الحذف السريع
+    if (!fromRepeat || now - lastDeleteSoundAtRef.current >= 95) {
+      lastDeleteSoundAtRef.current = now;
+      playKeyClickSound('delete', isSoundEnabled);
+    }
 
     try {
       const isCtrlDelete = Boolean(options?.forceWordDelete) || ctrlActive || isPhysicalModifierActive.ctrl;
@@ -3840,10 +3978,11 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
       }
 
       if (ctrlActive && !isStickyMode && !fromRepeat) setCtrlActive(false);
-      setHasActiveSelection(false);
-      scheduleCaretStatusUpdate();
-      scrollCaretIntoViewAboveKeyboard(targetEl, { resumeAutoScroll: true });
-      if (isPredictionBarEnabled) {
+      if (!fromRepeat && hasActiveSelection) {
+        setHasActiveSelection(false);
+      }
+      scheduleDeferredUiAfterInput(targetEl);
+      if (isPredictionBarEnabled && !fromRepeat) {
         markUserTypingActivity(1800);
         schedulePredictionRefresh(false);
       }
@@ -3875,16 +4014,18 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     const resolvedTarget =
       (targetEl && targetEl.isConnected ? targetEl : null) ||
       deleteLastTargetElRef.current ||
-      resolveActiveEditableAndRange().targetEl;
-    if (kind !== 'delete' && resolvedTarget && resolvedTarget.isContentEditable) {
-      dispatchWordVirtualSync(resolvedTarget, { isDelete: false });
+      lastEditableElRef.current;
+    // عدم إطلاق syncLinkedDocumentFlow المتزامن عند رفع الإصبع عن كل حرف/مسافة/تطويل/حذف؛
+    // يتكفّل مسار handleInput المؤجّل (450ms) في WordEditor بالمزامنة الكاملة بعد توقف الكتابة.
+    if (resolvedTarget && resolvedTarget.isConnected) {
+      scheduleDeferredUiAfterInput(resolvedTarget);
     }
     deleteLastTargetElRef.current = null;
   };
   stopUnifiedHoldRef.current = stopUnifiedHold;
 
   const startUnifiedHold = (
-    kind: 'delete' | 'space' | 'tatweel' | 'arrowLeft' | 'arrowRight' | 'char',
+    kind: 'delete' | 'space' | 'enter' | 'tatweel' | 'arrowLeft' | 'arrowRight' | 'char',
     pointerId: number,
     startX: number,
     startY: number,
@@ -3919,6 +4060,8 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         if (isPredictionBarEnabled) {
           hidePredictionBarNow();
         }
+      } else if (kind === 'enter') {
+        handleVirtualEnterClick();
       } else if (kind === 'arrowLeft') {
         moveCaretHorizontally('left');
       } else if (kind === 'arrowRight') {
@@ -3935,18 +4078,15 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
           }
         }
       } else {
-        playKeyClickSound('key', isSoundEnabled);
-        insertCharacterAtCaret('\u0640');
-        if (isPredictionBarEnabled) {
-          markUserTypingActivity(2000);
-          schedulePredictionRefresh(false);
-        }
+        insertTatweelFast(isRepeat);
       }
     };
 
     const delayMs =
       kind === 'delete'
         ? 340
+        : kind === 'enter'
+        ? 360
         : kind === 'arrowLeft' || kind === 'arrowRight'
         ? 320
         : kind === 'char'
@@ -3955,6 +4095,8 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
     const intervalMs =
       kind === 'delete'
         ? 68
+        : kind === 'enter'
+        ? 115
         : kind === 'arrowLeft' || kind === 'arrowRight'
         ? 62
         : kind === 'space'
@@ -5578,7 +5720,8 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
               overflowY: 'auto',
               overflowX: 'hidden',
               backgroundColor: 'transparent',
-              contain: 'layout style',
+              contain: 'layout style paint',
+              transform: 'translateZ(0)',
             }}
           >
             {threeRowLayerSpec.rows.map((rowSpec, rowIdx) => {
@@ -6076,7 +6219,16 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
                   e.preventDefault();
                   e.stopPropagation();
                   markPointerHandled('enter');
-                  handleVirtualEnterClick();
+                  startUnifiedHold('enter', e.pointerId, e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  stopUnifiedHold(e.pointerId);
+                }}
+                onPointerCancel={(e) => {
+                  stopUnifiedHold(e.pointerId);
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType === 'mouse' || e.pointerType === 'touch') stopUnifiedHold(e.pointerId);
                 }}
                 onClick={(e) => {
                   if (shouldIgnoreFollowUpClick('enter', e)) return;
@@ -6644,7 +6796,7 @@ export const BottomStatusBarWithModifiers: React.FC<BottomStatusBarProps> = ({
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
-        className="bottom-ribbon-container fixed left-0 right-0 z-50 bg-gradient-to-r from-blue-900 via-indigo-950 to-sky-900 backdrop-blur-md text-white border-t border-sky-400/40 rounded-t-xl flex items-center justify-between flex-nowrap overflow-x-auto scrollbar-none px-3.5 gap-2.5 select-none shadow-2xl touch-pan-x cursor-grab active:cursor-grabbing transition-colors duration-150 no-print"
+        className="bottom-ribbon-container fixed left-0 right-0 z-50 bg-gradient-to-r from-blue-900 via-indigo-950 to-sky-900 text-white border-t border-sky-400/40 rounded-t-xl flex items-center justify-between flex-nowrap overflow-x-auto scrollbar-none px-3.5 gap-2.5 select-none shadow-2xl touch-pan-x cursor-grab active:cursor-grabbing no-print"
       >
       {/* القسم الأيمن: زر الطي اليدوي + أوراق إكسل (+ وأسماء الشيتات) */}
       {hasRightSection && (

@@ -53,6 +53,7 @@ import { CloudStorageModal } from './components/CloudStorageModal';
 import { useRealtimeCollaboration } from './hooks/useRealtimeCollaboration';
 import { TemplateLibraryModal, Template } from './components/TemplateLibraryModal';
 import { saveDocumentLocally, initAutoSync } from './services/offlineSyncService';
+import { getDefaultCustomFontStack } from './utils/customFontsManager';
 import { CustomWordsManager } from './components/WordEditor/CustomWordsManager';
 import { downloadWordAsEPUB } from './utils/epubExporter';
 import { addClipboardHistoryItem } from './utils/clipboardHistory';
@@ -100,6 +101,7 @@ import {
 import {
   buildWordSummaryContainerHtml,
   collectAllDocumentsSummaries,
+  syncWordItemsToExcelSheet,
   upsertSyncSummaryIntoWordHtml,
 } from './utils/wordExcelSync';
 
@@ -813,7 +815,11 @@ export default function App() {
       paperSize: config.paperSize || (defaults as any).paperSize || 'A4',
       orientation: config.orientation || (defaults as any).orientation || 'portrait',
       direction: config.direction || 'rtl',
-      fontFamily: config.fontFamily || (defaults as any).fontFamily || "'Traditional Arabic', 'Amiri', serif",
+      fontFamily:
+        config.fontFamily ||
+        (defaults as any).fontFamily ||
+        getDefaultCustomFontStack() ||
+        "'Traditional Arabic', 'Amiri', serif",
       fontSize: config.fontSize || (defaults as any).fontSize || 16,
       margins: resolvedMargins,
       customMargins: resolvedCustomMargins,
@@ -1243,6 +1249,18 @@ export default function App() {
     }
   });
   const [autoSaveStatus, setAutoSaveStatus] = useState<'saved' | 'saving' | 'disabled'>('saved');
+  const autoSaveStatusRef = useRef<'saved' | 'saving' | 'disabled'>('saved');
+  autoSaveStatusRef.current = autoSaveStatus;
+  const autoSaveInFlightRef = useRef<boolean>(false);
+  const autoSaveQueuedRef = useRef<boolean>(false);
+  const wordExcelSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wordExcelSyncInFlightRef = useRef<boolean>(false);
+  const lastBoundExcelCellRef = useRef<{ sheetId: string; addr: string; rawVal: string }>({
+    sheetId: '',
+    addr: '',
+    rawVal: '',
+  });
+  const isCellEditingRef = useRef<boolean>(false);
   const [lastAutoSaveTime, setLastAutoSaveTime] = useState<string>(() => {
     return new Date().toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
   });
@@ -1598,17 +1616,27 @@ export default function App() {
   // Active Excel Sheet
   const currentSheet = excelState.sheets.find((s) => s.id === excelState.activeSheetId) || excelState.sheets[0];
 
-  // Sync formula input when selected cell changes
+  // Keep ref in sync with editing flag so background updates never interrupt active editing
+  isCellEditingRef.current = isCellEditing;
+
+  // Sync formula bar strictly when active cell/sheet identity changes or when idle cell value updates externally
   useEffect(() => {
-    const cell = currentSheet?.data[selectedCell];
-    if (cell) {
-      setFormulaInput(cell.formula || cell.value || '');
-      setInlineCellValue(cell.formula || cell.value || '');
-    } else {
-      setFormulaInput('');
-      setInlineCellValue('');
+    const sheetId = currentSheet?.id || '';
+    const cell = currentSheet?.data?.[selectedCell];
+    const nextRaw = cell ? (cell.formula || cell.value || '') : '';
+    const prevBound = lastBoundExcelCellRef.current;
+    const identityChanged = prevBound.sheetId !== sheetId || prevBound.addr !== selectedCell;
+
+    if (identityChanged) {
+      lastBoundExcelCellRef.current = { sheetId, addr: selectedCell, rawVal: nextRaw };
+      setFormulaInput(nextRaw);
+      setInlineCellValue(nextRaw);
+      setIsCellEditing(false);
+    } else if (!isCellEditingRef.current && prevBound.rawVal !== nextRaw) {
+      lastBoundExcelCellRef.current = { sheetId, addr: selectedCell, rawVal: nextRaw };
+      setFormulaInput(nextRaw);
+      setInlineCellValue(nextRaw);
     }
-    setIsCellEditing(false);
   }, [selectedCell, currentSheet]);
 
   // Persistence is handled asynchronously via debounced flushAndroidAutoSave (preventing synchronous JSON.stringify stalls on every keystroke)
@@ -2362,81 +2390,98 @@ export default function App() {
   const hasUnsavedChangesRef = useRef<boolean>(hasUnsavedChanges);
   hasUnsavedChangesRef.current = hasUnsavedChanges;
 
-  // Multi-layer Android-resilient auto-save + crash recovery snapshot flush
+  // Multi-layer Android-resilient auto-save + crash recovery snapshot flush (serialized with concurrency lock)
   const flushAndroidAutoSave = useCallback(async (updateUiStatus = true) => {
-    const currentWord = wordStateRef.current;
-    const currentExcel = excelStateRef.current;
-    const currentMode = modeRef.current;
-    const currentFp = computeDocumentFingerprint(currentMode, currentWord, currentExcel);
-    const savedFp = savedDocFingerprintRef.current || currentFp;
-    const dirtyNow = currentFp !== savedFp;
-
+    if (autoSaveInFlightRef.current) {
+      autoSaveQueuedRef.current = true;
+      return;
+    }
+    autoSaveInFlightRef.current = true;
     try {
-      await writeRecoverySnapshot({
-        version: 1,
-        mode: currentMode,
-        title: currentMode === 'word' ? currentWord.title : currentExcel.title,
-        wordState: currentWord,
-        excelState: currentExcel,
-        hasUnsavedChanges: dirtyNow,
-        savedFingerprint: savedFp,
-        currentFingerprint: currentFp,
-        updatedAt: Date.now(),
-      });
-    } catch {}
+      const currentWord = wordStateRef.current;
+      const currentExcel = excelStateRef.current;
+      const currentMode = modeRef.current;
+      const currentFp = computeDocumentFingerprint(currentMode, currentWord, currentExcel);
+      const savedFp = savedDocFingerprintRef.current || currentFp;
+      const dirtyNow = currentFp !== savedFp;
 
-    if (!isAutoSaveEnabledRef.current) return;
-    try {
-      const serializedWord = JSON.stringify(currentWord);
-      const serializedExcel = JSON.stringify(currentExcel);
+      try {
+        await writeRecoverySnapshot({
+          version: 1,
+          mode: currentMode,
+          title: currentMode === 'word' ? currentWord.title : currentExcel.title,
+          wordState: currentWord,
+          excelState: currentExcel,
+          hasUnsavedChanges: dirtyNow,
+          savedFingerprint: savedFp,
+          currentFingerprint: currentFp,
+          updatedAt: Date.now(),
+        });
+      } catch {}
 
-      localStorage.setItem(docStateKey, serializedWord);
-      localStorage.setItem('office_word_state', serializedWord);
-      localStorage.setItem('office_excel_state', serializedExcel);
-      localStorage.setItem('office_app_mode', currentMode);
-      localStorage.setItem('cached_document_content', currentWord.contentHtml || '');
-      localStorage.setItem('cached_document_time', String(Date.now()));
+      if (!isAutoSaveEnabledRef.current) return;
+      try {
+        const serializedWord = JSON.stringify(currentWord);
+        const serializedExcel = JSON.stringify(currentExcel);
 
-      const activeTitle = currentMode === 'word' ? currentWord.title : currentExcel.title;
-      const safeDocId = sanitizeFirestoreDocId(
-        `${currentMode}_${(activeTitle || 'doc').replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_')}`,
-        activeTitle
-      );
-      void saveDocumentLocally(
-        safeDocId,
-        currentMode === 'word' ? (currentWord.contentHtml || '') : serializedExcel,
-        activeTitle || (currentMode === 'word' ? 'مستند وورد' : 'مصنف إكسل'),
-        currentMode === 'word'
-          ? { mode: 'word', wordState: currentWord }
-          : { mode: 'excel', excelState: currentExcel }
-      );
+        localStorage.setItem(docStateKey, serializedWord);
+        localStorage.setItem('office_word_state', serializedWord);
+        localStorage.setItem('office_excel_state', serializedExcel);
+        localStorage.setItem('office_app_mode', currentMode);
+        localStorage.setItem('cached_document_content', currentWord.contentHtml || '');
+        localStorage.setItem('cached_document_time', String(Date.now()));
 
-      void fileSystemService.writeAutoSaveSnapshot('word', serializedWord);
-      void fileSystemService.writeAutoSaveSnapshot('excel', serializedExcel);
+        const activeTitle = currentMode === 'word' ? currentWord.title : currentExcel.title;
+        const safeDocId = sanitizeFirestoreDocId(
+          `${currentMode}_${(activeTitle || 'doc').replace(/[^a-zA-Z0-9\u0600-\u06FF_-]/g, '_')}`,
+          activeTitle
+        );
+        void saveDocumentLocally(
+          safeDocId,
+          currentMode === 'word' ? (currentWord.contentHtml || '') : serializedExcel,
+          activeTitle || (currentMode === 'word' ? 'مستند وورد' : 'مصنف إكسل'),
+          currentMode === 'word'
+            ? { mode: 'word', wordState: currentWord }
+            : { mode: 'excel', excelState: currentExcel }
+        );
 
-      if (updateUiStatus) {
-        const now = Date.now();
-        const timeStr = new Date(now).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-        setLastAutoSaveTime(timeStr);
-        setLastAutoSaveTimestamp(now);
-        setAutoSaveStatus('saved');
-        setLastSavedText(`محفوظ تلقائياً في ${timeStr} ✓`);
+        void fileSystemService.writeAutoSaveSnapshot('word', serializedWord);
+        void fileSystemService.writeAutoSaveSnapshot('excel', serializedExcel);
+
+        if (updateUiStatus) {
+          const now = Date.now();
+          const timeStr = new Date(now).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          setLastAutoSaveTime(timeStr);
+          setLastAutoSaveTimestamp(now);
+          if (autoSaveStatusRef.current !== 'saved') setAutoSaveStatus('saved');
+          setLastSavedText(`محفوظ تلقائياً في ${timeStr} ✓`);
+        }
+      } catch (e) {
+        console.warn('Android multi-layer auto-save notice:', e);
+        if (updateUiStatus && autoSaveStatusRef.current !== 'saved') setAutoSaveStatus('saved');
       }
-    } catch (e) {
-      console.warn('Android multi-layer auto-save notice:', e);
-      if (updateUiStatus) setAutoSaveStatus('saved');
+    } finally {
+      autoSaveInFlightRef.current = false;
+      if (autoSaveQueuedRef.current) {
+        autoSaveQueuedRef.current = false;
+        setTimeout(() => {
+          void flushAndroidAutoSave(updateUiStatus);
+        }, 0);
+      }
     }
   }, []);
 
   // Debounced auto-save on document changes (1500ms idle debounce to avoid stalling rapid typing)
   useEffect(() => {
     if (!isAutoSaveEnabled) {
-      setAutoSaveStatus('disabled');
+      if (autoSaveStatusRef.current !== 'disabled') setAutoSaveStatus('disabled');
       setLastSavedText(hasUnsavedChanges ? 'تعديلات غير محفوظة' : 'الحفظ التلقائي متوقف');
       return;
     }
 
-    setAutoSaveStatus('saving');
+    if (autoSaveStatusRef.current !== 'saving') {
+      setAutoSaveStatus('saving');
+    }
     const timer = setTimeout(() => {
       const runFlush = () => {
         void flushAndroidAutoSave(true);
@@ -2450,6 +2495,49 @@ export default function App() {
 
     return () => clearTimeout(timer);
   }, [wordState, excelState, mode, isAutoSaveEnabled, hasUnsavedChanges, flushAndroidAutoSave]);
+
+  // Debounced & locked Word -> Excel financial summary auto-sync (420ms, never loops back from Excel)
+  useEffect(() => {
+    if (mode !== 'word' || !autoSyncWordExcel) return;
+    const hasLinkedSummarySheet = excelStateRef.current.sheets.some(
+      (s) => s.id === 'sheet-financial-summary' || s.name === 'خلاصة المبالغ المالية'
+    );
+    if (!hasLinkedSummarySheet) return;
+
+    if (wordExcelSyncTimerRef.current) {
+      clearTimeout(wordExcelSyncTimerRef.current);
+    }
+    wordExcelSyncTimerRef.current = setTimeout(() => {
+      wordExcelSyncTimerRef.current = null;
+      if (wordExcelSyncInFlightRef.current) return;
+      wordExcelSyncInFlightRef.current = true;
+      try {
+        const prevExcel = excelStateRef.current;
+        const res = syncWordItemsToExcelSheet(wordStateRef.current, prevExcel, { source: 'word' });
+        if (res.importedCount > 0) {
+          const prevSheet = prevExcel.sheets.find((s) => s.id === res.activeSheetId);
+          const nextSheet = res.sheets.find((s) => s.id === res.activeSheetId);
+          if (JSON.stringify(prevSheet?.data || {}) !== JSON.stringify(nextSheet?.data || {})) {
+            setExcelState((prev) => ({
+              ...prev,
+              sheets: res.sheets,
+            }));
+          }
+        }
+      } catch (err) {
+        console.warn('Debounced Word->Excel sync notice:', err);
+      } finally {
+        wordExcelSyncInFlightRef.current = false;
+      }
+    }, 420);
+
+    return () => {
+      if (wordExcelSyncTimerRef.current) {
+        clearTimeout(wordExcelSyncTimerRef.current);
+        wordExcelSyncTimerRef.current = null;
+      }
+    };
+  }, [wordState.contentHtml, mode, autoSyncWordExcel]);
 
   // Immediate flush + RAM cleanup when Android app moves to background, and unsaved exit guard on beforeunload
   useEffect(() => {
@@ -5504,7 +5592,12 @@ export default function App() {
   }, [areWordTextStatesEqual]);
 
   useEffect(() => {
-    const onPrepareAtomicHistory = () => {
+    const onPrepareAtomicHistory = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ suppressOnly?: boolean; durationMs?: number } | undefined>).detail;
+      if (detail?.suppressOnly) {
+        suppressTypingHistoryUntilRef.current = Date.now() + (detail.durationMs ?? 1200);
+        return;
+      }
       pushSingleWordHyperlinkUndo();
     };
     const onOpenPdfParityPreview = () => {

@@ -69,7 +69,10 @@ public class MainActivity extends BridgeActivity {
         }
         super.onCreate(savedInstanceState);
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().addJavascriptInterface(new AndroidPrintBridge(), "AndroidPrintBridge");
+            WebView mainWebView = getBridge().getWebView();
+            mainWebView.getSettings().setAllowFileAccess(true);
+            mainWebView.getSettings().setAllowContentAccess(true);
+            mainWebView.addJavascriptInterface(new AndroidPrintBridge(), "AndroidPrintBridge");
         }
         schedulePendingDispatch();
     }
@@ -222,6 +225,9 @@ public class MainActivity extends BridgeActivity {
                     else if (mime.contains("plain")) ext = "txt";
                     else if (mime.contains("png")) ext = "png";
                     else if (mime.contains("jpeg") || mime.contains("jpg")) ext = "jpg";
+                    else if (mime.contains("woff2")) ext = "woff2";
+                    else if (mime.contains("otf") || mime.contains("opentype")) ext = "otf";
+                    else if (mime.contains("ttf") || mime.contains("truetype")) ext = "ttf";
                 }
             }
             if (ext != null && !ext.isEmpty()) {
